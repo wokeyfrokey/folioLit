@@ -4,6 +4,7 @@ import {
   DEFAULT_FOLDER_ID,
   createCustomFolder,
   deleteCustomFolder,
+  moveFileToFolder,
   renameCustomFolder,
 } from "@core/ast/folder-model";
 import type { BeatNode, NarrativeProjectAST } from "@core/ast/narrative-ast";
@@ -351,7 +352,20 @@ export function App() {
                 viewMode={viewMode}
                 onChangeViewMode={setViewMode}
                 onToggleSidebar={() => setSidebarOpen((p) => !p)}
-                onRefreshApi={() => undefined}
+                onRefreshApi={() => {
+                  void (async () => {
+                    const dialect = driverRegistry.getActiveDialect();
+                    const repoFiles = new Map<string, string>();
+                    for (const f of Object.values(project.files)) {
+                      repoFiles.set(
+                        f.repoPath,
+                        dialect.emitNonDestructiveFile(f, project)
+                      );
+                    }
+                    const apiContract = await dialect.reflectApi(repoFiles, schema);
+                    setSchema((prev) => (prev ? { ...prev, apiContract } : prev));
+                  })();
+                }}
                 onPublishClick={() => setPublishOpen(true)}
               />
 
@@ -371,6 +385,11 @@ export function App() {
                   }
                   onDeleteFolder={(id, mode) =>
                     setProject((p) => (p ? deleteCustomFolder(p, id, mode) : p))
+                  }
+                  onMoveFile={(fileId, targetFolderId) =>
+                    setProject((p) =>
+                      p ? moveFileToFolder(p, fileId, targetFolderId) : p
+                    )
                   }
                   onCreateFile={(folderId, fileName) => {
                     const dialect = driverRegistry.getActiveDialect();

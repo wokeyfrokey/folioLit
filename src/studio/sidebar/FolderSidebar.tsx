@@ -14,6 +14,7 @@ export interface FolderSidebarProps {
   onRenameFolder: (folderId: string, newName: string) => void;
   onDeleteFolder: (folderId: string, mode: "move-to-default" | "delete-files") => void;
   onCreateFile: (folderId: string, fileName: string) => void;
+  onMoveFile?: (fileId: string, targetFolderId: string) => void;
 }
 
 export function FolderSidebar({
@@ -27,6 +28,7 @@ export function FolderSidebar({
   onRenameFolder,
   onDeleteFolder,
   onCreateFile,
+  onMoveFile,
 }: FolderSidebarProps) {
   const [search, setSearch] = useState("");
   const [showApiModal, setShowApiModal] = useState(false);
@@ -71,7 +73,22 @@ export function FolderSidebar({
           const isDefault = folder.id === DEFAULT_FOLDER_ID || folder.isDefault;
 
           return (
-            <div key={folder.id} className="space-y-1">
+            <div
+              key={folder.id}
+              className="space-y-1"
+              onDragOver={(e) => {
+                if (e.dataTransfer.types.includes("application/mss-file-id")) {
+                  e.preventDefault();
+                }
+              }}
+              onDrop={(e) => {
+                const draggedFileId = e.dataTransfer.getData("application/mss-file-id");
+                if (draggedFileId) {
+                  e.preventDefault();
+                  onMoveFile?.(draggedFileId, folder.id);
+                }
+              }}
+            >
               <div className="flex items-center justify-between px-1.5 py-1 text-xs font-semibold">
                 <span className="truncate">
                   {isDefault ? "📁 Default" : `📂 ${folder.name}`}
@@ -121,6 +138,10 @@ export function FolderSidebar({
                     <button
                       key={file.fileId}
                       type="button"
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData("application/mss-file-id", file.fileId);
+                      }}
                       onClick={() => onSelectFile(file.fileId)}
                       className="flex w-full items-center justify-between rounded-md px-2 py-1 text-left text-xs"
                       style={

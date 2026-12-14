@@ -62,6 +62,7 @@ export interface PushBatchOptions {
   project?: NarrativeProjectAST;
   schema?: ProjectSchema;
   dateProvider?: () => Date;
+  baseBlobShas?: Record<string, string>;
 }
 
 export async function pushGitHubBatch(
@@ -125,6 +126,41 @@ export async function pushGitHubBatch(
           sha: blob.data.sha,
         });
         committedPaths.push(cleanPath);
+
+        // Godot 4.7 .dialogue.uid move-on-rename hygiene
+        const oldPath = (mutation as { oldRepoPath?: string }).oldRepoPath;
+        if (oldPath && normalizePath(oldPath) !== cleanPath) {
+          const cleanOld = normalizePath(oldPath);
+          const oldUidPath = `${cleanOld}.uid`;
+          const newUidPath = `${cleanPath}.uid`;
+          const oldUidSha = options?.baseBlobShas?.[oldUidPath];
+          if (oldUidSha) {
+            treeEntries.push({
+              path: newUidPath,
+              mode: "100644",
+              type: "blob",
+              sha: oldUidSha,
+            });
+            treeEntries.push({
+              path: oldUidPath,
+              mode: "100644",
+              type: "blob",
+              sha: null,
+            });
+            committedPaths.push(newUidPath);
+            deletedPaths.push(oldUidPath);
+          }
+          const oldImportPath = `${cleanOld}.import`;
+          if (options?.baseBlobShas?.[oldImportPath]) {
+            treeEntries.push({
+              path: oldImportPath,
+              mode: "100644",
+              type: "blob",
+              sha: null,
+            });
+            deletedPaths.push(oldImportPath);
+          }
+        }
       } else {
         treeEntries.push({
           path: cleanPath,

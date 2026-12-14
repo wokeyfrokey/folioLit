@@ -9,6 +9,8 @@ export interface TopBarProps {
   onChangeViewMode: (mode: "diagram" | "debug" | "split") => void;
   onToggleSidebar: () => void;
   onRefreshApi: () => void;
+  hasUpstreamDrift?: boolean;
+  onRebaseSync?: () => void;
   onPublishClick: () => void;
 }
 
@@ -27,6 +29,8 @@ export function TopBar({
   onChangeViewMode,
   onToggleSidebar,
   onRefreshApi,
+  hasUpstreamDrift,
+  onRebaseSync,
   onPublishClick,
 }: TopBarProps) {
   const { theme, setTheme } = useStudioTheme();
@@ -93,6 +97,20 @@ export function TopBar({
             </button>
           ))}
         </div>
+
+        {hasUpstreamDrift && onRebaseSync && (
+          <button
+            type="button"
+            onClick={onRebaseSync}
+            className="mss-pill px-3 py-1 text-xs font-semibold"
+            style={{
+              background: "var(--mss-pill-condition-bg)",
+              color: "var(--mss-pill-condition-ink)",
+            }}
+          >
+            ⇄ Rebase &amp; Sync Tree
+          </button>
+        )}
 
         <button
           type="button"

@@ -3,6 +3,8 @@ import type { NarrativeProjectAST } from "@core/ast/narrative-ast";
 import type { LintDiagnostic, ProjectSchema } from "@core/ast/schema-contract";
 import { driverRegistry } from "@core/registry/driver-registry";
 
+import type { MergeConflict } from "@core/merge/three-way-cst-merge";
+
 export interface PublishModalProps {
   isOpen: boolean;
   project: NarrativeProjectAST;
@@ -10,6 +12,11 @@ export interface PublishModalProps {
   isSandbox: boolean;
   branchProtected: boolean;
   pushLockHolder?: string | null;
+  conflicts?: readonly MergeConflict[];
+  onResolveConflict?: (
+    conflict: MergeConflict,
+    choice: "upstream" | "ours" | "combine"
+  ) => void;
   onClose: () => void;
 }
 
@@ -20,6 +27,8 @@ export function PublishModal({
   isSandbox,
   branchProtected,
   pushLockHolder,
+  conflicts = [],
+  onResolveConflict,
   onClose,
 }: PublishModalProps) {
   const [commitMessage, setCommitMessage] = useState(
@@ -88,6 +97,59 @@ export function PublishModal({
         {pushLockHolder && (
           <div className="rounded-lg bg-amber-100 px-3 py-2 text-xs text-amber-900">
             {pushLockHolder} is currently publishing. Please wait...
+          </div>
+        )}
+
+        {conflicts.length > 0 && (
+          <div className="space-y-2 text-xs">
+            <div className="font-semibold text-amber-700">
+              3-Way Conflict Resolver ({conflicts.length} remaining)
+            </div>
+            {conflicts.map((c) => (
+              <div
+                key={`${c.filePath}::${c.nodeUid}`}
+                className="rounded-lg border border-amber-300 bg-amber-50 p-2.5 space-y-2 text-amber-950"
+              >
+                <div className="font-mono text-[11px] font-semibold">
+                  {c.filePath} ({c.nodeUid})
+                </div>
+                <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
+                  <div className="rounded bg-white/80 p-1.5">
+                    <div className="font-semibold opacity-70">Upstream</div>
+                    <div>{c.upstreamText}</div>
+                  </div>
+                  <div className="rounded bg-white/80 p-1.5">
+                    <div className="font-semibold opacity-70">Ours (Studio)</div>
+                    <div>{c.localText}</div>
+                  </div>
+                </div>
+                {onResolveConflict && (
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onResolveConflict(c, "upstream")}
+                      className="rounded border bg-white px-2 py-0.5 text-[11px] font-medium"
+                    >
+                      Keep Upstream
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onResolveConflict(c, "ours")}
+                      className="rounded border bg-white px-2 py-0.5 text-[11px] font-medium"
+                    >
+                      Keep Ours
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onResolveConflict(c, "combine")}
+                      className="rounded border bg-white px-2 py-0.5 text-[11px] font-medium"
+                    >
+                      Combine
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
           </div>
         )}
 
