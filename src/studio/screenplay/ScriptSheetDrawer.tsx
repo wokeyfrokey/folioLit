@@ -1,0 +1,216 @@
+import { useMemo, useState } from "react";
+import type { ScriptFileAST } from "@core/ast/narrative-ast";
+import type { ProjectSchema } from "@core/ast/schema-contract";
+import { driverRegistry } from "@core/registry/driver-registry";
+
+export interface ScriptSheetDrawerProps {
+  isOpen: boolean;
+  file: ScriptFileAST | null;
+  sectionTitle: string | null;
+  schema: ProjectSchema;
+  onClose: () => void;
+  onUpdateLineText: (beatUid: string, newText: string) => void;
+}
+
+export function ScriptSheetDrawer({
+  isOpen,
+  file,
+  sectionTitle,
+  schema,
+  onClose,
+  onUpdateLineText,
+}: ScriptSheetDrawerProps) {
+  const [peekCode, setPeekCode] = useState(false);
+  const [slashOpen, setSlashOpen] = useState(false);
+
+  const section = useMemo(() => {
+    if (!file) return null;
+    if (sectionTitle) {
+      return file.sections.find((s) => s.title === sectionTitle) ?? file.sections[0] ?? null;
+    }
+    return file.sections[0] ?? null;
+  }, [file, sectionTitle]);
+
+  const emittedCode = useMemo(() => {
+    if (!file || !peekCode) return "";
+    return driverRegistry.getActiveDialect().emitNonDestructiveFile(file);
+  }, [file, peekCode]);
+
+  if (!isOpen || !file || !section) {
+    return null;
+  }
+
+  return (
+    <aside
+      className="flex h-full w-full max-w-[680px] shrink-0 flex-col border-l shadow-2xl transition-transform"
+      style={{
+        background: "var(--mss-card-bg)",
+        borderColor: "var(--mss-border)",
+        color: "var(--mss-ink)",
+        transitionDuration: "var(--mss-dur-sheet)",
+        transitionTimingFunction: "var(--mss-ease)",
+      }}
+    >
+      <div
+        className="flex items-center justify-between border-b px-5 py-3"
+        style={{ borderColor: "var(--mss-border)" }}
+      >
+        <div>
+          <div className="text-xs" style={{ color: "var(--mss-ink-muted)" }}>
+            {file.fileName}
+          </div>
+          <h2 className="text-sm font-bold">~ {section.title}</h2>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setPeekCode((p) => !p)}
+            className="rounded-lg border px-2.5 py-1 text-xs font-medium"
+            style={{ borderColor: "var(--mss-border)" }}
+          >
+            {peekCode ? "Hide .dialogue" : "Peek .dialogue Code"}
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border px-2.5 py-1 text-xs font-medium"
+            style={{ borderColor: "var(--mss-border)" }}
+          >
+            ✕
+          </button>
+        </div>
+      </div>
+
+      {peekCode ? (
+        <pre
+          className="flex-1 overflow-auto p-5 font-mono text-xs leading-relaxed"
+          style={{ background: "var(--mss-canvas-bg)" }}
+        >
+          {emittedCode}
+        </pre>
+      ) : (
+        <div className="flex-1 overflow-y-auto p-6 space-y-4">
+          {section.body.map((beat) => {
+            if (beat.kind !== "dialogue_line") {
+              return (
+                <div
+                  key={beat.uid}
+                  className="rounded-lg border px-3 py-2 text-xs"
+                  style={{
+                    borderColor: "var(--mss-border)",
+                    color: "var(--mss-ink-muted)",
+                  }}
+                >
+                  [{beat.kind}] {beat.span.rawText.trim()}
+                </div>
+              );
+            }
+
+            const charRule = schema.characters.find(
+              (c) => c.speaker.toLowerCase() === (beat.speaker ?? "").toLowerCase()
+            );
+            const charCount = beat.text.length;
+            const overLimit = charCount > schema.maxLineLength;
+
+            return (
+              <div
+                key={beat.uid}
+                className="rounded-xl border p-3.5 space-y-2"
+                style={{ borderColor: "var(--mss-border)" }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-bold">
+                      {beat.speaker || "Narrator"}
+                    </span>
+                    {charRule && (
+                      <select
+                        aria-label="Expression"
+                        defaultValue={beat.tags.find((t) => t.key === "expression")?.value ?? charRule.allowedExpressions[0] ?? "Base"}
+                        className="mss-pill border px-2 py-0.5 text-[11px]"
+                        style={{ borderColor: "var(--mss-border)" }}
+                      >
+                        {charRule.allowedExpressions.map((expr) => (
+                          <option key={expr} value={expr}>
+                            #{expr}
+                          </option>
+                        ))}
+                        {charRule.disabledExpressions.map((expr) => (
+                          <option
+                            key={expr}
+                            value={expr}
+                            disabled
+                            title={`Missing portrait folder: ${charRule.speaker}/${expr}/`}
+                          >
+                            #{expr} (missing)
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                  <span
+                    className={`text-[11px] font-mono ${overLimit ? "text-amber-600 font-semibold" : ""}`}
+                    style={!overLimit ? { color: "var(--mss-ink-muted)" } : undefined}
+                  >
+                    {charCount} / {schema.maxLineLength}
+                  </span>
+                </div>
+
+                <textarea
+                  rows={2}
+                  value={beat.text}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val.endsWith("/")) {
+                      setSlashOpen(true);
+                    } else if (slashOpen) {
+                      setSlashOpen(false);
+                    }
+                    onUpdateLineText(beat.uid, val);
+                  }}
+                  onPaste={(e) => {
+                    e.preventDefault();
+                    const pasted = e.clipboardData
+                      .getData("text/plain")
+                      .replace(/\u00A0/g, " ");
+                    onUpdateLineText(beat.uid, beat.text + pasted);
+                  }}
+                  className="w-full resize-none rounded-lg border p-2 text-sm outline-none"
+                  style={{
+                    background: "var(--mss-canvas-bg)",
+                    borderColor: "var(--mss-border)",
+                  }}
+                />
+              </div>
+            );
+          })}
+
+          {slashOpen && (
+            <div
+              className="rounded-xl border p-2 text-xs shadow-lg"
+              style={{
+                background: "var(--mss-card-bg)",
+                borderColor: "var(--mss-border)",
+              }}
+            >
+              <div className="mb-1 font-semibold">Slash Commands</div>
+              <div className="flex flex-wrap gap-1.5">
+                {["/line", "/choice", "/if", "/effect", "/jump"].map((cmd) => (
+                  <button
+                    key={cmd}
+                    type="button"
+                    onClick={() => setSlashOpen(false)}
+                    className="mss-pill border px-2.5 py-0.5"
+                    style={{ borderColor: "var(--mss-border)" }}
+                  >
+                    {cmd}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </aside>
+  );
+}
