@@ -90,7 +90,7 @@ export function WhiteboardCanvas({
       let prevId = titleId;
       section.body.forEach((beat, bIdx) => {
         const nodeId = beat.uid;
-        const pos = { x: 320 + bIdx * 310, y: baseY };
+        const pos = { x: 320 + bIdx * 400, y: baseY };
 
         if (beat.kind === "dialogue_line") {
           builtNodes.push({

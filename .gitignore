@@ -8,6 +8,8 @@ dist-ssr/
 
 # TypeScript incremental build artifacts
 *.tsbuildinfo
+test-results/
+playwright-report/
 
 # Environment / secrets
 .env

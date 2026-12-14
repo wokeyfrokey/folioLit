@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { NarrativeProjectAST } from "@core/ast/narrative-ast";
 import type { LintDiagnostic, ProjectSchema } from "@core/ast/schema-contract";
 import { driverRegistry } from "@core/registry/driver-registry";
@@ -44,6 +44,17 @@ export function PublishModal({
     if (!isOpen) return [];
     return driverRegistry.getActiveDialect().lintWorkspace(project, schema);
   }, [isOpen, project, schema]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) {
     return null;

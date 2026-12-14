@@ -85,12 +85,13 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
 
       <button
         type="button"
+        aria-label="Quick Insert Next Beat"
         title="Quick Insert Next Beat"
         onClick={(e) => {
           e.stopPropagation();
           setMenuOpen((prev) => !prev);
         }}
-        className="absolute -right-3 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full border text-xs font-bold shadow-sm"
+        className="nodrag nopan absolute -right-3 top-3 z-50 flex h-6 w-6 items-center justify-center rounded-full border text-xs font-bold shadow-sm"
         style={{
           background: "var(--mss-cta)",
           color: "var(--mss-cta-ink)",
@@ -102,7 +103,7 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
 
       {menuOpen && (
         <div
-          className="absolute left-full top-0 z-30 ml-3 w-52 rounded-xl border p-1.5 shadow-xl"
+          className="nodrag nopan absolute right-0 top-10 z-50 w-52 rounded-xl border p-1.5 shadow-xl"
           style={baseCardStyle}
         >
           {(
@@ -122,7 +123,7 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
                 setMenuOpen(false);
                 data.onQuickInsert?.(id, kind);
               }}
-              className="block w-full rounded-lg px-2.5 py-1.5 text-left text-xs hover:opacity-80"
+              className="nodrag nopan block w-full rounded-lg px-2.5 py-1.5 text-left text-xs hover:opacity-80"
             >
               {label}
             </button>

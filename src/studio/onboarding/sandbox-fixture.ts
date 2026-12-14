@@ -107,25 +107,25 @@ export function createSandboxProject(): NarrativeProjectAST {
 
   const introRaw = [
     "~ start",
-    "Parent [#Base]: Welcome back. Did you talk to Jas yet?",
-    "- Yes, we spoke briefly. => jas_branch",
-    "- Not yet. => END",
+    "\tParent [#Base]: Welcome back. Did you talk to Jas yet?",
+    "\t- Yes, we spoke briefly. => jas_branch",
+    "\t- Not yet. => END",
     "",
     "~ jas_branch",
-    "if StoryState.gab_tokens >= 1",
-    "\tJas [#Smirk]: Good, you brought tokens.",
-    "\tdo StoryState.add_jas_trust(1)",
-    "else",
-    "\tJas [#Surprised]: You're empty-handed?",
-    "=> END",
+    "\tif StoryState.gab_tokens >= 1",
+    "\t\tJas [#Smirk]: Good, you brought tokens.",
+    "\t\tdo StoryState.add_jas_trust(1)",
+    "\telse",
+    "\t\tJas [#Surprised]: You're empty-handed?",
+    "\t=> END",
     "",
   ].join("\n");
 
   const week1Raw = [
     "~ morning_bell",
-    "Narrator: The hallway bell rings across the courtyard.",
-    "do StoryState.set_flag(\"met_parent\")",
-    "=> END",
+    "\tNarrator: The hallway bell rings across the courtyard.",
+    '\tdo StoryState.set_flag("met_parent")',
+    "\t=> END",
     "",
   ].join("\n");
 
