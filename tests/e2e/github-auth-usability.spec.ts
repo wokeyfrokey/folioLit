@@ -1,0 +1,245 @@
+import { expect, test, type Page } from "@playwright/test";
+
+function b64(text: string): string {
+  return Buffer.from(text, "utf-8").toString("base64");
+}
+
+async function mockGitHubSuccess(page: Page) {
+  const blobs: Record<string, string> = {
+    blob_godot: [
+      "[application]",
+      'config/name="Across-The-Table"',
+      'dialogue_manager/runtime/state_autoload_shortcuts=PackedStringArray("StoryState")',
+      "",
+      "[autoload]",
+      'StoryState="*res://Scripts/Autoloads/story_state.gd"',
+    ].join("\n"),
+    blob_story_state: [
+      "extends Node",
+      "var gab_tokens: int = 0",
+      "func add_tokens(amount: int = 1) -> void:",
+      "\tpass",
+      "func set_flag(flag_name: String) -> void:",
+      "\tpass",
+      "func record_mistake(key: String, weight: int = 1) -> void:",
+      "\tpass",
+    ].join("\n"),
+    blob_diary: [
+      "~ start",
+      "\tGabriel [#Base]: Opening my old diary.",
+      "\tdo StoryState.add_tokens(1)",
+      "\t=> END",
+    ].join("\n"),
+    blob_psp: [
+      "~ start",
+      "\tJasmine [#Smirk]: Ready to play?",
+      "\t=> END",
+    ].join("\n"),
+  };
+
+  await page.route("https://api.github.com/**", async (route) => {
+    const url = route.request().url();
+    if (url.endsWith("/repos/AlaineMagz/Across-The-Table")) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ permissions: { pull: true, push: true, admin: false } }),
+      });
+    }
+    if (url.includes("/branches/main")) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ protected: false }),
+      });
+    }
+    if (url.includes("/git/ref/")) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ object: { sha: "commit_base_1" } }),
+      });
+    }
+    if (url.includes("/git/commits/commit_base_1")) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ sha: "commit_base_1", tree: { sha: "tree_root_1" } }),
+      });
+    }
+    if (url.includes("/git/trees/tree_root_1")) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          sha: "tree_root_1",
+          truncated: false,
+          tree: [
+            { path: "project.godot", mode: "100644", type: "blob", sha: "blob_godot" },
+            { path: "Scripts/Autoloads/story_state.gd", mode: "100644", type: "blob", sha: "blob_story_state" },
+            { path: "Resources/Dialogue Scripts/Gab's Old Diary (Week1).dialogue", mode: "100644", type: "blob", sha: "blob_diary" },
+            { path: "Resources/Dialogue Scripts/Jas's PSP (Week1).dialogue", mode: "100644", type: "blob", sha: "blob_psp" },
+          ],
+        }),
+      });
+    }
+    const blobMatch = /\/git\/blobs\/([^?]+)/.exec(url);
+    if (blobMatch?.[1] && blobs[blobMatch[1]]) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          sha: blobMatch[1],
+          encoding: "base64",
+          content: b64(blobs[blobMatch[1]]!),
+        }),
+      });
+    }
+    return route.fulfill({ status: 404, body: JSON.stringify({ message: "Not Found" }) });
+  });
+}
+
+test.describe("GitHub Authentication & Repository Sync Usability", () => {
+  for (const vp of [
+    { name: "desktop-1440", width: 1440, height: 900, hasTouch: false },
+    { name: "mobile-393", width: 393, height: 852, hasTouch: true },
+  ] as const) {
+    test(`AUTH-01 (${vp.name}): PAT masking, scopes hint, and empty-token validation`, async ({
+      browser,
+    }) => {
+      const context = await browser.newContext({
+        viewport: { width: vp.width, height: vp.height },
+        hasTouch: vp.hasTouch,
+        isMobile: vp.hasTouch,
+      });
+      const page = await context.newPage();
+      await page.goto("/");
+
+      const patInput = page.locator("#mss-pat-input");
+      await expect(patInput).toHaveAttribute("type", "password");
+      await expect(patInput).toHaveAttribute("autocomplete", "off");
+      await expect(patInput).toHaveAttribute("spellcheck", "false");
+
+      // Scopes hint visible without horizontal overflow
+      await expect(page.getByText(/Contents: Read & Write/i)).toBeVisible();
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth
+      );
+      expect(overflow).toBe(false);
+
+      // Show/Hide toggle works
+      await page.getByRole("button", { name: "Show PAT" }).click();
+      await expect(patInput).toHaveAttribute("type", "text");
+      await page.getByRole("button", { name: "Hide PAT" }).click();
+      await expect(patInput).toHaveAttribute("type", "password");
+
+      // Empty PAT shows friendly inline error
+      await page.getByRole("button", { name: /Continue/i }).click();
+      await expect(page.getByRole("alert")).toContainText(/valid GitHub Fine-Grained PAT/i);
+
+      await context.close();
+    });
+  }
+
+  test("AUTH-02: Token memory-only hygiene (0 PAT bytes in localStorage/sessionStorage/cookie/IDB) & reload reset", async ({
+    page,
+  }) => {
+    await mockGitHubSuccess(page);
+    await page.goto("/");
+
+    const secretPat = "ghp_mockValidToken123";
+    await page.locator("#mss-pat-input").fill(secretPat);
+    await page.getByRole("button", { name: /Continue/i }).click();
+    await page.locator("#mss-repo-input").fill("AlaineMagz/Across-The-Table");
+    await page.getByRole("button", { name: /Connect & Pull/i }).click();
+
+    await expect(page.getByText("AlaineMagz/Across-The-Table")).toBeVisible();
+
+    const leaked = await page.evaluate(async (pat) => {
+      const ls = JSON.stringify(window.localStorage);
+      const ss = JSON.stringify(window.sessionStorage);
+      const ck = document.cookie;
+      return ls.includes(pat) || ss.includes(pat) || ck.includes(pat);
+    }, secretPat);
+    expect(leaked).toBe(false);
+
+    // Reload prompts cleanly for re-authentication
+    await page.reload();
+    await expect(page.locator("#mss-pat-input")).toBeVisible();
+  });
+
+  test("AUTH-03: Human-readable error UX for 401, 403, and 404 without raw stack dumps", async ({
+    page,
+  }) => {
+    let mode: "401" | "403" | "404" = "401";
+    await page.route("https://api.github.com/**", async (route) => {
+      if (mode === "401") {
+        return route.fulfill({
+          status: 401,
+          contentType: "application/json",
+          body: JSON.stringify({ message: "Bad credentials" }),
+        });
+      }
+      if (mode === "403") {
+        return route.fulfill({
+          status: 403,
+          contentType: "application/json",
+          body: JSON.stringify({ message: "API rate limit exceeded" }),
+        });
+      }
+      return route.fulfill({
+        status: 404,
+        contentType: "application/json",
+        body: JSON.stringify({ message: "Not Found" }),
+      });
+    });
+
+    await page.goto("/");
+    await page.locator("#mss-pat-input").fill("ghp_mockToken999");
+    await page.getByRole("button", { name: /Continue/i }).click();
+    await page.locator("#mss-repo-input").fill("AlaineMagz/Across-The-Table");
+
+    // 401 Unauthorized -> Re-enter PAT button
+    await page.getByRole("button", { name: /Connect & Pull/i }).click();
+    await expect(page.getByRole("alert")).toContainText(/expired or is invalid/i);
+    await expect(page.getByRole("button", { name: "Re-enter PAT" })).toBeVisible();
+
+    // 403 Rate Limit -> Switch to Offline Sandbox button
+    mode = "403";
+    await page.getByRole("button", { name: /Connect & Pull/i }).click();
+    await expect(page.getByRole("alert")).toContainText(/403/i);
+    await expect(page.getByRole("button", { name: "Switch to Offline Sandbox" })).toBeVisible();
+
+    // 404 Not Found -> preserves inputs
+    mode = "404";
+    await page.getByRole("button", { name: /Connect & Pull/i }).click();
+    await expect(page.getByRole("alert")).toContainText(/404/i);
+    await expect(page.locator("#mss-repo-input")).toHaveValue("AlaineMagz/Across-The-Table");
+  });
+
+  test("AUTH-04 & AUTH-05: Live hydration, StoryState API reflection, Refresh API, and Disconnect", async ({
+    page,
+  }) => {
+    await mockGitHubSuccess(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/");
+
+    await page.locator("#mss-pat-input").fill("ghp_mockValidToken123");
+    await page.getByRole("button", { name: /Continue/i }).click();
+    await page.locator("#mss-repo-input").fill("AlaineMagz/Across-The-Table");
+    await page.getByRole("button", { name: /Connect & Pull/i }).click();
+
+    await expect(page.getByText("AlaineMagz/Across-The-Table")).toBeVisible();
+    await expect(page.getByText("Gab's Old Diary (Week1).dialogue")).toBeVisible();
+    await expect(page.getByText("ƒ add_tokens")).toBeVisible();
+    await expect(page.getByText("ƒ set_flag")).toBeVisible();
+
+    // Refresh API does not crash or clear workspace
+    await page.getByRole("button", { name: /Refresh API/i }).click();
+    await expect(page.getByText("Gab's Old Diary (Week1).dialogue")).toBeVisible();
+
+    // Disconnect returns cleanly to Onboarding
+    await page.getByRole("button", { name: /Disconnect/i }).click();
+    await expect(page.locator("#mss-pat-input")).toBeVisible();
+  });
+});

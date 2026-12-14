@@ -119,47 +119,22 @@ export interface OctokitLike {
   };
 }
 
-const SESSION_TOKEN_KEY = "mss_github_session_token";
 let inMemoryToken: string | null = null;
 
 /**
- * Stores the GitHub token in-memory and in `sessionStorage` (if available).
- * Never writes plaintext tokens to `localStorage`.
+ * Stores the GitHub token strictly in-memory for the current page lifetime.
+ * Never writes plaintext tokens to `localStorage`, `sessionStorage`, `cookie`, or `IndexedDB`.
  */
 export function setSessionToken(token: string): void {
   inMemoryToken = token;
-  if (typeof globalThis.sessionStorage !== "undefined") {
-    try {
-      globalThis.sessionStorage.setItem(SESSION_TOKEN_KEY, token);
-    } catch {
-      // Ignore storage quota/sandbox errors
-    }
-  }
 }
 
 export function getSessionToken(): string | null {
-  if (inMemoryToken) {
-    return inMemoryToken;
-  }
-  if (typeof globalThis.sessionStorage !== "undefined") {
-    try {
-      return globalThis.sessionStorage.getItem(SESSION_TOKEN_KEY);
-    } catch {
-      return null;
-    }
-  }
-  return null;
+  return inMemoryToken;
 }
 
 export function clearSessionToken(): void {
   inMemoryToken = null;
-  if (typeof globalThis.sessionStorage !== "undefined") {
-    try {
-      globalThis.sessionStorage.removeItem(SESSION_TOKEN_KEY);
-    } catch {
-      // Ignore
-    }
-  }
 }
 
 export function isUnauthorizedError(err: unknown): boolean {

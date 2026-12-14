@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import type { NarrativeProjectAST } from "@core/ast/narrative-ast";
 import type { ProjectSchema } from "@core/ast/schema-contract";
 import { driverRegistry } from "@core/registry/driver-registry";
@@ -17,17 +17,73 @@ export interface ConnectRepoModalProps {
   }) => void;
 }
 
+interface FormattedAuthError {
+  message: string;
+  kind: "401" | "403" | "404" | "other";
+}
+
+function formatGitHubError(err: unknown): FormattedAuthError {
+  const status =
+    typeof err === "object" && err !== null && "status" in err
+      ? (err as { status?: number }).status
+      : undefined;
+  const rawMsg = err instanceof Error ? err.message : String(err ?? "");
+
+  if (status === 401 || rawMsg.includes("401") || rawMsg.toLowerCase().includes("expired")) {
+    return {
+      kind: "401",
+      message:
+        "Your GitHub token expired or is invalid (401). Please re-enter a valid Fine-Grained PAT.",
+    };
+  }
+  if (status === 403 || rawMsg.includes("403")) {
+    if (rawMsg.toLowerCase().includes("rate limit")) {
+      return {
+        kind: "403",
+        message:
+          "GitHub API rate limit exceeded (403). You can switch to Offline Sandbox to keep writing safely.",
+      };
+    }
+    return {
+      kind: "403",
+      message:
+        "Missing repository permissions (403). Ensure your PAT has Contents: Read & Write and Pull requests: Read & Write.",
+    };
+  }
+  if (status === 404 || rawMsg.includes("404") || rawMsg.toLowerCase().includes("not found")) {
+    return {
+      kind: "404",
+      message:
+        "Repository or Dialogue Folder not found (404). Check the Repository (owner/repo) and Dialogue Folder fields below.",
+    };
+  }
+  return {
+    kind: "other",
+    message: rawMsg || "Failed to connect to GitHub.",
+  };
+}
+
 export function ConnectRepoModal({
   isOpen,
   onConnected,
 }: ConnectRepoModalProps) {
   const [step, setStep] = useState<1 | 2>(1);
   const [token, setToken] = useState("");
+  const [showToken, setShowToken] = useState(false);
   const [repoSlug, setRepoSlug] = useState("wokeyfrokey/folioLit");
   const [branch, setBranch] = useState("main");
   const [targetDir, setTargetDir] = useState("Resources/Dialogue Scripts");
-  const [error, setError] = useState<string | null>(null);
+  const [errorInfo, setErrorInfo] = useState<FormattedAuthError | null>(null);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      setStep(1);
+      setToken("");
+      setShowToken(false);
+      setErrorInfo(null);
+    }
+  }, [isOpen]);
 
   if (!isOpen) {
     return null;
@@ -43,12 +99,28 @@ export function ConnectRepoModal({
     });
   };
 
+  const handleContinueStep2 = () => {
+    const trimmed = token.trim();
+    if (!trimmed || trimmed.length < 8) {
+      setErrorInfo({
+        kind: "other",
+        message: "Please enter a valid GitHub Fine-Grained PAT before continuing.",
+      });
+      return;
+    }
+    setErrorInfo(null);
+    setStep(2);
+  };
+
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
+    setErrorInfo(null);
     const [owner, repo] = repoSlug.split("/");
     if (!owner || !repo) {
-      setError("Enter repository in owner/repo format.");
+      setErrorInfo({
+        kind: "other",
+        message: "Enter repository in owner/repo format.",
+      });
       return;
     }
 
@@ -56,14 +128,23 @@ export function ConnectRepoModal({
     try {
       const repoDriver = driverRegistry.getActiveRepository();
       const session = await repoDriver.connect({
-        owner,
-        repo,
-        branch,
-        token: token.trim() || undefined,
+        owner: owner.trim(),
+        repo: repo.trim(),
+        branch: branch.trim(),
+        token: token.trim(),
       });
       const perms = await repoDriver.checkPermissions(session);
-      const pulled = await repoDriver.pullWorkspace(session, targetDir);
+      const pulled = await repoDriver.pullWorkspace(session, targetDir.trim());
       const dialect = driverRegistry.getActiveDialect();
+
+      if (pulled.files.length === 0) {
+        setErrorInfo({
+          kind: "404",
+          message: `No .dialogue scripts found under Dialogue Folder "${targetDir.trim()}". Check the Dialogue Folder path.`,
+        });
+        setLoading(false);
+        return;
+      }
 
       const files: NarrativeProjectAST["files"] = {};
       for (const blob of pulled.files) {
@@ -91,7 +172,7 @@ export function ConnectRepoModal({
         project: {
           projectId: `${owner}/${repo}`,
           repoSlug: `${owner}/${repo}`,
-          branch,
+          branch: branch.trim(),
           baseCommitSha: pulled.baseCommitSha,
           targetDialogueDir: pulled.targetDialogueDir,
           folders: pulled.folders,
@@ -102,7 +183,7 @@ export function ConnectRepoModal({
         branchProtected: perms.isBranchProtected,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to connect.");
+      setErrorInfo(formatGitHubError(err));
     } finally {
       setLoading(false);
     }
@@ -110,18 +191,18 @@ export function ConnectRepoModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-3 sm:p-4"
       style={{ background: "rgba(15, 23, 42, 0.45)", backdropFilter: "blur(6px)" }}
     >
       <div
-        className="w-full max-w-md rounded-2xl border p-6 shadow-2xl"
+        className="w-full max-w-md rounded-2xl border p-4 shadow-2xl sm:p-6"
         style={{
           background: "var(--mss-card-bg)",
           borderColor: "var(--mss-border)",
           color: "var(--mss-ink)",
         }}
       >
-        <div className="mb-4 flex items-center justify-between">
+        <div className="mb-3 flex items-center justify-between">
           <h2 className="text-lg font-semibold">Master Script Studio</h2>
           <span className="text-xs" style={{ color: "var(--mss-ink-muted)" }}>
             Step {step} of 2
@@ -129,41 +210,82 @@ export function ConnectRepoModal({
         </div>
 
         {step === 1 ? (
-          <div className="space-y-4">
-            <p className="text-sm" style={{ color: "var(--mss-ink-muted)" }}>
-              Connect a Godot Dialogue Manager repository with a Fine-Grained
-              PAT (stored in session memory only), or explore the Offline
-              Sandbox.
+          <div className="space-y-3.5">
+            <p className="text-xs sm:text-sm" style={{ color: "var(--mss-ink-muted)" }}>
+              Connect a Godot Dialogue Manager repository with a Fine-Grained PAT
+              (stored strictly in memory), or explore the Offline Sandbox.
             </p>
+            <div
+              className="rounded-lg border p-2.5 text-[11px] leading-relaxed"
+              style={{
+                background: "var(--mss-canvas-bg)",
+                borderColor: "var(--mss-border)",
+                color: "var(--mss-ink-muted)",
+              }}
+            >
+              <div className="font-semibold" style={{ color: "var(--mss-ink)" }}>
+                Required Fine-Grained PAT Scopes:
+              </div>
+              <div>• Contents: Read &amp; Write</div>
+              <div>• Pull requests: Read &amp; Write</div>
+              <div>• Metadata: Read-only</div>
+            </div>
             <div>
-              <label className="mb-1 block text-xs font-medium">
+              <label
+                htmlFor="mss-pat-input"
+                className="mb-1 block text-xs font-medium"
+              >
                 GitHub Fine-Grained PAT
               </label>
-              <input
-                type="password"
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-                placeholder="github_pat_..."
-                className="w-full rounded-lg border px-3 py-2 text-sm outline-none"
-                style={{
-                  background: "var(--mss-canvas-bg)",
-                  borderColor: "var(--mss-border)",
-                }}
-              />
+              <div className="flex gap-1.5">
+                <input
+                  id="mss-pat-input"
+                  type={showToken ? "text" : "password"}
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={token}
+                  onChange={(e) => {
+                    setToken(e.target.value);
+                    if (errorInfo) setErrorInfo(null);
+                  }}
+                  placeholder="github_pat_..."
+                  className="min-h-[40px] w-full rounded-lg border px-3 py-2 text-sm outline-none"
+                  style={{
+                    background: "var(--mss-canvas-bg)",
+                    borderColor: "var(--mss-border)",
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowToken((p) => !p)}
+                  aria-label={showToken ? "Hide PAT" : "Show PAT"}
+                  className="min-h-[40px] shrink-0 rounded-lg border px-2.5 text-xs font-medium"
+                  style={{ borderColor: "var(--mss-border)" }}
+                >
+                  {showToken ? "Hide" : "Show"}
+                </button>
+              </div>
             </div>
-            <div className="flex items-center justify-between gap-2 pt-2">
+
+            {errorInfo && (
+              <p className="text-xs text-rose-600" role="alert">
+                {errorInfo.message}
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <button
                 type="button"
                 onClick={handleSandbox}
-                className="rounded-lg border px-3 py-2 text-sm font-medium"
+                className="min-h-[40px] rounded-lg border px-3 py-2 text-xs font-medium sm:text-sm"
                 style={{ borderColor: "var(--mss-border)" }}
               >
                 Try Offline Sandbox
               </button>
               <button
                 type="button"
-                onClick={() => setStep(2)}
-                className="rounded-lg px-4 py-2 text-sm font-medium"
+                onClick={handleContinueStep2}
+                className="min-h-[40px] rounded-lg px-4 py-2 text-xs font-medium sm:text-sm"
                 style={{
                   background: "var(--mss-cta)",
                   color: "var(--mss-cta-ink)",
@@ -176,28 +298,39 @@ export function ConnectRepoModal({
         ) : (
           <form onSubmit={handleConnect} className="space-y-3">
             <div>
-              <label className="mb-1 block text-xs font-medium">
+              <label
+                htmlFor="mss-repo-input"
+                className="mb-1 block text-xs font-medium"
+              >
                 Repository (owner/repo)
               </label>
               <input
+                id="mss-repo-input"
                 type="text"
                 value={repoSlug}
                 onChange={(e) => setRepoSlug(e.target.value)}
-                className="w-full rounded-lg border px-3 py-2 text-sm"
+                className="min-h-[40px] w-full rounded-lg border px-3 py-2 text-sm"
                 style={{
                   background: "var(--mss-canvas-bg)",
-                  borderColor: "var(--mss-border)",
+                  borderColor:
+                    errorInfo?.kind === "404" ? "#E11D48" : "var(--mss-border)",
                 }}
               />
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium">Branch</label>
+                <label
+                  htmlFor="mss-branch-input"
+                  className="mb-1 block text-xs font-medium"
+                >
+                  Branch
+                </label>
                 <input
+                  id="mss-branch-input"
                   type="text"
                   value={branch}
                   onChange={(e) => setBranch(e.target.value)}
-                  className="w-full rounded-lg border px-3 py-2 text-sm"
+                  className="min-h-[40px] w-full rounded-lg border px-3 py-2 text-sm"
                   style={{
                     background: "var(--mss-canvas-bg)",
                     borderColor: "var(--mss-border)",
@@ -205,33 +338,64 @@ export function ConnectRepoModal({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium">
+                <label
+                  htmlFor="mss-dir-input"
+                  className="mb-1 block text-xs font-medium"
+                >
                   Dialogue Folder
                 </label>
                 <input
+                  id="mss-dir-input"
                   type="text"
                   value={targetDir}
                   onChange={(e) => setTargetDir(e.target.value)}
-                  className="w-full rounded-lg border px-3 py-2 text-sm"
+                  className="min-h-[40px] w-full rounded-lg border px-3 py-2 text-sm"
                   style={{
                     background: "var(--mss-canvas-bg)",
-                    borderColor: "var(--mss-border)",
+                    borderColor:
+                      errorInfo?.kind === "404" ? "#E11D48" : "var(--mss-border)",
                   }}
                 />
               </div>
             </div>
 
-            {error && (
-              <p className="text-xs text-rose-600" role="alert">
-                {error}
-              </p>
+            {errorInfo && (
+              <div
+                className="rounded-lg border border-rose-300 bg-rose-50 p-2.5 text-xs text-rose-800 space-y-2"
+                role="alert"
+              >
+                <p>{errorInfo.message}</p>
+                <div className="flex flex-wrap gap-2">
+                  {errorInfo.kind === "401" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setErrorInfo(null);
+                        setStep(1);
+                      }}
+                      className="rounded border border-rose-400 bg-white px-2.5 py-1 font-medium"
+                    >
+                      Re-enter PAT
+                    </button>
+                  )}
+                  {errorInfo.kind === "403" && (
+                    <button
+                      type="button"
+                      onClick={handleSandbox}
+                      className="rounded border border-rose-400 bg-white px-2.5 py-1 font-medium"
+                    >
+                      Switch to Offline Sandbox
+                    </button>
+                  )}
+                </div>
+              </div>
             )}
 
             <div className="flex items-center justify-between pt-2">
               <button
                 type="button"
                 onClick={() => setStep(1)}
-                className="text-xs underline"
+                className="min-h-[40px] px-2 text-xs underline"
                 style={{ color: "var(--mss-ink-muted)" }}
               >
                 ← Back
@@ -239,7 +403,7 @@ export function ConnectRepoModal({
               <button
                 type="submit"
                 disabled={loading}
-                className="rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-50"
+                className="min-h-[40px] rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-50"
                 style={{
                   background: "var(--mss-cta)",
                   color: "var(--mss-cta-ink)",

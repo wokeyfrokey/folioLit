@@ -369,6 +369,14 @@ export function App() {
                   })();
                 }}
                 onPublishClick={() => setPublishOpen(true)}
+                onDisconnect={() => {
+                  setProject(null);
+                  setSchema(null);
+                  setActiveFileId(null);
+                  setSheetOpen(false);
+                  setSimulatorOpen(false);
+                  setPublishOpen(false);
+                }}
               />
 
               <div className="flex min-h-0 flex-1 overflow-hidden">

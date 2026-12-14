@@ -1,3 +1,4 @@
+import { Octokit } from "@octokit/rest";
 import type {
   PulledWorkspace,
   PushBatchRequest,
@@ -28,6 +29,10 @@ export * from "./push";
 export const GITHUB_OCTOKIT_DRIVER_ID = "github-octokit" as const;
 
 export type OctokitClientFactory = (token?: string) => OctokitLike;
+
+export function createOctokitRestClient(token?: string): OctokitLike {
+  return new Octokit({ auth: token }) as unknown as OctokitLike;
+}
 
 export function createGitHubOctokitDriver(
   clientFactory?: OctokitClientFactory,

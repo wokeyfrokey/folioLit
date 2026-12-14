@@ -11,6 +11,7 @@ export interface TopBarProps {
   onRefreshApi: () => void;
   hasUpstreamDrift?: boolean;
   onRebaseSync?: () => void;
+  onDisconnect?: () => void;
   onPublishClick: () => void;
 }
 
@@ -31,6 +32,7 @@ export function TopBar({
   onRefreshApi,
   hasUpstreamDrift,
   onRebaseSync,
+  onDisconnect,
   onPublishClick,
 }: TopBarProps) {
   const { theme, setTheme } = useStudioTheme();
@@ -141,6 +143,18 @@ export function TopBar({
             </option>
           ))}
         </select>
+
+        {onDisconnect && (
+          <button
+            type="button"
+            onClick={onDisconnect}
+            aria-label="Disconnect Repository"
+            className="hidden min-h-[40px] rounded-lg border px-2.5 py-1 text-xs font-medium sm:inline-flex sm:min-h-[28px] sm:items-center"
+            style={{ borderColor: "var(--mss-border)" }}
+          >
+            Disconnect
+          </button>
+        )}
 
         <button
           type="button"
