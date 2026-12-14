@@ -17,6 +17,40 @@ registerGitHubOctokitDriver(
   true
 );
 
+const RELOAD_GUARD_KEY = "mss_asset_reload_attempted";
+
+function triggerStaleAssetReload(): void {
+  try {
+    if (window.sessionStorage.getItem(RELOAD_GUARD_KEY) === "1") return;
+    window.sessionStorage.setItem(RELOAD_GUARD_KEY, "1");
+  } catch {
+    // Ignore sessionStorage restrictions
+  }
+  window.location.reload();
+}
+
+window.addEventListener("vite:preloadError", (event) => {
+  event.preventDefault();
+  triggerStaleAssetReload();
+});
+
+window.addEventListener(
+  "error",
+  (event) => {
+    const target = event.target;
+    if (target instanceof HTMLLinkElement && target.rel === "stylesheet") {
+      if (target.href.includes("/assets/")) {
+        triggerStaleAssetReload();
+      }
+    } else if (target instanceof HTMLScriptElement) {
+      if (target.src.includes("/assets/")) {
+        triggerStaleAssetReload();
+      }
+    }
+  },
+  true
+);
+
 const rootEl = document.getElementById("root");
 if (rootEl) {
   createRoot(rootEl).render(
@@ -24,4 +58,9 @@ if (rootEl) {
       <App />
     </StrictMode>
   );
+  try {
+    window.sessionStorage.removeItem(RELOAD_GUARD_KEY);
+  } catch {
+    // Ignore sessionStorage restrictions
+  }
 }

@@ -24,6 +24,24 @@ function parseCookies(cookieHeader: string | null): Record<string, string> {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+
+    if (url.pathname.startsWith("/assets/")) {
+      const assetRes = await env.ASSETS.fetch(request);
+      if (
+        !assetRes.ok ||
+        assetRes.headers.get("content-type")?.includes("text/html")
+      ) {
+        return new Response("Asset not found", {
+          status: 404,
+          headers: {
+            "Content-Type": "text/plain; charset=utf-8",
+            "Cache-Control": "no-store",
+          },
+        });
+      }
+      return assetRes;
+    }
+
     const clientId = env.GITHUB_CLIENT_ID?.trim() ?? "";
     const clientSecret = env.GITHUB_CLIENT_SECRET?.trim() ?? "";
     const hasClientId = Boolean(clientId);
