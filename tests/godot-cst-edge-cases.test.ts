@@ -32,6 +32,7 @@ import {
   registerGodotNathanHoadDialect,
   resolveJumpTarget,
 } from "@drivers/dialects/godot-nathan-hoad";
+import { computeDialogueFileDiff } from "@studio/debug/diff-engine";
 
 let fileSequence = 0;
 
@@ -717,5 +718,114 @@ describe("VisualizerN bridge & driver registration", () => {
     expect(
       registry.detectDialect(["Resources/Dialogue Scripts/Intro.dialogue"])?.id
     ).toBe(GODOT_NATHAN_HOAD_DIALECT_ID);
+  });
+});
+
+describe("Indented section headers, tags, and new-script baseline", () => {
+  it("preserves tab-indented ~ start, attaches same-indent beats, extracts Speaker [#Tag], and round-trips CRLF byte-for-byte", () => {
+    const raw = [
+      "\t~ start",
+      "\tParent: Good morning.",
+      "\tGabriel [#Smirk]: Ready.",
+      "\t- Clarify",
+      "\t\t# [mistake]",
+      "\t\tParent: Try again.",
+      "\t\t=> after_section_1",
+      "\t~ after_section_1",
+      "\tParent: Back inside.",
+      "\t=> END",
+      "",
+    ].join("\r\n");
+
+    const file = parse(raw, "Gab's DVD (Week2).dialogue", "WEEK 2 DIALOGUE");
+    expect(file.preamble).toHaveLength(0);
+    expect(file.sections).toHaveLength(2);
+
+    const start = file.sections[0]!;
+    expect(start.title).toBe("start");
+    expect(start.body.map((b) => b.kind)).toEqual([
+      "dialogue_line",
+      "dialogue_line",
+      "choice_hub",
+    ]);
+
+    const gabLine = start.body[1] as DialogueLineNode;
+    expect(gabLine.speaker).toBe("Gabriel");
+    expect(gabLine.text).toBe("Ready.");
+    expect(gabLine.tags).toContainEqual({ key: "Smirk", value: "", raw: "[#Smirk]" });
+
+    const hub = start.body[2] as ChoiceHubNode;
+    expect(hub.options).toHaveLength(1);
+    expect(hub.options[0]!.body.map((b) => b.kind)).toEqual([
+      "comment_trivia",
+      "dialogue_line",
+      "portal_jump",
+    ]);
+
+    const afterSec = file.sections[1]!;
+    expect(afterSec.title).toBe("after_section_1");
+    expect(afterSec.body.map((b) => b.kind)).toEqual([
+      "dialogue_line",
+      "end_terminal",
+    ]);
+
+    const emitted = emitDialogueFile(file);
+    expect(createHash("sha256").update(emitted).digest("hex")).toBe(
+      createHash("sha256").update(raw).digest("hex")
+    );
+  });
+
+  it("keeps ~ start on line 1 when edited and computes +3 -0 diff when baselineText is empty", () => {
+    const raw = "~ start\nNarrator: New scene.\n=> END\n";
+    const file = parseDialogueFile({
+      fileId: "new-script-1",
+      folderId: "__default__",
+      folderSlug: "",
+      fileName: "NewScript_9.dialogue",
+      repoPath: "Resources/Dialogue Scripts/NewScript_9.dialogue",
+      baseBlobSha: null,
+      rawText: raw,
+      baselineText: "",
+    });
+
+    expect(file.baselineText).toBe("");
+    expect(file.preamble).toHaveLength(0);
+    expect(file.sections).toHaveLength(1);
+    expect(file.sections[0]!.title).toBe("start");
+    expect(file.sections[0]!.body.map((b) => b.kind)).toEqual([
+      "dialogue_line",
+      "end_terminal",
+    ]);
+
+    const emittedUntouched = emitDialogueFile(file);
+    expect(emittedUntouched.split("\n")[0]).toBe("~ start");
+    expect(emittedUntouched.split("\n")[1]).toBe("Narrator: New scene.");
+    const diff = computeDialogueFileDiff(
+      file.repoPath,
+      file.baselineText ?? "",
+      emittedUntouched
+    );
+    expect(diff.status).toBe("added");
+    expect(diff.additions).toBe(3);
+    expect(diff.deletions).toBe(0);
+
+    // Editing a beat inside ~ start keeps the header on line 1 BEFORE body beats.
+    const firstBeat = file.sections[0]!.body[0] as DialogueLineNode;
+    const editedLine: DialogueLineNode = {
+      ...firstBeat,
+      text: "Updated opening line.",
+      span: markSpanDirty(firstBeat.span),
+    };
+    const editedFile: ScriptFileAST = {
+      ...file,
+      sections: [
+        { ...file.sections[0]!, body: [editedLine, file.sections[0]!.body[1]!] },
+      ],
+    };
+    const emittedEdited = emitDialogueFile(editedFile);
+    const editedLines = emittedEdited.trimEnd().split("\n");
+    expect(editedLines[0]).toBe("~ start");
+    expect(editedLines[1]).toContain("Updated opening line.");
+    expect(editedLines[2]).toContain("=> END");
   });
 });

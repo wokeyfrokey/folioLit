@@ -295,3 +295,87 @@ test.describe("Live local .dialogue draft vs. explicit publish", () => {
     expect(refreshed).not.toContain("set_volume");
   });
 });
+
+test.describe("New script line-1 ~ start & zoom/dock layout", () => {
+  test("NEW-SCRIPT-01: + Script keeps ~ start on line 1, sets baselineText='', and shows +3 -0 diff", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await enterSandbox(page);
+
+    await expect(page.getByText(/main · Synced ✓/)).toBeVisible();
+    await page.getByRole("button", { name: "+ Script" }).click();
+
+    await expect(page.getByText(/main · 1 edited/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /Publish/i })).toContainText("(1)");
+
+    // Open Script Sheet and verify Show .dialogue diff shows ~ start BEFORE body beats (+3 -0).
+    await page.getByRole("button", { name: /Open Script Sheet/i }).first().click();
+    await page.getByTestId("mss-show-dialogue").click();
+
+    await expect(page.getByTestId("mss-diff-stat")).toContainText("+3");
+    await expect(page.getByTestId("mss-diff-stat")).toContainText("-0");
+    await expect(page.getByTestId("mss-diff-line-add")).toHaveCount(3);
+
+    const addedLines = await page.getByTestId("mss-diff-line-add").allInnerTexts();
+    const combined = addedLines.join("\n");
+    const startIdx = combined.indexOf("~ start");
+    const narrIdx = combined.indexOf("Narrator: New scene.");
+    const endIdx = combined.indexOf("=> END");
+    expect(startIdx).toBeGreaterThanOrEqual(0);
+    expect(narrIdx).toBeGreaterThan(startIdx);
+    expect(endIdx).toBeGreaterThan(narrIdx);
+
+    // Switch to Debug view and verify the exact same +3 -0 and line order.
+    await page.getByRole("button", { name: "debug" }).click();
+    await expect(page.getByText("+3", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("-0", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("~ start", { exact: false }).first()).toBeVisible();
+  });
+
+  test("ZOOM-DOCK-01: bottom-left zoom widget never overlaps bottom dock at 1280px or 1440px", async ({
+    page,
+  }) => {
+    const overlaps = (
+      a: { x: number; y: number; width: number; height: number },
+      b: { x: number; y: number; width: number; height: number }
+    ) =>
+      a.x < b.x + b.width &&
+      a.x + a.width > b.x &&
+      a.y < b.y + b.height &&
+      a.y + a.height > b.y;
+
+    for (const vp of [
+      { width: 1280, height: 800 },
+      { width: 1440, height: 900 },
+    ]) {
+      await page.setViewportSize(vp);
+      await enterSandbox(page);
+
+      const zoomWidget = page.getByTestId("mss-zoom-widget");
+      const dock = page.getByRole("button", { name: "Select tool" }).locator("..");
+      const minimap = page.locator(".react-flow__minimap");
+
+      await expect(zoomWidget).toBeVisible();
+      await expect(dock).toBeVisible();
+
+      const zoomBox = await zoomWidget.boundingBox();
+      const dockBox = await dock.boundingBox();
+      const minimapBox = await minimap.boundingBox();
+
+      expect(zoomBox).not.toBeNull();
+      expect(dockBox).not.toBeNull();
+      if (!zoomBox || !dockBox) continue;
+
+      expect(zoomBox.x).toBeGreaterThanOrEqual(0);
+      expect(zoomBox.y).toBeGreaterThanOrEqual(0);
+      expect(zoomBox.x + zoomBox.width).toBeLessThanOrEqual(vp.width);
+      expect(zoomBox.y + zoomBox.height).toBeLessThanOrEqual(vp.height);
+
+      expect(overlaps(zoomBox, dockBox)).toBe(false);
+      if (minimapBox) {
+        expect(overlaps(minimapBox, dockBox)).toBe(false);
+      }
+    }
+  });
+});

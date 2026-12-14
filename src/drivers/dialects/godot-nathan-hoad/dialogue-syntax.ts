@@ -12,6 +12,8 @@ import type { TagEntry } from "@core/ast/narrative-ast";
  * yields exactly `Parent`.
  */
 export const SPEAKER_PATTERN = /^([A-Za-z0-9_ ]+):(?!=)/;
+export const SPEAKER_WITH_TAGS_PATTERN =
+  /^([A-Za-z0-9_ ]+?)\s+((?:\[#[^\]]+\]\s*)+):(?!=)(.*)$/;
 
 const STRUCTURAL_LINE_PATTERN =
   /^(?:[-~%]|=>|if\b|elif\b|else\b|do\b|set\b|call\b|wait\b|speed\b|#|import\b|while\b|match\b|for\b|func\b|var\b|const\b|class\b|class_name\b|extends\b|signal\b|enum\b|break\b|continue\b|return\b|pass\b|assert\b)/;
@@ -30,7 +32,10 @@ export function isExoticGdscriptLine(content: string): boolean {
 }
 
 export function isSpeakerLine(content: string): boolean {
-  return SPEAKER_PATTERN.test(content.trimStart());
+  const trimmed = content.trimStart();
+  return (
+    SPEAKER_PATTERN.test(trimmed) || SPEAKER_WITH_TAGS_PATTERN.test(trimmed)
+  );
 }
 
 export function matchImportDirective(
@@ -48,8 +53,17 @@ export interface SplitSpeakerResult {
   text: string;
 }
 
-/** Splits `Speaker: rest` while protecting colons inside spoken text. */
+/** Splits `Speaker: rest` or `Speaker [#Tag]: rest` while protecting colons inside spoken text. */
 export function splitSpeaker(content: string): SplitSpeakerResult {
+  const withTags = SPEAKER_WITH_TAGS_PATTERN.exec(content);
+  if (withTags && withTags[1] !== undefined && withTags[2] !== undefined) {
+    const body = (withTags[3] ?? "").trimStart();
+    const tagsBlock = withTags[2].trim();
+    return {
+      speaker: withTags[1].trim(),
+      text: body.length > 0 ? `${body} ${tagsBlock}` : tagsBlock,
+    };
+  }
   const match = SPEAKER_PATTERN.exec(content);
   if (!match || match[1] === undefined) {
     return { speaker: "", text: content };

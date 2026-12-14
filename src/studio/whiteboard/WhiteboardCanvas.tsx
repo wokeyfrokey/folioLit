@@ -4,6 +4,7 @@ import {
   BackgroundVariant,
   MiniMap,
   ReactFlow,
+  ReactFlowProvider,
   useReactFlow,
   useViewport,
   type Edge,
@@ -88,7 +89,7 @@ export function CanvasZoomControls({
       role="group"
       aria-label="Canvas zoom controls"
       data-testid="mss-zoom-widget"
-      className="mss-frosted mss-pill absolute bottom-4 left-4 z-30 flex items-center gap-1 border px-2 py-1.5 shadow-lg"
+      className="mss-frosted mss-pill absolute bottom-20 left-4 z-30 flex items-center gap-1 border px-2 py-1.5 shadow-lg"
       style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink)" }}
     >
       <span aria-hidden className="px-1 text-sm leading-none">
@@ -143,7 +144,7 @@ export function CanvasZoomControls({
   );
 }
 
-export function WhiteboardCanvas({
+function WhiteboardCanvasInner({
   activeFile,
   reflectedFunctions,
   stateSingletons,
@@ -573,6 +574,7 @@ export function WhiteboardCanvas({
           pannable
           zoomable
           position="bottom-right"
+          className="hidden md:block !bottom-20 !right-4"
           style={{
             background: "var(--mss-surface-elevated)",
             border: "1px solid var(--mss-border)",
@@ -591,7 +593,7 @@ export function WhiteboardCanvas({
 
       {/* Floating Bottom Canvas Dock */}
       <div
-        className="mss-frosted mss-pill absolute bottom-4 left-1/2 z-20 flex max-w-[calc(100vw-20rem)] -translate-x-1/2 items-center gap-1.5 overflow-x-auto border px-3 py-1.5 shadow-lg whitespace-nowrap"
+        className="mss-frosted mss-pill absolute bottom-4 left-1/2 z-20 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-1.5 overflow-x-auto border px-3 py-1.5 shadow-lg whitespace-nowrap"
         style={{
           borderColor: "var(--mss-border)",
           color: "var(--mss-ink)",
@@ -660,5 +662,13 @@ export function WhiteboardCanvas({
         </button>
       </div>
     </div>
+  );
+}
+
+export function WhiteboardCanvas(props: WhiteboardCanvasProps) {
+  return (
+    <ReactFlowProvider>
+      <WhiteboardCanvasInner {...props} />
+    </ReactFlowProvider>
   );
 }

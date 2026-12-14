@@ -524,14 +524,25 @@ export const EndTerminalNode = React.memo(function EndTerminalNode({
 export const CommentNode = React.memo(function CommentNode({
   data,
 }: NodeProps<StudioNode>) {
+  const isMistake = data.label.toLowerCase().includes("[mistake]");
   return (
     <div
-      className="max-w-[220px] rounded-lg border border-dashed px-2.5 py-1.5 text-[11px] italic shadow-sm"
-      style={{
-        background: "transparent",
-        borderColor: "var(--mss-border)",
-        color: "var(--mss-ink-muted)",
-      }}
+      className={`max-w-[220px] rounded-lg border px-2.5 py-1.5 text-[11px] shadow-sm ${
+        isMistake ? "font-semibold not-italic" : "border-dashed italic"
+      }`}
+      style={
+        isMistake
+          ? {
+              background: "var(--mss-pill-neg-bg)",
+              borderColor: "var(--mss-pill-neg-ink)",
+              color: "var(--mss-pill-neg-ink)",
+            }
+          : {
+              background: "transparent",
+              borderColor: "var(--mss-border)",
+              color: "var(--mss-ink-muted)",
+            }
+      }
     >
       <Handle type="target" position={Position.Left} />
       # {data.label}

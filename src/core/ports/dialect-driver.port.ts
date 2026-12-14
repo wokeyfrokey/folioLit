@@ -14,6 +14,7 @@ export interface ParseFileInput {
   repoPath: string;
   baseBlobSha: string | null;
   rawText: string;
+  baselineText?: string;
 }
 
 export interface DialectDriver {

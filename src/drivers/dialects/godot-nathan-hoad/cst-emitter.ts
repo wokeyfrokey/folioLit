@@ -84,12 +84,33 @@ export function emitDialogueFile(
     if (section.span.deleted) {
       continue;
     }
+    const sectionRawFirst = firstRawLine(section.span.rawText);
+    const headerIndentMatch = /^[ \t]*/.exec(sectionRawFirst);
+    const headerIndent = headerIndentMatch ? headerIndentMatch[0] : "";
     context.lines.push(
       section.span.dirty || section.span.rawText === ""
-        ? `~ ${section.title}`.trimEnd()
-        : firstRawLine(section.span.rawText)
+        ? `${headerIndent}~ ${section.title}`.trimEnd()
+        : sectionRawFirst
     );
-    emitNodes(section.body, 1, context);
+    const countIndentLevels = (ws: string): number => {
+      if (ws.length === 0) return 0;
+      if (ws.includes("\t")) return (ws.match(/\t/g) ?? []).length;
+      const step = context.file.indentUnit.startsWith(" ")
+        ? Math.max(1, context.file.indentUnit.length)
+        : 2;
+      return Math.max(1, Math.round(ws.length / step));
+    };
+    const firstSpannedBeat = section.body.find(
+      (b) => b.kind !== "comment_trivia" && b.span.rawText.trim().length > 0
+    );
+    let bodyDepth = Math.max(1, countIndentLevels(headerIndent));
+    if (firstSpannedBeat) {
+      const beatFirst = firstRawLine(firstSpannedBeat.span.rawText);
+      const beatIndentMatch = /^[ \t]*/.exec(beatFirst);
+      const beatIndent = beatIndentMatch ? beatIndentMatch[0] : "";
+      bodyDepth = countIndentLevels(beatIndent);
+    }
+    emitNodes(section.body, bodyDepth, context);
   }
 
   const body = context.lines.join(eol);

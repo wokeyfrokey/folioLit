@@ -336,4 +336,160 @@ test.describe("GitHub Authentication & Repository Sync Usability", () => {
     await expect(page.getByText("AlaineMagz/Across-The-Table")).toBeVisible();
     await expect(page.getByText("Gab's Old Diary (Week1).dialogue")).toBeVisible();
   });
+
+  test("AUTH-10: Tab-indented ~ start, same-indent beats, CRLF, and StoryState autoload hydrate with 0 false edits", async ({
+    page,
+  }) => {
+    const blobs: Record<string, string> = {
+      blob_att_godot: [
+        "[application]",
+        'config/name="Across-The-Table"',
+        'dialogue_manager/runtime/state_autoload_shortcuts=PackedStringArray("StoryState")',
+        "",
+        "[autoload]",
+        'StoryState="*res://Scripts/Autoloads/story_state.gd"',
+        'DialogueManager="*res://addons/dialogue_manager/dialogue_manager.gd"',
+        'AudioManager="*res://Scripts/Autoloads/audio_manager.gd"',
+      ].join("\n"),
+      blob_att_story: [
+        "extends Node",
+        "var week_day: int = 1",
+        "func add_tokens(amount: int = 1) -> void:",
+        "\tpass",
+        "func set_flag(flag_name: String) -> void:",
+        "\tpass",
+      ].join("\n"),
+      blob_att_dm: [
+        "extends Node",
+        "func get_next_dialogue_line(resource, title := ''):",
+        "\tpass",
+      ].join("\n"),
+      blob_att_audio: [
+        "extends Node",
+        "func set_volume(bus: String, value: float) -> void:",
+        "\tpass",
+      ].join("\n"),
+      blob_att_week2_dvd: [
+        "\t~ start",
+        "\tParent: Good morning.",
+        "\tGabriel [#Smirk]: Ready.",
+        "\t- Clarify",
+        "\t\t# [mistake]",
+        "\t\tParent: Try again.",
+        "\t\t=> after_section_1",
+        "\t~ after_section_1",
+        "\tParent: Back inside.",
+        "\t=> END",
+        "",
+      ].join("\r\n"),
+    };
+
+    await page.route("https://api.github.com/**", async (route) => {
+      const url = route.request().url();
+      if (url.includes("/user/repos")) {
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify([
+            {
+              full_name: "AlaineMagz/Across-The-Table",
+              default_branch: "main",
+              updated_at: "2026-12-14T00:00:00Z",
+              owner: { avatar_url: "https://avatars.githubusercontent.com/u/1?v=4" },
+            },
+          ]),
+        });
+      }
+      if (url.endsWith("/repos/AlaineMagz/Across-The-Table")) {
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ permissions: { pull: true, push: true, admin: false } }),
+        });
+      }
+      if (url.includes("/branches/main")) {
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ protected: false }),
+        });
+      }
+      if (url.includes("/git/ref/")) {
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ object: { sha: "commit_att_1" } }),
+        });
+      }
+      if (url.includes("/git/commits/commit_att_1")) {
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ sha: "commit_att_1", tree: { sha: "tree_att_1" } }),
+        });
+      }
+      if (url.includes("/git/trees/tree_att_1")) {
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            sha: "tree_att_1",
+            truncated: false,
+            tree: [
+              { path: "project.godot", mode: "100644", type: "blob", sha: "blob_att_godot" },
+              { path: "Scripts/Autoloads/story_state.gd", mode: "100644", type: "blob", sha: "blob_att_story" },
+              { path: "addons/dialogue_manager/dialogue_manager.gd", mode: "100644", type: "blob", sha: "blob_att_dm" },
+              { path: "Scripts/Autoloads/audio_manager.gd", mode: "100644", type: "blob", sha: "blob_att_audio" },
+              {
+                path: "Resources/Dialogue Scripts/WEEK 2 DIALOGUE/Gab's DVD (Week2).dialogue",
+                mode: "100644",
+                type: "blob",
+                sha: "blob_att_week2_dvd",
+              },
+            ],
+          }),
+        });
+      }
+      const blobMatch = /\/git\/blobs\/([^?]+)/.exec(url);
+      if (blobMatch?.[1] && blobs[blobMatch[1]]) {
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            sha: blobMatch[1],
+            encoding: "base64",
+            content: b64(blobs[blobMatch[1]]!),
+          }),
+        });
+      }
+      return route.fulfill({ status: 404, body: JSON.stringify({ message: "Not Found" }) });
+    });
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/");
+    await openPatFallback(page);
+    await page.locator("#mss-pat-input").fill("ghp_mockAttToken123");
+    await page.getByRole("button", { name: "Continue →" }).click();
+    await page.locator("#mss-repo-input").fill("AlaineMagz/Across-The-Table");
+    await page.getByRole("button", { name: "Open Narrative Workspace" }).click();
+
+    await expect(page.getByText("Gab's DVD (Week2).dialogue")).toBeVisible();
+    await expect(page.getByText(/main · Synced ✓/)).toBeVisible();
+
+    // All beats inside `\t~ start` and `\t~ after_section_1` must expand onto canvas.
+    await expect(page.getByText("Good morning.", { exact: false }).first()).toBeVisible();
+    await expect(page.getByText("Ready.", { exact: false }).first()).toBeVisible();
+    await expect(page.getByText("#Smirk", { exact: false }).first()).toBeVisible();
+    await expect(page.getByText("[mistake]", { exact: false }).first()).toBeVisible();
+    await expect(page.getByText("Try again.", { exact: false }).first()).toBeVisible();
+    await expect(page.getByText("Back inside.", { exact: false }).first()).toBeVisible();
+
+    // Game Functions dock exposes StoryState only (zero DialogueManager / AudioManager leakage).
+    const dock = page.getByTestId("mss-game-functions");
+    await expect(dock).toContainText("add_tokens");
+    await expect(dock).toContainText("set_flag");
+    const dockText = await dock.innerText();
+    expect(dockText).not.toContain("get_next_dialogue_line");
+    expect(dockText).not.toContain("set_volume");
+  });
 });

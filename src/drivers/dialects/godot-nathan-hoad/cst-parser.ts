@@ -1,4 +1,4 @@
-﻿import type {
+import type {
   BeatNode,
   ChoiceHubNode,
   ChoiceOptionModel,
@@ -134,7 +134,7 @@ class DialogueFileParser {
       edges: [],
       dirty: false,
       trailingNewline: this.trailingNewline,
-      baselineText: this.input.rawText,
+      baselineText: this.input.baselineText ?? this.input.rawText,
     };
     file.edges = buildEdges(file);
     return file;
@@ -163,7 +163,7 @@ class DialogueFileParser {
     const uid = this.nextUid(title, "title_section");
     const start = this.cursor;
     this.cursor += 1;
-    const body = this.parseBeats(line.depth + 1, title);
+    const body = this.parseBeats(0, title);
     const end = Math.max(start, this.cursor - 1);
     this.sections.push({
       kind: "title_section",

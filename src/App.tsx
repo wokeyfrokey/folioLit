@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ReactFlowProvider } from "@xyflow/react";
 import {
   DEFAULT_FOLDER_ID,
   createCustomFolder,
@@ -480,14 +479,13 @@ export function App() {
 
   return (
     <ThemeProvider>
-      <ReactFlowProvider>
-        <div
-          className="flex h-[100dvh] w-screen flex-col overflow-hidden"
-          style={{
-            background: "var(--mss-canvas-bg)",
-            color: "var(--mss-ink)",
-          }}
-        >
+      <div
+        className="flex h-[100dvh] w-screen flex-col overflow-hidden"
+        style={{
+          background: "var(--mss-canvas-bg)",
+          color: "var(--mss-ink)",
+        }}
+      >
           <ConnectRepoModal
             isOpen={!project}
             onConnected={(payload) => {
@@ -589,6 +587,7 @@ export function App() {
                       repoPath,
                       baseBlobSha: null,
                       rawText: "~ start\nNarrator: New scene.\n=> END\n",
+                      baselineText: "",
                     });
                     setProject({
                       ...project,
@@ -706,8 +705,7 @@ export function App() {
               />
             </>
           )}
-        </div>
-      </ReactFlowProvider>
+      </div>
     </ThemeProvider>
   );
 }
