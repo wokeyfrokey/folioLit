@@ -13,6 +13,12 @@ export const SourceSpanSchema = z.object({
   dirty: z.boolean(),
   indentUnit: z.string(),
   lineEnding: LineEndingSchema,
+  /**
+   * When true the originating `startLine..endLine` range is spliced out of the
+   * emitted source instead of recompiled. Engine-agnostic: every dialect
+   * emitter honours the same deletion flag.
+   */
+  deleted: z.boolean().optional(),
 });
 
 export interface SourceSpan {
@@ -22,6 +28,7 @@ export interface SourceSpan {
   dirty: boolean;
   indentUnit: string;
   lineEnding: LineEnding;
+  deleted?: boolean;
 }
 
 /**
@@ -71,6 +78,20 @@ export function markSpanDirty(span: SourceSpan): SourceSpan {
   return {
     ...span,
     dirty: true,
+  };
+}
+
+/**
+ * Returns a copy of the span marked deleted so the emitter splices the
+ * original `startLine..endLine` range out of the output.
+ */
+export function markSpanDeleted(span: SourceSpan): SourceSpan {
+  if (span.deleted) {
+    return span;
+  }
+  return {
+    ...span,
+    deleted: true,
   };
 }
 

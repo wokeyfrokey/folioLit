@@ -55,6 +55,8 @@ export interface ConditionBranch {
   branchKind: "if" | "elif" | "else" | "random_weight";
   conditionExpr: string;
   weightPercent?: number;
+  /** Raw relative weight for `%` / `%3` random branches (percent is derived). */
+  weight?: number;
   body: BeatNode[];
   span: SourceSpan;
 }
@@ -170,6 +172,11 @@ export interface ScriptFileAST {
   edges: EdgeModel[];
   dirty: boolean;
   pendingDelete?: boolean;
+  /**
+   * Whether the parsed source ended with a line terminator. The emitter uses
+   * this to reproduce the exact trailing byte(s) of the original file.
+   */
+  trailingNewline?: boolean;
 }
 
 export interface NarrativeProjectAST {
