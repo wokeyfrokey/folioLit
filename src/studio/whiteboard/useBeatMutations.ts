@@ -21,6 +21,7 @@ import {
   editDialogueBeat,
   editPortalTarget,
   removeBeatTag,
+  removeBeat,
   removeConditionBranch,
   revertBeat as revertBeatMutation,
   setBeatExpression,
@@ -29,6 +30,7 @@ import {
   updateFunctionCall,
 } from "./beat-mutations";
 import {
+  createAppendedDialogueBeat,
   createFunctionCallBeat,
   createQuickInsertBeat,
   type QuickInsertKind,
@@ -104,6 +106,17 @@ export interface BeatMutationActions {
   replaceFunction: (beatUid: string, callExpression: string) => void;
   /** `/line`-style slash insert at the end of a script-sheet section. */
   insertSlashBeat: (sectionTitle: string, cmd: SlashBeatCommand) => void;
+  /**
+   * Bottom `+` on a dialogue card: appends a real `dialogue_line` beat after
+   * the card's last row, inheriting its speaker. The run re-groups on the
+   * next projection, so the row lands inside the same card, dashed apart.
+   */
+  appendDialogueLine: (lastBeatUid: string) => void;
+  /**
+   * Side `−` on a stacked dialogue row: deletes that one beat. Sibling rows,
+   * their edits and the card's outgoing wires are untouched.
+   */
+  removeDialogueLine: (beatUid: string) => void;
   /** Clears a beat's dirty span so the committed file text wins again. */
   revertBeat: (beatUid: string) => void;
 }
@@ -180,6 +193,12 @@ export function useBeatMutations(
           return createQuickInsertBeat(file, lastBeat.uid, kind, schema);
         });
       },
+      appendDialogueLine: (lastBeatUid) =>
+        mutateActiveFile((file) =>
+          createAppendedDialogueBeat(file, lastBeatUid)
+        ),
+      removeDialogueLine: (beatUid) =>
+        mutateActiveFile((file) => removeBeat(file, beatUid)),
       revertBeat: (beatUid) =>
         mutateActiveFile((file) => revertBeatMutation(file, beatUid)),
     }),

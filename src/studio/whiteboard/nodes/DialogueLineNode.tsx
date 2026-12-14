@@ -1,11 +1,23 @@
 /**
- * The dialogue beat card: speaker combobox, expression pill, tag row, prose
- * editor and the right-side `+` quick-insert menu. All edits flow through the
- * whiteboard actions context straight into the AST, re-emitting the local
- * `.dialogue` draft instantly; nothing touches GitHub before Publish.
+ * The dialogue beat card.
+ *
+ * Consecutive `dialogue_line` beats of a body arrive (via `canvas-graph.ts`)
+ * as ONE card whose `data.beats` rows are each a real, independent AST beat —
+ * grouping is a pure canvas projection, the CST keeps one beat per line and
+ * parse/emit stay byte-identical. Every row carries its own speaker field,
+ * prose area, expression pill and tag row; rows are separated by dashed
+ * dividers that double as GAME FUNCTIONS drop targets, a side `−` deletes a
+ * single row, and the bottom `+` appends a fresh beat after `lastBeatUid`.
+ * The right `+` quick-insert menu anchors on `lastBeatUid` too, so a Choice,
+ * Condition or Jump lands after the whole conversation, never after line 1.
+ *
+ * All edits flow through `useWhiteboardActions()` straight into the AST,
+ * re-emitting the local `.dialogue` draft instantly; nothing touches GitHub
+ * before Publish.
  */
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
+import type { DialogueBeatRow } from "../canvas-graph";
 import { useWhiteboardActions } from "../WhiteboardActionsContext";
 import type { StudioNode } from "./node-types";
 import {
@@ -18,67 +30,74 @@ import {
   useCommitOnLeave,
 } from "./inline-editors";
 
-export const DialogueLineNode = React.memo(function DialogueLineNode({
-  id,
-  data,
-}: NodeProps<StudioNode>) {
-  const { mutations, knownSpeakers, knownExpressions } = useWhiteboardActions();
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [tagDraft, setTagDraft] = useState<string | null>(null);
-  const beatUid = data.beatUid ?? id;
-  const speakers = knownSpeakers;
-  const expressions = knownExpressions;
-  const continuation = data.continuationLines ?? [];
-  const prose = [data.text ?? data.label, ...continuation].filter(Boolean).join("\n");
-  const rows = Math.max(2, Math.min(1 + continuation.length, 4));
+/** A single-line card without `data.beats` still renders through one row. */
+function rowFromLegacyData(data: StudioNode["data"]): DialogueBeatRow {
+  return {
+    uid: data.beatUid ?? "",
+    speaker: data.speaker ?? "",
+    text: data.text ?? data.label,
+    expression: data.expression ?? "",
+    expressionTagKey: data.expressionTagKey,
+    tags: data.tags ?? [],
+    continuationLines: data.continuationLines ?? [],
+    dirty: false,
+  };
+}
 
-  const speaker = useCommitOnLeave(data.speaker ?? "", (next) =>
-    mutations.editDialogue(beatUid, { speaker: next.trim() })
+const FUNCTION_MIME = "application/mss-function";
+
+/** One stacked line of a grouped card: fully editable, individually removable. */
+const DialogueRow = React.memo(function DialogueRow({
+  row,
+  showRemove,
+  tagDraftValue,
+  onStartTag,
+  onTagChange,
+  onCommitTag,
+  onCancelTag,
+}: {
+  row: DialogueBeatRow;
+  showRemove: boolean;
+  /** Non-null while THIS row owns the `+ Tag` draft input. */
+  tagDraftValue: string | null;
+  onStartTag: () => void;
+  onTagChange: (value: string) => void;
+  onCommitTag: (raw: string) => void;
+  onCancelTag: () => void;
+}) {
+  const { mutations, knownSpeakers, knownExpressions } = useWhiteboardActions();
+  const listSalt = row.uid.replace(/[^a-zA-Z0-9]/g, "");
+
+  const speaker = useCommitOnLeave(row.speaker, (next) =>
+    mutations.editDialogue(row.uid, { speaker: next.trim() })
   );
-  const expression = useCommitOnLeave(data.expression ?? "", (next) =>
-    mutations.editExpression(beatUid, next)
+  const expression = useCommitOnLeave(row.expression, (next) =>
+    mutations.editExpression(row.uid, next)
   );
+  const prose = [row.text, ...row.continuationLines].filter(Boolean).join("\n");
+  const rows = Math.max(2, Math.min(1 + row.continuationLines.length, 4));
   const body = useCommitOnLeave(prose, (next) =>
-    mutations.editDialogue(beatUid, { text: next })
+    mutations.editDialogue(row.uid, { text: next })
   );
 
   const commitTag = () => {
-    const raw = (tagDraft ?? "").trim();
-    setTagDraft(null);
-    if (raw.length === 0) {
-      return;
-    }
-    const clean = raw.replace(/^#+/, "").replace(/\]$/, "");
-    const colon = clean.indexOf(":");
-    if (colon >= 0) {
-      mutations.addBeatTag(beatUid, clean.slice(0, colon).trim(), clean.slice(colon + 1).trim());
-    } else {
-      mutations.addBeatTag(beatUid, clean, "");
-    }
+    const raw = tagDraftValue ?? "";
+    onCommitTag(raw);
   };
 
   return (
-    <div
-      data-beat-uid={beatUid}
-      data-testid="mss-beat-card"
-      className={`relative h-full w-full overflow-hidden rounded-xl border p-2.5 shadow-sm ${
-        data.isHighlighted ? "ring-2 ring-indigo-500" : ""
-      }`}
-      style={baseCardStyle}
-    >
-      <Handle type="target" position={Position.Left} />
-
+    <div data-testid="mss-dialogue-row" data-beat-uid={row.uid}>
       <div className="mb-1 flex items-center gap-1">
         <InlineField
           field={speaker}
           ariaLabel="Speaker (empty for narration)"
           placeholder="Narrator"
           testId="mss-inline-speaker"
-          listId={`mss-speakers-${beatUid.replace(/[^a-zA-Z0-9]/g, "")}`}
-          className="w-[104px] shrink-0 font-semibold"
+          listId={`mss-speakers-${listSalt}`}
+          className="w-[96px] shrink-0 font-semibold"
         />
-        <datalist id={`mss-speakers-${beatUid.replace(/[^a-zA-Z0-9]/g, "")}`}>
-          {speakers.map((name) => (
+        <datalist id={`mss-speakers-${listSalt}`}>
+          {knownSpeakers.map((name) => (
             <option key={name} value={name} />
           ))}
         </datalist>
@@ -86,8 +105,28 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
           className="ml-auto shrink-0 truncate text-[9px] uppercase tracking-wide"
           style={{ color: "var(--mss-ink-muted)" }}
         >
-          {(data.speaker ?? "").length === 0 ? "narration" : "line"}
+          {row.speaker.length === 0 ? "narration" : "line"}
         </span>
+        {showRemove && (
+          <button
+            type="button"
+            aria-label="Remove dialogue line"
+            title="Remove this line (and nothing else)"
+            data-testid="mss-dialogue-row-remove"
+            onClick={(e) => {
+              e.stopPropagation();
+              mutations.removeDialogueLine(row.uid);
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            className="shrink-0 rounded-full border px-1.5 text-[10px] font-bold leading-4"
+            style={{
+              borderColor: "var(--mss-border)",
+              color: "var(--mss-danger, #E11D48)",
+            }}
+          >
+            −
+          </button>
+        )}
       </div>
 
       <InlineProse
@@ -98,17 +137,17 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
         placeholder="What is said…"
       />
 
-      <div className="mt-1 flex flex-wrap items-center gap-1">
+      <div className="mt-1 flex flex-wrap items-center gap-1 pb-1">
         <PillEditor
           field={expression}
           testId="mss-inline-expression"
           ariaLabel="Expression tag"
           placeholder="Smirk"
-          listId={`mss-expressions-${beatUid.replace(/[^a-zA-Z0-9]/g, "")}`}
-          suggestions={expressions}
+          listId={`mss-expressions-${listSalt}`}
+          suggestions={knownExpressions}
         />
 
-        {(data.tags ?? []).map((tag) => {
+        {row.tags.map((tag) => {
           const key = tag.split(":")[0] ?? tag;
           return (
             <span
@@ -123,7 +162,7 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
                 aria-label={`Remove tag ${key}`}
                 onClick={(e) => {
                   e.stopPropagation();
-                  mutations.removeBeatTag(beatUid, key);
+                  mutations.removeBeatTag(row.uid, key);
                 }}
                 className="opacity-40 hover:opacity-100"
                 style={{ color: "var(--mss-danger, #E11D48)" }}
@@ -134,14 +173,14 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
           );
         })}
 
-        {tagDraft === null ? (
+        {tagDraftValue === null ? (
           <button
             type="button"
             aria-label="Add tag"
             title="Add a [#tag] or [#tag:value] tag"
             onClick={(e) => {
               e.stopPropagation();
-              setTagDraft("");
+              onStartTag();
             }}
             className="mss-pill border px-1.5 py-0.5 text-[9px] font-semibold"
             style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink-muted)" }}
@@ -152,13 +191,13 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
           <input
             type="text"
             autoFocus
-            value={tagDraft}
+            value={tagDraftValue}
             aria-label="New tag"
             data-testid="mss-inline-new-tag"
             placeholder="blur:0.4"
             onChange={(e) => {
               e.stopPropagation();
-              setTagDraft(e.target.value);
+              onTagChange(e.target.value);
             }}
             onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
@@ -170,13 +209,164 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
                 commitTag();
               } else if (e.key === "Escape") {
                 e.preventDefault();
-                setTagDraft(null);
+                onCancelTag();
               }
             }}
             className={`${EDIT_CLASS} w-[70px] rounded border px-1 py-0.5 text-[9px] outline-none`}
             style={{ borderColor: "var(--mss-border)" }}
           />
         )}
+      </div>
+    </div>
+  );
+});
+
+export const DialogueLineNode = React.memo(function DialogueLineNode({
+  id,
+  data,
+}: NodeProps<StudioNode>) {
+  const { mutations, requestFunctionDrop } = useWhiteboardActions();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [tagDraft, setTagDraft] = useState<{ uid: string; value: string } | null>(
+    null
+  );
+  const [dividerHint, setDividerHint] = useState<string | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
+  const beatUid = data.beatUid ?? id;
+  const rows: readonly DialogueBeatRow[] =
+    data.beats ?? [rowFromLegacyData(data)];
+  // Everything that hangs OFF the card anchors at the LAST stacked row, so a
+  // quick-insert or bottom-append joins the end of the conversation instead
+  // of splitting the block after line 1.
+  const anchorUid = data.lastBeatUid ?? beatUid;
+
+  const rowCount = rows.length;
+  const previousRows = useRef(rowCount);
+  useEffect(() => {
+    // A bottom `+` click grows the run by one row: put the caret straight in
+    // the new line's prose area so the writer just types.
+    if (rowCount > previousRows.current) {
+      const areas = rootRef.current?.querySelectorAll("textarea");
+      const last = areas?.[areas.length - 1] as HTMLTextAreaElement | undefined;
+      last?.focus();
+      last?.select();
+    }
+    previousRows.current = rowCount;
+  }, [rowCount]);
+
+  const onDividerDrop = (row: DialogueBeatRow, e: React.DragEvent) => {
+    const fnJson = e.dataTransfer.getData(FUNCTION_MIME);
+    if (!fnJson) {
+      return;
+    }
+    e.preventDefault();
+    // Own the drop: the canvas-wide handler would otherwise anchor the splice
+    // on the card's first beat and split the conversation after line 1.
+    e.stopPropagation();
+    setDividerHint(null);
+    requestFunctionDrop(row.uid, fnJson, { x: e.clientX, y: e.clientY });
+  };
+
+  return (
+    <div
+      ref={rootRef}
+      data-beat-uid={beatUid}
+      data-dialogue-stack-last={data.lastBeatUid ?? beatUid}
+      data-testid="mss-beat-card"
+      className={`relative h-full w-full overflow-hidden rounded-xl border p-2.5 shadow-sm ${
+        data.isHighlighted ? "ring-2 ring-indigo-500" : ""
+      }`}
+      style={baseCardStyle}
+    >
+      <Handle type="target" position={Position.Left} />
+
+      {rows.map((row, index) => (
+        <React.Fragment key={row.uid}>
+          {index > 0 && (
+            <div
+              data-testid="mss-dialogue-divider"
+              aria-hidden={dividerHint === null ? "true" : undefined}
+              title="Drop a GAME FUNCTIONS pill here to splice a call between these lines"
+              onDragOver={(e) => {
+                if (!Array.from(e.dataTransfer.types).includes(FUNCTION_MIME)) {
+                  return;
+                }
+                e.preventDefault();
+                e.stopPropagation();
+                e.dataTransfer.dropEffect = "copy";
+                setDividerHint(row.uid);
+              }}
+              onDragLeave={() => setDividerHint(null)}
+              onDrop={(e) => onDividerDrop(row, e)}
+              className="my-1 flex items-center"
+              style={{ height: 10 }}
+            >
+              <span
+                className="block w-full border-t border-dashed"
+                style={{
+                  borderColor:
+                    dividerHint === row.uid
+                      ? "var(--mss-cta)"
+                      : "var(--mss-border)",
+                  opacity: dividerHint === row.uid ? 1 : 0.8,
+                }}
+              />
+              {dividerHint === row.uid && (
+                <span className="ml-1 text-[8px] font-bold" style={{ color: "var(--mss-cta)" }}>
+                  ƒ drop
+                </span>
+              )}
+            </div>
+          )}
+          <DialogueRow
+            row={row}
+            showRemove={rowCount > 1}
+            tagDraftValue={tagDraft?.uid === row.uid ? tagDraft.value : null}
+            onStartTag={() => setTagDraft({ uid: row.uid, value: "" })}
+            onTagChange={(value) => setTagDraft({ uid: row.uid, value })}
+            onCommitTag={(raw) => {
+              const clean = raw.trim().replace(/^#+/, "").replace(/\]$/, "");
+              setTagDraft(null);
+              if (clean.length === 0) {
+                return;
+              }
+              const colon = clean.indexOf(":");
+              if (colon >= 0) {
+                mutations.addBeatTag(
+                  row.uid,
+                  clean.slice(0, colon).trim(),
+                  clean.slice(colon + 1).trim()
+                );
+              } else {
+                mutations.addBeatTag(row.uid, clean, "");
+              }
+            }}
+            onCancelTag={() => setTagDraft(null)}
+          />
+        </React.Fragment>
+      ))}
+
+      {/* Bottom `+`: appends a real dialogue_line beat after the last row. */}
+      <div className="mt-0.5 flex justify-center" style={{ height: 16 }}>
+        <button
+          type="button"
+          aria-label="Append dialogue line"
+          title="Append another line to this block"
+          data-testid="mss-dialogue-extend"
+          onClick={(e) => {
+            e.stopPropagation();
+            mutations.appendDialogueLine(anchorUid);
+          }}
+          className="nodrag nopan flex h-4 min-w-[44px] items-center justify-center rounded-full border text-[10px] font-bold leading-none"
+          style={{
+            borderColor: "var(--mss-border)",
+            color: "var(--mss-ink-muted)",
+            background: "transparent",
+          }}
+        >
+          ＋ next line
+        </button>
       </div>
 
       <button
@@ -217,7 +407,7 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
               onClick={(e) => {
                 e.stopPropagation();
                 setMenuOpen(false);
-                mutations.quickInsert(id, kind);
+                mutations.quickInsert(anchorUid, kind);
               }}
               className="mss-pill block w-full rounded-lg px-2.5 py-1.5 text-left text-xs hover:opacity-80"
             >

@@ -206,3 +206,43 @@ export function createFunctionCallBeat(
 
   return insertBeatAfter(file, sourceNodeId, newBeat, position);
 }
+
+/**
+ * The bottom `+` on a dialogue card: appends a real, independent
+ * `dialogue_line` beat directly after the anchor (the card's `lastBeatUid`),
+ * inheriting that beat's speaker so `dad: hello` grows into `dad: ...`.
+ * The new row carries its own uid, tags and dirty span — never wrapped
+ * continuation text — and canvas grouping re-joins it into the same card
+ * automatically on the next projection.
+ */
+export function createAppendedDialogueBeat(
+  file: ScriptFileAST,
+  previousBeatUid: string
+): ScriptFileAST {
+  const anchor = findBeatInFile(file, previousBeatUid);
+  if (!anchor || anchor.kind !== "dialogue_line") {
+    return file;
+  }
+
+  const text = "…";
+  const rawText =
+    anchor.speaker.length > 0 ? `${anchor.speaker}: ${text}` : text;
+  const newBeat: BeatNode = {
+    uid: `${file.fileId}::dialogue_line::${countBeatsOfKind(file, "dialogue_line")}`,
+    kind: "dialogue_line",
+    speaker: anchor.speaker,
+    text,
+    continuationLines: [],
+    tags: [],
+    span: {
+      startLine: 0,
+      endLine: 0,
+      rawText,
+      dirty: true,
+      indentUnit: file.indentUnit,
+      lineEnding: file.lineEnding,
+    },
+  };
+
+  return insertBeatAfter(file, previousBeatUid, newBeat, "after");
+}

@@ -274,8 +274,16 @@ describe("table of contents", () => {
     expect(toc.map((section) => section.title)).toEqual(["start", "after_section_2"]);
     expect(toc[0]!.isStart).toBe(true);
     expect(toc[0]!.nodeId).toBe(titleNodeId(file.sections[0]!.uid));
-    // 4 top-level beats + 2 nested inside option bodies.
-    expect(toc[0]!.beatCount).toBe(6);
+    // `Narrator:` + `Jas:` are consecutive → one grouped card entry,
+    // plus the hub, its 2 nested option beats and the jump = 5.
+    expect(toc[0]!.beatCount).toBe(5);
+    const opening = toc[0]!.entries[0]!;
+    expect(opening.kind).toBe("dialogue");
+    expect(opening.label).toContain("A quiet house.");
+    // The badge reports the extra rows stacked inside the same card.
+    expect(opening.extraLines).toBe(1);
+    // …and the entry still teleports to the run's real canvas node.
+    expect(opening.nodeId).toBe(file.sections[0]!.body[0]!.uid);
     // condition + 2 nested branch beats + END.
     expect(toc[1]!.beatCount).toBe(4);
 

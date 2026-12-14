@@ -2,6 +2,7 @@ import type {
   BeatNode,
   ChoiceOptionModel,
   ConditionBranch,
+  DialogueLineNode,
   ScriptFileAST,
   TitleSectionNode,
 } from "@core/ast/narrative-ast";
@@ -140,6 +141,30 @@ export interface ConditionBranchRow {
   isWired: boolean;
 }
 
+/**
+ * One rendered line inside a grouped dialogue card. Consecutive
+ * `dialogue_line` beats of the same body project into a single card whose
+ * `beats` rows each carry the *real* beat identity, so speaker/tag/prose
+ * edits, row removal and quick-insert always address the exact AST node.
+ * This is pure canvas projection: the CST (`sections[].body`) keeps one
+ * independent beat per line, and parse/emit stay byte-identical.
+ */
+export interface DialogueBeatRow {
+  uid: string;
+  speaker: string;
+  text: string;
+  /** Portrait expression value rendered by the pill ("" when none). */
+  expression: string;
+  /** Tag key holding the expression, so pill edits round-trip to that slot. */
+  expressionTagKey?: string;
+  /** Rendered tags, e.g. `blur:0.4` (expression tag excluded). */
+  tags: string[];
+  /** Wrapped continuation lines belonging to this row's bubble only. */
+  continuationLines: string[];
+  /** True when the beat was authored in-studio (dirty span) vs parsed. */
+  dirty: boolean;
+}
+
 export interface CanvasNodeData extends Record<string, unknown> {
   label: string;
   beatUid?: string;
@@ -156,6 +181,17 @@ export interface CanvasNodeData extends Record<string, unknown> {
   functionExpr?: string;
   options?: ChoiceOptionRow[];
   branches?: ConditionBranchRow[];
+  /**
+   * Grouped dialogue card: every consecutive `dialogue_line` beat of the run,
+   * in file order. Single-line cards omit it (legacy fields describe the row).
+   */
+  beats?: DialogueBeatRow[];
+  /**
+   * Uid of the LAST beat in a grouped card. Incoming wires target the card
+   * id (= first beat); quick-insert, bottom-append and lower-half drops must
+   * anchor here so new beats join the end of the conversation, not line 1.
+   */
+  lastBeatUid?: string;
   sectionTitle?: string;
   beatCount?: number;
   isExpanded?: boolean;
@@ -237,6 +273,15 @@ const TAG_ROW_HEIGHT = 20;
 export const MAX_VISIBLE_CONTINUATION = 2;
 /** Tag pills that fit on the expression row before it wraps. */
 const TAG_WRAP_THRESHOLD = 3;
+/**
+ * Stacked-row geometry for grouped dialogue cards. Every row shows its own
+ * speaker line, 2-row prose area and tag/expression row; rows share the card
+ * padding, and the card reserves a footer strip for the bottom `+`.
+ */
+export const DIALOGUE_DIVIDER_HEIGHT = 10;
+const DIALOGUE_ROW_BASE_HEIGHT = 94;
+const DIALOGUE_CARD_PADDING = 28;
+const DIALOGUE_APPEND_ROW_HEIGHT = 18;
 /** Vertical rhythm between beats; also the layout engine's sequence gap. */
 export const BEAT_STEP_Y = SEQUENCE_GAP_Y;
 
@@ -470,6 +515,127 @@ function beatNodeData(beat: BeatNode): {
   return { type: "comment", data: { ...data, label: beat.text.trim() } };
 }
 
+/** One projected row of a grouped dialogue card, from a real AST beat. */
+function rowForBeat(beat: DialogueLineNode): DialogueBeatRow {
+  const expressionTag = findExpressionTag(beat.tags);
+  const identity = deriveDialogueIdentity(beat);
+  return {
+    uid: beat.uid,
+    speaker: identity.speaker,
+    text: identity.text,
+    expression: expressionTag
+      ? expressionTag.value.length > 0
+        ? expressionTag.value
+        : expressionTag.key
+      : "",
+    ...(expressionTag ? { expressionTagKey: expressionTag.key } : {}),
+    tags: beat.tags
+      .filter((tag) => tag !== expressionTag)
+      .map((tag) => (tag.value ? `${tag.key}:${tag.value}` : tag.key)),
+    continuationLines: beat.continuationLines,
+    dirty: beat.span.dirty,
+  };
+}
+
+/**
+ * Reserved height for a stacked card: shared padding + one block per row
+ * (speaker line, prose rows incl. capped continuations, tag row incl. wraps)
+ * + a divider between rows + the bottom `+` strip. Estimates must stay >=
+ * rendered content so the zero-overlap guarantee holds on grouped cards too.
+ */
+function groupedDialogueHeight(beats: readonly DialogueLineNode[]): number {
+  let rows = 0;
+  for (const beat of beats) {
+    const proseRows = Math.max(2, Math.min(1 + beat.continuationLines.length, 4));
+    const extraTags = beat.tags.filter(
+      (tag) => tag !== findExpressionTag(beat.tags)
+    ).length;
+    rows +=
+      DIALOGUE_ROW_BASE_HEIGHT +
+      (proseRows - 2) * CONTINUATION_ROW_HEIGHT +
+      (extraTags > TAG_WRAP_THRESHOLD ? TAG_ROW_HEIGHT : 0);
+  }
+  return (
+    DIALOGUE_CARD_PADDING +
+    rows +
+    (beats.length - 1) * DIALOGUE_DIVIDER_HEIGHT +
+    DIALOGUE_APPEND_ROW_HEIGHT
+  );
+}
+
+/**
+ * One position in a laid-out sequence: either a single beat, or a run of two
+ * or more consecutive `dialogue_line` beats projected into one taller card.
+ * The unit's canvas id is always the FIRST beat's uid; incoming wires, edges
+ * and TOC teleports all key off it while the run's beats stay individual.
+ */
+export type LayoutUnit =
+  | { kind: "single"; id: string; beat: BeatNode }
+  | { kind: "group"; id: string; beats: readonly DialogueLineNode[] };
+
+/** Groups consecutive dialogue runs of a body into layout units. Pure. */
+export function layoutUnits(beats: readonly BeatNode[]): LayoutUnit[] {
+  const units: LayoutUnit[] = [];
+  let run: DialogueLineNode[] = [];
+  const flush = (): void => {
+    if (run.length === 0) {
+      return;
+    }
+    if (run.length === 1) {
+      const only = run[0]!;
+      units.push({ kind: "single", id: only.uid, beat: only });
+    } else {
+      units.push({ kind: "group", id: run[0]!.uid, beats: run });
+    }
+    run = [];
+  };
+  for (const beat of beats) {
+    if (beat.kind === "dialogue_line") {
+      run.push(beat);
+    } else {
+      flush();
+      units.push({ kind: "single", id: beat.uid, beat });
+    }
+  }
+  flush();
+  return units;
+}
+
+/** Canvas node id the given beat renders as, honouring grouped dialogue runs. */
+function nodeIdForBeatInUnits(
+  units: readonly LayoutUnit[],
+  beatUid: string
+): string | null {
+  for (const unit of units) {
+    if (unit.kind === "group") {
+      if (unit.beats.some((beat) => beat.uid === beatUid)) {
+        return unit.id;
+      }
+    } else if (unit.id === beatUid) {
+      return unit.id;
+    }
+  }
+  return null;
+}
+
+/**
+ * Builds the grouped card. Legacy single-row fields (speaker/text/expression/
+ * tags/…) mirror the FIRST row so every existing consumer — TOC labels, the
+ * inline-edit tests, diagnostics — keeps reading the same shape; the stacked
+ * rows arrive through `beats`, and `lastBeatUid` re-anchors outgoing wiring.
+ */
+function dialogueGroupNodeData(
+  beats: readonly DialogueLineNode[]
+): CanvasNodeData {
+  const first = beats[0]!;
+  const { data } = beatNodeData(first);
+  return {
+    ...data,
+    beats: beats.map(rowForBeat),
+    lastBeatUid: beats[beats.length - 1]!.uid,
+  };
+}
+
 /**
  * Turns one beat into a layout node, recursing into its fork bodies first so the
  * parent's lane reservations are based on true subtree extents.
@@ -493,10 +659,35 @@ function toLayoutNode(
   const lanes = childGroups(beat).map((group) =>
     // Keep every fork — an empty `- Option` still reserves its own column so the
     // writer can type into it without the tree reflowing sideways.
-    group.body.filter(isRenderableBeat).map((b) => toLayoutNode(ctx, b, ownerSection))
+    layoutUnits(group.body.filter(isRenderableBeat)).map((unit) =>
+      toLayoutUnit(ctx, unit, ownerSection)
+    )
   );
 
   return { id: beat.uid, width, height, lanes };
+}
+
+/** Single beat or grouped dialogue card — one layout node either way. */
+function toLayoutUnit(
+  ctx: LayoutCtx,
+  unit: LayoutUnit,
+  ownerSection: string
+): LayoutNode {
+  if (unit.kind === "single") {
+    return toLayoutNode(ctx, unit.beat, ownerSection);
+  }
+  const height = groupedDialogueHeight(unit.beats);
+  const width = SIZE.dialogue.width;
+  ctx.nodes.push({
+    id: unit.id,
+    type: "dialogue_line",
+    position: { x: 0, y: 0 },
+    width,
+    height,
+    data: { ...dialogueGroupNodeData(unit.beats), ownerSection },
+  });
+  // A dialogue run never forks: its lanes are the rows' own wires downstream.
+  return { id: unit.id, width, height };
 }
 
 /** Sequence wires + per-handle fork wires for one laid-out chain of beats. */
@@ -507,42 +698,46 @@ function wireChain(
   fromHandle?: string,
   fromPill?: { kind: CanvasPillKind; text: string }
 ): void {
-  const rendered = beats.filter(isRenderableBeat);
+  const units = layoutUnits(beats.filter(isRenderableBeat));
   let previous = from;
   let first = true;
 
-  for (const beat of rendered) {
+  for (const unit of units) {
     if (previous) {
       if (first && fromHandle && fromPill) {
         pushEdge(ctx, {
-          id: `edge_${previous}_${fromHandle}_${beat.uid}`,
+          id: `edge_${previous}_${fromHandle}_${unit.id}`,
           source: previous,
           sourceHandle: fromHandle,
-          target: beat.uid,
+          target: unit.id,
           pillKind: fromPill.kind,
           pillText: fromPill.text,
         });
       } else {
         pushEdge(ctx, {
-          id: `edge_seq_${previous}_${beat.uid}`,
+          id: `edge_seq_${previous}_${unit.id}`,
           source: previous,
-          target: beat.uid,
-          ...(beat.kind === "function_call" ? { pillKind: "DO" as const } : {}),
+          target: unit.id,
+          ...(unit.kind === "single" && unit.beat.kind === "function_call"
+            ? { pillKind: "DO" as const }
+            : {}),
         });
       }
     }
-    for (const group of childGroups(beat)) {
-      const groupBeats = group.body.filter(isRenderableBeat);
-      if (groupBeats.length === 0) {
-        continue;
+    if (unit.kind === "single") {
+      for (const group of childGroups(unit.beat)) {
+        const groupBeats = group.body.filter(isRenderableBeat);
+        if (groupBeats.length === 0) {
+          continue;
+        }
+        // Each fork's body is its own recursive chain, wired from its index handle.
+        wireChain(ctx, groupBeats, unit.id, group.handleId, {
+          kind: group.pillKind,
+          text: group.pillText,
+        });
       }
-      // Each fork's body is its own recursive chain, wired from its index handle.
-      wireChain(ctx, groupBeats, beat.uid, group.handleId, {
-        kind: group.pillKind,
-        text: group.pillText,
-      });
     }
-    previous = beat.uid;
+    previous = unit.id;
     first = false;
   }
 }
@@ -696,17 +891,18 @@ export function buildCanvasGraph(
     });
 
     const beats = section.body.filter(isRenderableBeat);
+    const units = layoutUnits(beats);
     const chain: LayoutNode[] = [];
     if (isExpanded) {
-      for (const beat of beats) {
-        chain.push(toLayoutNode(ctx, beat, section.uid));
+      for (const unit of units) {
+        chain.push(toLayoutUnit(ctx, unit, section.uid));
       }
-      const first = beats[0];
+      const first = units[0];
       if (first) {
         pushEdge(ctx, {
-          id: `edge_title_${section.uid}_${first.uid}`,
+          id: `edge_title_${section.uid}_${first.id}`,
           source: titleNodeId(section.uid),
-          target: first.uid,
+          target: first.id,
         });
       }
       wireChain(ctx, beats, null);
@@ -752,32 +948,43 @@ export function buildCanvasGraph(
 }
 
 /**
- * Resolves whether a beat uid is reachable as a rendered node anywhere in the
- * file, including inside nested option/branch bodies.
+ * Resolves the CANVAS NODE id a beat renders as, anywhere in the file,
+ * including inside nested option/branch bodies. Beats grouped into a
+ * consecutive dialogue run resolve to that card's id (the run's first uid),
+ * so TOC teleport, diagnostics and simulator highlighting always find the
+ * rendered card even though each row stays its own AST beat.
  */
 export function findNodeUidForBeat(
   file: ScriptFileAST,
   beatUid: string
 ): string | null {
   let found: string | null = null;
-  const walk = (nodes: readonly BeatNode[]): void => {
+  const scan = (nodes: readonly BeatNode[]): void => {
     for (const node of nodes) {
       if (found) {
         return;
       }
-      if (node.uid === beatUid) {
-        found = node.uid;
+      if (!isRenderableBeat(node)) {
+        continue;
+      }
+      const hit = nodeIdForBeatInUnits(layoutUnits(nodes), beatUid);
+      if (hit) {
+        found = hit;
         return;
       }
       if (node.kind === "choice_hub") {
-        for (const option of node.options) walk(option.body);
+        for (const option of node.options) scan(option.body);
       } else if (node.kind === "condition") {
-        for (const branch of node.branches) walk(branch.body);
+        for (const branch of node.branches) scan(branch.body);
       }
     }
   };
+  scan(file.preamble);
+  if (found) {
+    return found;
+  }
   for (const section of file.sections) {
-    walk(section.body);
+    scan(section.body);
     if (found) {
       return found;
     }
@@ -804,6 +1011,11 @@ export interface TocEntry {
   label: string;
   /** Secondary line: expression tags, branch counts, guard conditions. */
   detail?: string;
+  /**
+   * Extra stacked lines grouped under this entry's card (grouped dialogue
+   * run of n beats reports n-1). Renders as a `+N lines` badge.
+   */
+  extraLines?: number;
   ownerSection: string;
 }
 
@@ -893,10 +1105,17 @@ export function buildTableOfContents(file: ScriptFileAST | null): TocSection[] {
     ownerSection: string,
     out: TocEntry[]
   ): void => {
-    for (const beat of beats) {
-      if (!isRenderableBeat(beat)) {
+    for (const unit of layoutUnits(beats.filter(isRenderableBeat))) {
+      // A grouped dialogue run lists once: opening line + a "+N lines" badge,
+      // because every row shares the single canvas card it teleports to.
+      if (unit.kind === "group") {
+        const entry = tocEntryFor(unit.beats[0]!, ownerSection);
+        if (entry) {
+          out.push({ ...entry, extraLines: unit.beats.length - 1 });
+        }
         continue;
       }
+      const beat = unit.beat;
       const entry = tocEntryFor(beat, ownerSection);
       if (entry) {
         out.push(entry);
@@ -905,11 +1124,11 @@ export function buildTableOfContents(file: ScriptFileAST | null): TocSection[] {
       // that exist as canvas nodes, so they must be teleportable from the TOC.
       if (beat.kind === "choice_hub") {
         for (const option of beat.options) {
-          flatten(option.body, ownerSection, out);
+          flatten(option.body.filter(isRenderableBeat), ownerSection, out);
         }
       } else if (beat.kind === "condition") {
         for (const branch of beat.branches) {
-          flatten(branch.body, ownerSection, out);
+          flatten(branch.body.filter(isRenderableBeat), ownerSection, out);
         }
       }
     }

@@ -161,6 +161,47 @@ test.describe("Studio authoring flow: spawn, inline edit, layout, contents", () 
     await expect(prose).toHaveValue("New scene.");
   });
 
+  test("EXTEND-01: bottom + stacks real rows, diff shows them, side − removes one", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await enterSandbox(page);
+    await page.getByRole("button", { name: /^\+ Script$/ }).click();
+
+    const card = page.getByTestId("mss-beat-card").first();
+    await expect(card.getByTestId("mss-dialogue-row")).toHaveCount(1);
+
+    // Bottom `+` twice: one grouped card, three stacked rows, two dividers.
+    await card.getByTestId("mss-dialogue-extend").click();
+    await card.getByTestId("mss-dialogue-extend").click();
+    await expect(card.getByTestId("mss-dialogue-row")).toHaveCount(3);
+    await expect(card.getByTestId("mss-dialogue-divider")).toHaveCount(2);
+
+    // Auto-focus landed in the newest row; type into the appended rows.
+    const appended = card.getByTestId("mss-inline-prose");
+    await appended.nth(1).fill("Second appended line.");
+    await appended.nth(1).press("Enter");
+    await appended.nth(2).fill("Third appended line.");
+    await appended.nth(2).press("Enter");
+
+    // Live local draft: both appended rows emit as their own `Speaker:` lines.
+    await page.getByRole("button", { name: /^split$/i }).click();
+    await expect(page.getByText("Narrator: Second appended line.").first()).toBeVisible();
+    await expect(page.getByText("Narrator: Third appended line.").first()).toBeVisible();
+    // The baseline line is untouched.
+    await expect(page.getByText("Narrator: New scene.").first()).toBeVisible();
+
+    // Remove the middle row via its side −. Rows collapse to two, its text
+    // leaves the draft, the survivor rows and the END wire stay intact.
+    const removeButtons = card.getByTestId("mss-dialogue-row-remove");
+    await expect(removeButtons).toHaveCount(3);
+    await removeButtons.nth(1).click();
+    await expect(card.getByTestId("mss-dialogue-row")).toHaveCount(2);
+    await expect(page.getByText("Second appended line.")).toHaveCount(0);
+    await expect(page.getByText("Third appended line.").first()).toBeVisible();
+    await expect(page.getByTestId("mss-end-terminal")).toBeVisible();
+  });
+
   test("LAYOUT-01: the sandbox tree renders with zero card overlap", async ({
     page,
   }) => {

@@ -165,6 +165,18 @@ export function TableOfContentsPanel({
                             {ENTRY_ICON[entry.kind]}
                           </span>
                           <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+                          {(entry.extraLines ?? 0) > 0 && (
+                            <span
+                              data-testid="mss-toc-extra-lines"
+                              className="shrink-0 rounded-full border px-1 text-[8px] font-semibold"
+                              style={{
+                                borderColor: "var(--mss-border)",
+                                color: "var(--mss-ink-muted)",
+                              }}
+                            >
+                              +{entry.extraLines} line{entry.extraLines === 1 ? "" : "s"}
+                            </span>
+                          )}
                         </button>
                       </li>
                     );

@@ -338,13 +338,19 @@ test.describe("Master Script Studio — Empirical UI/UX & Usability Audit", () =
     await enterSandbox(page);
 
     const beforeCount = await page.locator(".react-flow__node").count();
+    const beforeRows = await page.getByTestId("mss-dialogue-row").count();
     const plusBtn = page.getByTitle("Quick Insert Next Beat").first();
     await expect(plusBtn).toBeVisible();
     await plusBtn.tap();
     await page.getByRole("button", { name: /Next Dialogue Line/i }).tap();
 
+    // A quick-inserted line is a real new beat. If it lands next to another
+    // dialogue beat it joins that card as a stacked row (grouping is visual
+    // only), so rows always grow by one while node count grows or holds.
     const afterCount = await page.locator(".react-flow__node").count();
-    expect(afterCount).toBe(beforeCount + 1);
+    const afterRows = await page.getByTestId("mss-dialogue-row").count();
+    expect(afterRows).toBe(beforeRows + 1);
+    expect(afterCount).toBeGreaterThanOrEqual(beforeCount);
 
     await context.close();
   });

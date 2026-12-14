@@ -651,9 +651,19 @@ function WhiteboardCanvasInner({
     const nodeRect = nodeEl.getBoundingClientRect();
     // Cursor in the lower half → land after the block, upper half → before it.
     const lowerHalf = e.clientY > nodeRect.top + nodeRect.height / 2;
+    // On a grouped dialogue card the "block end" is its LAST stacked row, so
+    // the splice joins the conversation instead of splitting it after line 1.
+    const stackLast =
+      nodeEl.querySelector("[data-dialogue-stack-last]")?.getAttribute(
+        "data-dialogue-stack-last"
+      ) ?? "";
+    const anchorId =
+      lowerHalf && stackLast.length > 0 && stackLast !== nodeId
+        ? stackLast
+        : nodeId;
     setPendingDrop({
       fn,
-      nodeId,
+      nodeId: anchorId,
       x: e.clientX - hostRect.left,
       y: e.clientY - hostRect.top,
       mode: "insert",
