@@ -16,6 +16,9 @@ import { FolderSidebar } from "./studio/sidebar/FolderSidebar";
 import { WhiteboardCanvas } from "./studio/whiteboard/WhiteboardCanvas";
 import { ScriptSheetDrawer } from "./studio/screenplay/ScriptSheetDrawer";
 import type { QuickInsertKind } from "./studio/whiteboard/nodes/CustomNodes";
+import { DebugDiffWorkspace } from "./studio/debug/DebugDiffWorkspace";
+import { SimulatorDrawer } from "./studio/simulator/SimulatorDrawer";
+import { PublishModal } from "./studio/topbar/PublishModal";
 
 export function App() {
   const [project, setProject] = useState<NarrativeProjectAST | null>(null);
@@ -25,6 +28,9 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sheetSectionTitle, setSheetSectionTitle] = useState<string | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [simulatorOpen, setSimulatorOpen] = useState(false);
+  const [publishOpen, setPublishOpen] = useState(false);
+  const [branchProtected, setBranchProtected] = useState(false);
   const [viewMode, setViewMode] = useState<"diagram" | "debug" | "split">("diagram");
 
   useEffect(() => {
@@ -329,6 +335,7 @@ export function App() {
               setProject(payload.project);
               setSchema(payload.schema);
               setIsSandbox(payload.isSandbox);
+              setBranchProtected(payload.branchProtected);
               const firstId = Object.keys(payload.project.files)[0] ?? null;
               setActiveFileId(firstId);
             }}
@@ -345,7 +352,7 @@ export function App() {
                 onChangeViewMode={setViewMode}
                 onToggleSidebar={() => setSidebarOpen((p) => !p)}
                 onRefreshApi={() => undefined}
-                onPublishClick={() => undefined}
+                onPublishClick={() => setPublishOpen(true)}
               />
 
               <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -391,13 +398,40 @@ export function App() {
                   }}
                 />
 
-                <WhiteboardCanvas
-                  activeFile={activeFile}
-                  reflectedFunctions={schema.apiContract?.functions ?? []}
-                  onOpenScriptSheet={handleOpenScriptSheet}
-                  onQuickInsert={handleQuickInsert}
-                  onSpliceFunction={handleSpliceFunction}
-                  onTestStoryLogic={() => setViewMode("debug")}
+                {(viewMode === "diagram" || viewMode === "split") && (
+                  <WhiteboardCanvas
+                    activeFile={activeFile}
+                    reflectedFunctions={schema.apiContract?.functions ?? []}
+                    onOpenScriptSheet={handleOpenScriptSheet}
+                    onQuickInsert={handleQuickInsert}
+                    onSpliceFunction={handleSpliceFunction}
+                    onTestStoryLogic={() => setSimulatorOpen((p) => !p)}
+                  />
+                )}
+
+                {(viewMode === "debug" || viewMode === "split") && (
+                  <DebugDiffWorkspace
+                    file={activeFile}
+                    baseRawText={
+                      activeFile
+                        ? driverRegistry.getActiveDialect().emitNonDestructiveFile(activeFile, project)
+                        : ""
+                    }
+                    compiledRawText={
+                      activeFile
+                        ? driverRegistry.getActiveDialect().emitNonDestructiveFile(activeFile, project)
+                        : ""
+                    }
+                    diagnostics={driverRegistry.getActiveDialect().lintWorkspace(project, schema)}
+                    onJumpToLine={() => setViewMode("diagram")}
+                  />
+                )}
+
+                <SimulatorDrawer
+                  isOpen={simulatorOpen}
+                  file={activeFile}
+                  apiContract={schema.apiContract}
+                  onClose={() => setSimulatorOpen(false)}
                 />
 
                 <ScriptSheetDrawer
@@ -411,6 +445,15 @@ export function App() {
                   onRevertBeat={handleRevertBeat}
                 />
               </div>
+
+              <PublishModal
+                isOpen={publishOpen}
+                project={project}
+                schema={schema}
+                isSandbox={isSandbox}
+                branchProtected={branchProtected}
+                onClose={() => setPublishOpen(false)}
+              />
             </>
           )}
         </div>

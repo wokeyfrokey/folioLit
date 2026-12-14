@@ -147,7 +147,16 @@ export function mergeScriptFileThreeWay(
         remoteSection.body,
         localSection.body
       );
-      conflicts.push(...beatMerge.conflicts);
+      if (beatMerge.conflicts.length > 0) {
+        conflicts.push(...beatMerge.conflicts);
+      } else {
+        conflicts.push({
+          filePath: local.repoPath,
+          nodeUid: localSection.uid,
+          upstreamText: remoteSer,
+          localText: localSer,
+        });
+      }
       if (beatMerge.autoRebased) {
         autoRebased = true;
       }
