@@ -25,6 +25,7 @@ export interface WhiteboardCanvasProps {
   reflectedFunctions: readonly ReflectedFunction[];
   onOpenScriptSheet: (title: string) => void;
   onQuickInsert: (sourceNodeId: string, kind: QuickInsertKind) => void;
+  onSpliceFunction?: (sourceNodeId: string, fn: ReflectedFunction) => void;
   onTestStoryLogic: () => void;
 }
 
@@ -33,6 +34,7 @@ export function WhiteboardCanvas({
   reflectedFunctions,
   onOpenScriptSheet,
   onQuickInsert,
+  onSpliceFunction,
   onTestStoryLogic,
 }: WhiteboardCanvasProps) {
   const { screenToFlowPosition, fitView } = useReactFlow();
@@ -157,14 +159,23 @@ export function WhiteboardCanvas({
           source: prevId,
           target: nodeId,
           type: "transition",
-          data:
-            beat.kind === "choice_hub"
-              ? { pillKind: "CHOICE" }
+          data: {
+            ...(beat.kind === "choice_hub"
+              ? { pillKind: "CHOICE" as const }
               : beat.kind === "condition"
-                ? { pillKind: "IF" }
+                ? { pillKind: "IF" as const }
                 : beat.kind === "function_call"
-                  ? { pillKind: "DO" }
-                  : undefined,
+                  ? { pillKind: "DO" as const }
+                  : {}),
+            onDropFunction: (sourceId: string, fnJson: string) => {
+              try {
+                const parsed = JSON.parse(fnJson) as ReflectedFunction;
+                onSpliceFunction?.(sourceId, parsed);
+              } catch {
+                // Ignore malformed drag payload
+              }
+            },
+          },
         });
         prevId = nodeId;
       });

@@ -10,6 +10,11 @@ export interface ScriptSheetDrawerProps {
   schema: ProjectSchema;
   onClose: () => void;
   onUpdateLineText: (beatUid: string, newText: string) => void;
+  onInsertSlashBeat?: (
+    sectionTitle: string,
+    cmd: "/line" | "/choice" | "/if" | "/effect" | "/jump"
+  ) => void;
+  onRevertBeat?: (beatUid: string) => void;
 }
 
 export function ScriptSheetDrawer({
@@ -19,6 +24,8 @@ export function ScriptSheetDrawer({
   schema,
   onClose,
   onUpdateLineText,
+  onInsertSlashBeat,
+  onRevertBeat,
 }: ScriptSheetDrawerProps) {
   const [peekCode, setPeekCode] = useState(false);
   const [slashOpen, setSlashOpen] = useState(false);
@@ -148,12 +155,27 @@ export function ScriptSheetDrawer({
                       </select>
                     )}
                   </div>
-                  <span
-                    className={`text-[11px] font-mono ${overLimit ? "text-amber-600 font-semibold" : ""}`}
-                    style={!overLimit ? { color: "var(--mss-ink-muted)" } : undefined}
-                  >
-                    {charCount} / {schema.maxLineLength}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {beat.span.dirty && onRevertBeat && (
+                      <button
+                        type="button"
+                        onClick={() => onRevertBeat(beat.uid)}
+                        className="rounded border px-2 py-0.5 text-[10px] font-medium"
+                        style={{
+                          borderColor: "var(--mss-border)",
+                          color: "var(--mss-ink-muted)",
+                        }}
+                      >
+                        ↺ Revert to GitHub Version
+                      </button>
+                    )}
+                    <span
+                      className={`text-[11px] font-mono ${overLimit ? "text-amber-600 font-semibold" : ""}`}
+                      style={!overLimit ? { color: "var(--mss-ink-muted)" } : undefined}
+                    >
+                      {charCount} / {schema.maxLineLength}
+                    </span>
+                  </div>
                 </div>
 
                 <textarea
@@ -195,11 +217,14 @@ export function ScriptSheetDrawer({
             >
               <div className="mb-1 font-semibold">Slash Commands</div>
               <div className="flex flex-wrap gap-1.5">
-                {["/line", "/choice", "/if", "/effect", "/jump"].map((cmd) => (
+                {(["/line", "/choice", "/if", "/effect", "/jump"] as const).map((cmd) => (
                   <button
                     key={cmd}
                     type="button"
-                    onClick={() => setSlashOpen(false)}
+                    onClick={() => {
+                      setSlashOpen(false);
+                      onInsertSlashBeat?.(section.title, cmd);
+                    }}
                     className="mss-pill border px-2.5 py-0.5"
                     style={{ borderColor: "var(--mss-border)" }}
                   >

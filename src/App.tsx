@@ -6,8 +6,8 @@ import {
   deleteCustomFolder,
   renameCustomFolder,
 } from "@core/ast/folder-model";
-import type { NarrativeProjectAST } from "@core/ast/narrative-ast";
-import type { ProjectSchema } from "@core/ast/schema-contract";
+import type { BeatNode, NarrativeProjectAST } from "@core/ast/narrative-ast";
+import type { ProjectSchema, ReflectedFunction } from "@core/ast/schema-contract";
 import { driverRegistry } from "@core/registry/driver-registry";
 import { ThemeProvider } from "./studio/theme/ThemeProvider";
 import { ConnectRepoModal } from "./studio/onboarding/ConnectRepoModal";
@@ -15,6 +15,7 @@ import { TopBar } from "./studio/topbar/TopBar";
 import { FolderSidebar } from "./studio/sidebar/FolderSidebar";
 import { WhiteboardCanvas } from "./studio/whiteboard/WhiteboardCanvas";
 import { ScriptSheetDrawer } from "./studio/screenplay/ScriptSheetDrawer";
+import type { QuickInsertKind } from "./studio/whiteboard/nodes/CustomNodes";
 
 export function App() {
   const [project, setProject] = useState<NarrativeProjectAST | null>(null);
@@ -64,6 +65,240 @@ export function App() {
         ),
       }));
 
+      setProject({
+        ...project,
+        files: {
+          ...project.files,
+          [activeFileId]: { ...file, sections: updatedSections },
+        },
+      });
+    },
+    [project, activeFileId]
+  );
+
+  const handleQuickInsert = useCallback(
+    (sourceNodeId: string, kind: QuickInsertKind) => {
+      if (!project || !activeFileId || !schema) return;
+      const file = project.files[activeFileId];
+      if (!file) return;
+
+      const speakers = schema.characters.map((c) => c.speaker);
+      const firstVar = schema.apiContract?.variables[0];
+      const firstFn = schema.apiContract?.functions[0];
+
+      const makeSpan = (rawText: string) => ({
+        startLine: 0,
+        endLine: 0,
+        rawText,
+        dirty: true,
+        indentUnit: "\t" as const,
+        lineEnding: "LF" as const,
+      });
+
+      const updatedSections = file.sections.map((sec) => {
+        const idx = sec.body.findIndex((b) => b.uid === sourceNodeId);
+        if (idx === -1) return sec;
+
+        const prevBeat = sec.body[idx];
+        const prevSpeaker =
+          prevBeat?.kind === "dialogue_line" ? prevBeat.speaker : undefined;
+        const nextSpeaker =
+          speakers.find((s) => s !== prevSpeaker) ?? prevSpeaker ?? "Narrator";
+
+        const uid = `${sec.uid}::${kind}::${Date.now()}`;
+        let newBeat: BeatNode;
+
+        if (kind === "dialogue_line") {
+          newBeat = {
+            uid,
+            kind: "dialogue_line",
+            speaker: nextSpeaker,
+            text: "New line...",
+            continuationLines: [],
+            tags: [],
+            span: makeSpan(`${nextSpeaker}: New line...`),
+          };
+        } else if (kind === "choice_hub") {
+          newBeat = {
+            uid,
+            kind: "choice_hub",
+            options: [
+              {
+                uid: `${uid}::opt0`,
+                text: "Option 1",
+                tags: [],
+                guardExpr: "",
+                inlineJumpTarget: null,
+                body: [],
+                span: makeSpan("- Option 1"),
+              },
+              {
+                uid: `${uid}::opt1`,
+                text: "Option 2",
+                tags: [],
+                guardExpr: "",
+                inlineJumpTarget: null,
+                body: [],
+                span: makeSpan("- Option 2"),
+              },
+            ],
+            span: makeSpan("- Option 1\n- Option 2"),
+          };
+        } else if (kind === "condition") {
+          const expr = firstVar
+            ? `${firstVar.singleton}.${firstVar.name} >= 1`
+            : "true";
+          newBeat = {
+            uid,
+            kind: "condition",
+            mode: "conditional",
+            branches: [
+              {
+                branchKind: "if",
+                conditionExpr: expr,
+                body: [],
+                span: makeSpan(`if ${expr}`),
+              },
+              {
+                branchKind: "else",
+                conditionExpr: "",
+                body: [],
+                span: makeSpan("else"),
+              },
+            ],
+            span: makeSpan(`if ${expr}\n\tNarrator: ...\nelse\n\tNarrator: ...`),
+          };
+        } else if (kind === "function_call") {
+          const args = firstFn
+            ? firstFn.params.map(
+                (p) => p.defaultValue ?? (p.type === "String" ? '""' : "0")
+              )
+            : [];
+          const callee = firstFn
+            ? `${firstFn.singleton}.${firstFn.name}`
+            : "do_action";
+          const rawExpression = `${callee}(${args.join(", ")})`;
+          newBeat = {
+            uid,
+            kind: "function_call",
+            callee,
+            args,
+            rawExpression,
+            isSetMutation: true,
+            span: makeSpan(`do ${rawExpression}`),
+          };
+        } else {
+          newBeat = {
+            uid,
+            kind: "end_terminal",
+            hardStop: false,
+            span: makeSpan("=> END"),
+          };
+        }
+
+        const nextBody = [...sec.body];
+        nextBody.splice(idx + 1, 0, newBeat);
+        return { ...sec, body: nextBody };
+      });
+
+      setProject({
+        ...project,
+        files: {
+          ...project.files,
+          [activeFileId]: { ...file, sections: updatedSections },
+        },
+      });
+    },
+    [project, activeFileId, schema]
+  );
+
+  const handleSpliceFunction = useCallback(
+    (sourceNodeId: string, fn: ReflectedFunction) => {
+      if (!project || !activeFileId) return;
+      const file = project.files[activeFileId];
+      if (!file) return;
+
+      const args = fn.params.map(
+        (p) => p.defaultValue ?? (p.type === "String" ? '""' : "0")
+      );
+      const callee = `${fn.singleton}.${fn.name}`;
+      const callExpr = `${callee}(${args.join(", ")})`;
+
+      const updatedSections = file.sections.map((sec) => {
+        const idx = sec.body.findIndex((b) => b.uid === sourceNodeId);
+        const insertIdx = idx === -1 ? 0 : idx + 1;
+        if (idx === -1 && `title_${sec.uid}` !== sourceNodeId) {
+          return sec;
+        }
+        const newBeat: BeatNode = {
+          uid: `${sec.uid}::fn::${Date.now()}`,
+          kind: "function_call",
+          callee,
+          args,
+          rawExpression: callExpr,
+          isSetMutation: true,
+          span: {
+            startLine: 0,
+            endLine: 0,
+            rawText: `do ${callExpr}`,
+            dirty: true,
+            indentUnit: "\t",
+            lineEnding: "LF",
+          },
+        };
+        const nextBody = [...sec.body];
+        nextBody.splice(insertIdx, 0, newBeat);
+        return { ...sec, body: nextBody };
+      });
+
+      setProject({
+        ...project,
+        files: {
+          ...project.files,
+          [activeFileId]: { ...file, sections: updatedSections },
+        },
+      });
+    },
+    [project, activeFileId]
+  );
+
+  const handleInsertSlashBeat = useCallback(
+    (sectionTitle: string, cmd: "/line" | "/choice" | "/if" | "/effect" | "/jump") => {
+      if (!project || !activeFileId) return;
+      const file = project.files[activeFileId];
+      if (!file) return;
+      const sec = file.sections.find((s) => s.title === sectionTitle);
+      const lastBeat = sec?.body[sec.body.length - 1];
+      if (!lastBeat) return;
+
+      const map: Record<typeof cmd, QuickInsertKind> = {
+        "/line": "dialogue_line",
+        "/choice": "choice_hub",
+        "/if": "condition",
+        "/effect": "function_call",
+        "/jump": "portal_jump",
+      };
+      handleQuickInsert(lastBeat.uid, map[cmd]);
+    },
+    [project, activeFileId, handleQuickInsert]
+  );
+
+  const handleRevertBeat = useCallback(
+    (beatUid: string) => {
+      if (!project || !activeFileId) return;
+      const file = project.files[activeFileId];
+      if (!file) return;
+      const updatedSections = file.sections.map((sec) => ({
+        ...sec,
+        body: sec.body.map((b) =>
+          b.uid === beatUid
+            ? {
+                ...b,
+                span: { ...b.span, dirty: false },
+              }
+            : b
+        ),
+      }));
       setProject({
         ...project,
         files: {
@@ -160,7 +395,8 @@ export function App() {
                   activeFile={activeFile}
                   reflectedFunctions={schema.apiContract?.functions ?? []}
                   onOpenScriptSheet={handleOpenScriptSheet}
-                  onQuickInsert={() => undefined}
+                  onQuickInsert={handleQuickInsert}
+                  onSpliceFunction={handleSpliceFunction}
                   onTestStoryLogic={() => setViewMode("debug")}
                 />
 
@@ -171,6 +407,8 @@ export function App() {
                   schema={schema}
                   onClose={() => setSheetOpen(false)}
                   onUpdateLineText={handleUpdateLineText}
+                  onInsertSlashBeat={handleInsertSlashBeat}
+                  onRevertBeat={handleRevertBeat}
                 />
               </div>
             </>
