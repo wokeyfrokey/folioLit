@@ -106,7 +106,7 @@ export const FunctionNode = React.memo(function FunctionNode({
   return (
     <div
       data-beat-uid={beatUid}
-      className={`flex h-full w-full items-center gap-2 overflow-hidden rounded-xl border px-3 py-2 shadow-sm ${
+      className={`flex h-full w-full items-center gap-2 overflow-visible rounded-xl border px-3 py-2 shadow-sm ${
         data.isHighlighted ? "ring-2 ring-indigo-500" : ""
       }`}
       style={baseCardStyle}
@@ -158,7 +158,7 @@ export const PortalNode = React.memo(function PortalNode({
   return (
     <div
       data-beat-uid={beatUid}
-      className={`flex h-full w-full items-center gap-1 overflow-hidden rounded-xl border px-3 py-2 shadow-sm ${
+      className={`flex h-full w-full items-center gap-1 overflow-visible rounded-xl border px-3 py-2 shadow-sm ${
         data.isHighlighted ? "ring-2 ring-indigo-500" : ""
       }`}
       style={baseCardStyle}

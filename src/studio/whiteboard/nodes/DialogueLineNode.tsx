@@ -275,14 +275,20 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
       data-beat-uid={beatUid}
       data-dialogue-stack-last={data.lastBeatUid ?? beatUid}
       data-testid="mss-beat-card"
-      className={`relative h-full w-full overflow-hidden rounded-xl border p-2.5 shadow-sm ${
+      className={`relative h-full w-full overflow-visible rounded-xl border p-2.5 shadow-sm ${
         data.isHighlighted ? "ring-2 ring-indigo-500" : ""
       }`}
       style={baseCardStyle}
     >
       <SocketTargetHandle nodeId={id} />
 
-      {rows.map((row, index) => (
+      {/*
+        Interior body: keeps rounded-corner clipping for content while the
+        SHELL stays overflow-visible, so perimeter controls (right + circle,
+        next-line pill) and sockets can protrude without being sliced off.
+      */}
+      <div className="overflow-hidden rounded-[inherit]">
+        {rows.map((row, index) => (
         <React.Fragment key={row.uid}>
           {index > 0 && (
             <div
@@ -348,27 +354,30 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
         </React.Fragment>
       ))}
 
-      {/* Bottom `+`: appends a real dialogue_line beat after the last row. */}
-      <div className="mt-0.5 flex justify-center" style={{ height: 16 }}>
-        <button
-          type="button"
-          aria-label="Append dialogue line"
-          title="Append another line to this block"
-          data-testid="mss-dialogue-extend"
-          onClick={(e) => {
-            e.stopPropagation();
-            mutations.appendDialogueLine(anchorUid);
-          }}
-          className="nodrag nopan flex h-4 min-w-[44px] items-center justify-center rounded-full border text-[10px] font-bold leading-none"
-          style={{
-            borderColor: "var(--mss-border)",
-            color: "var(--mss-ink-muted)",
-            background: "transparent",
-          }}
-        >
-          ＋ next line
-        </button>
+        {/* Invisible spacer: preserves card height while the pill is absolute. */}
+        <div className="mt-0.5" style={{ height: 16 }} aria-hidden />
       </div>
+
+      {/* Bottom `+`: appends a real dialogue_line beat after the last row,
+          straddling the card's bottom border — fully outside the clipped shell. */}
+      <button
+        type="button"
+        aria-label="Append dialogue line"
+        title="Append another line to this block"
+        data-testid="mss-dialogue-extend"
+        onClick={(e) => {
+          e.stopPropagation();
+          mutations.appendDialogueLine(anchorUid);
+        }}
+        className="nodrag nopan absolute -bottom-3.5 left-1/2 z-20 flex h-5 min-w-[56px] -translate-x-1/2 items-center justify-center rounded-full border px-2 text-[10px] font-bold leading-none shadow-sm"
+        style={{
+          borderColor: "var(--mss-border)",
+          color: "var(--mss-ink-muted)",
+          background: "var(--mss-card-bg)",
+        }}
+      >
+        ＋ next line
+      </button>
 
       <button
         type="button"
@@ -378,7 +387,7 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
           e.stopPropagation();
           setMenuOpen((prev) => !prev);
         }}
-        className="nodrag nopan absolute -right-3 top-2.5 z-50 flex h-6 w-6 items-center justify-center rounded-full border text-xs font-bold shadow-sm"
+        className="nodrag nopan absolute -right-3.5 top-2.5 z-20 flex h-6 w-6 items-center justify-center rounded-full border text-xs font-bold shadow-sm"
         style={{
           background: "var(--mss-cta)",
           color: "var(--mss-cta-ink)",

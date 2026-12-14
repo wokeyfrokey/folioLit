@@ -309,6 +309,74 @@ test.describe("Studio authoring flow: spawn, inline edit, layout, contents", () 
     await expect(page.getByText("You're empty-handed?").first()).toBeVisible();
   });
 
+  test("VIS-01: perimeter + circle and next-line pill render unclipped, protruding past the card", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await enterSandbox(page);
+
+    const card = page.getByTestId("mss-beat-card").first();
+    await expect(card).toBeVisible();
+
+    const report = await card.evaluate((cardEl) => {
+      const pill = cardEl.querySelector(
+        '[data-testid="mss-dialogue-extend"]'
+      ) as HTMLElement;
+      const plus = cardEl.querySelector(
+        'button[title="Quick Insert Next Beat"]'
+      ) as HTMLElement;
+      // Masking risk lives BETWEEN the control and its card shell; above the
+      // card the canvas viewport legitimately clips globally. Layout units
+      // (offsetTop/clientHeight) are immune to the canvas zoom transform.
+      const clippedByShell = (el: HTMLElement): boolean => {
+        for (let p = el.parentElement; p; p = p.parentElement) {
+          const s = getComputedStyle(p);
+          if (
+            ["hidden", "clip"].includes(s.overflowX) ||
+            ["hidden", "clip"].includes(s.overflowY)
+          ) {
+            return true;
+          }
+          if (p === cardEl) return false;
+        }
+        return false;
+      };
+      return {
+        pillBelowBorder: pill.offsetTop + pill.offsetHeight >= cardEl.clientHeight + 10,
+        pillStraddles: pill.offsetTop < cardEl.clientHeight,
+        pillFullHeight: pill.offsetHeight >= 20,
+        pillClipped: clippedByShell(pill),
+        plusPastRight: plus.offsetLeft + plus.offsetWidth >= cardEl.clientWidth + 10,
+        plusStraddles: plus.offsetLeft < cardEl.clientWidth,
+        plusFullWidth: plus.offsetWidth >= 24,
+        plusClipped: clippedByShell(plus),
+        plusClearsSocket:
+          Math.abs(
+            plus.offsetTop + plus.offsetHeight / 2 - cardEl.clientHeight / 2
+          ) > plus.offsetHeight,
+      };
+    });
+
+    // Bottom pill: straddles the border, full 20px height, nothing clipping it.
+    expect(report.pillBelowBorder, JSON.stringify(report)).toBe(true);
+    expect(report.pillStraddles).toBe(true);
+    expect(report.pillFullHeight).toBe(true);
+    expect(report.pillClipped).toBe(false);
+    // Right circle: protrudes past the right border, full 24px, unmasked,
+    // and vertically clear of the outgoing socket at the card's midline.
+    expect(report.plusPastRight).toBe(true);
+    expect(report.plusFullWidth).toBe(true);
+    expect(report.plusClipped).toBe(false);
+    expect(report.plusClearsSocket).toBe(true);
+
+    // Still functional where they now visually live:
+    const rowsBefore = await card.locator('[data-testid="mss-dialogue-row"]').count();
+    await card.getByTestId("mss-dialogue-extend").click();
+    await expect(card.locator('[data-testid="mss-dialogue-row"]')).toHaveCount(rowsBefore + 1);
+    await card.getByTitle("Quick Insert Next Beat").click();
+    await expect(page.getByRole("button", { name: /Player Choice Branch/i })).toBeVisible();
+  });
+
   test("LAYOUT-01: the sandbox tree renders with zero card overlap", async ({
     page,
   }) => {
