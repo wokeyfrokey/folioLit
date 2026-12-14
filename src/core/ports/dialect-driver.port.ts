@@ -40,6 +40,14 @@ export interface DialectDriver {
   ): string;
 
   /**
+   * Recomputes the derived structural edges of a file after a studio mutation.
+   * Engine-agnostic contract: the dialect owns the semantics, the studio only
+   * asks for the edge list to be refreshed. Drivers that derive edges at parse
+   * time should implement this so wires stay in sync with visual edits.
+   */
+  rebuildEdges?(file: ScriptFileAST): ScriptFileAST["edges"];
+
+  /**
    * Runs Tier 1 (blocker) and Tier 2 (warning) diagnostics across the workspace.
    */
   lintWorkspace(

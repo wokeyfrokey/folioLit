@@ -177,6 +177,13 @@ export interface ScriptFileAST {
    * this to reproduce the exact trailing byte(s) of the original file.
    */
   trailingNewline?: boolean;
+  /**
+   * Verbatim text of the last synced (published) version of this file. The
+   * studio diffs the live emitted draft against it so visual edits appear
+   * locally before anything is committed, and a successful publish rebaselines
+   * it to the newly committed content.
+   */
+  baselineText?: string;
 }
 
 export interface NarrativeProjectAST {
@@ -187,4 +194,10 @@ export interface NarrativeProjectAST {
   targetDialogueDir: string;
   folders: ScriptFolder[];
   files: Record<string, ScriptFileAST>;
+  /**
+   * Non-narrative repository files cached at connect time (`project.godot`,
+   * autoload `.gd` sources, uid sidecars) so API reflection can be re-run
+   * without re-pulling the repository. Repository-level, engine-agnostic.
+   */
+  metadataFiles?: Record<string, string>;
 }

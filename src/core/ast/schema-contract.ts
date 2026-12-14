@@ -26,6 +26,8 @@ export const ReflectedFunctionSchema = z.object({
   returnType: z.string().default("void"),
   docComment: z.string().default(""),
   isStatic: z.boolean().default(false),
+  /** Repository path the symbol was reflected from (used to drop `addons/`). */
+  sourcePath: z.string().optional(),
 });
 export type ReflectedFunction = z.infer<typeof ReflectedFunctionSchema>;
 
@@ -71,6 +73,12 @@ export const ProjectSchemaSchema = z.object({
     .array(z.string())
     .default(["reset", "reset_run", "clear", "wipe", "delete", "erase"]),
   characters: z.array(CharacterPortraitRuleSchema).default([]),
+  /**
+   * Explicitly tagged dialogue-state autoload singletons (e.g. `StoryState`).
+   * Supplements `project.godot`'s `state_autoload_shortcuts` so a project can
+   * opt scripts in without a config file.
+   */
+  stateAutoloadShortcuts: z.array(z.string()).optional(),
   apiContract: ReflectedApiContractSchema.optional(),
 });
 export type ProjectSchema = z.infer<typeof ProjectSchemaSchema>;

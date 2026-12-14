@@ -134,6 +134,7 @@ class DialogueFileParser {
       edges: [],
       dirty: false,
       trailingNewline: this.trailingNewline,
+      baselineText: this.input.rawText,
     };
     file.edges = buildEdges(file);
     return file;

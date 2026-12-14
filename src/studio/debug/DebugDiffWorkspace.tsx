@@ -68,6 +68,17 @@ export function DebugDiffWorkspace({
       >
         <div className="flex items-center gap-2">
           <span className="font-mono font-semibold">{file.repoPath}</span>
+          <span
+            className="mss-pill border px-2 py-0.5 text-[10px] font-medium"
+            style={{
+              background: "var(--mss-pill-portal-bg)",
+              color: "var(--mss-pill-portal-ink)",
+              borderColor: "var(--mss-border)",
+            }}
+            title="Left side is the last synced commit, right side is your unsaved local draft. GitHub is only touched when you Publish."
+          >
+            Live local draft vs last synced commit
+          </span>
           <span className="mss-pill bg-emerald-100 px-2 py-0.5 font-mono text-emerald-800">
             +{summary.additions}
           </span>
@@ -188,7 +199,7 @@ export function DebugDiffWorkspace({
           <div className="space-y-2">
             {summary.hunks.length === 0 ? (
               <div className="rounded-lg border p-4 text-center opacity-70">
-                No changes relative to baseCommitSha (100% VERBATIM).
+                Local draft matches the last synced commit (100% VERBATIM).
               </div>
             ) : (
               summary.hunks.map((hunk) => (

@@ -78,3 +78,48 @@
 .mss-halo-pulse {
   animation: mss-halo-pulse 420ms var(--mss-ease) forwards;
 }
+
+/* ---- Whiteboard canvas cursor + chrome ---- */
+
+/* Select mode: default arrow, but middle-mouse / Space / trackpad pan grabs. */
+.mss-canvas-select .react-flow__pane,
+.mss-canvas-select .react-flow__pane.draggable {
+  cursor: default;
+}
+
+.mss-canvas-select .react-flow__pane.dragging,
+.mss-canvas-select .react-flow__pane:active {
+  cursor: grabbing;
+}
+
+/* Pan (H) mode: always grab / grabbing while dragging the board. */
+.mss-canvas-pan .react-flow__pane,
+.mss-canvas-pan .react-flow__pane.draggable {
+  cursor: grab;
+}
+
+.mss-canvas-pan .react-flow__pane.dragging,
+.mss-canvas-pan .react-flow__pane:active {
+  cursor: grabbing;
+}
+
+.mss-canvas-pan .react-flow__node,
+.mss-canvas-pan .react-flow__edge {
+  pointer-events: none;
+}
+
+.react-flow__attribution {
+  display: none;
+}
+
+.react-flow__handle {
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--mss-card-bg);
+  background: var(--mss-cta);
+  opacity: 0.9;
+}
+
+.react-flow__minimap {
+  overflow: hidden;
+}

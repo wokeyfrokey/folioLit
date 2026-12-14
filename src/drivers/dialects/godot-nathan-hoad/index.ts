@@ -6,7 +6,7 @@ import type {
 } from "@core/ast/schema-contract";
 import type { DialectDriver, ParseFileInput } from "@core/ports/dialect-driver.port";
 import { DriverRegistry, driverRegistry } from "@core/registry/driver-registry";
-import { parseDialogueFile } from "./cst-parser";
+import { parseDialogueFile, buildEdges } from "./cst-parser";
 import { emitDialogueFile } from "./cst-emitter";
 import { collectReflectedApi, lintWorkspace as lintDialectWorkspace } from "./dm-linter";
 import { reflectGodotRepository } from "./gdscript-reflector";
@@ -44,6 +44,10 @@ export function createGodotNathanHoadDriver(): DialectDriver {
       project?: NarrativeProjectAST
     ): string {
       return emitDialogueFile(file, project);
+    },
+
+    rebuildEdges(file: ScriptFileAST) {
+      return buildEdges(file);
     },
 
     lintWorkspace(

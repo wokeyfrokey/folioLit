@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import type { NarrativeProjectAST } from "@core/ast/narrative-ast";
 import type { LintDiagnostic, ProjectSchema } from "@core/ast/schema-contract";
+import type {
+  RepoMutation,
+  RepositorySession,
+} from "@core/ports/repository-driver.port";
 import { driverRegistry } from "@core/registry/driver-registry";
+import { collectDraftTexts } from "./publish-baseline";
 
 import type { MergeConflict } from "@core/merge/three-way-cst-merge";
 
@@ -11,12 +16,20 @@ export interface PublishModalProps {
   schema: ProjectSchema;
   isSandbox: boolean;
   branchProtected: boolean;
+  session?: RepositorySession | null;
   pushLockHolder?: string | null;
   conflicts?: readonly MergeConflict[];
   onResolveConflict?: (
     conflict: MergeConflict,
     choice: "upstream" | "ours" | "combine"
   ) => void;
+  /** Called after a real commit lands so the studio can rebaseline its drafts. */
+  onPublished?: (result: {
+    newCommitSha: string;
+    committedPaths: string[];
+    deletedPaths: string[];
+    pullRequestUrl?: string;
+  }) => void;
   onClose: () => void;
 }
 
@@ -26,9 +39,11 @@ export function PublishModal({
   schema,
   isSandbox,
   branchProtected,
+  session,
   pushLockHolder,
   conflicts = [],
   onResolveConflict,
+  onPublished,
   onClose,
 }: PublishModalProps) {
   const [commitMessage, setCommitMessage] = useState(
@@ -39,6 +54,7 @@ export function PublishModal({
   );
   const [publishing, setPublishing] = useState(false);
   const [resultMsg, setResultMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const diagnostics: LintDiagnostic[] = useMemo(() => {
     if (!isOpen) return [];
@@ -66,16 +82,46 @@ export function PublishModal({
   const handlePublish = async () => {
     if (isSandbox || blockers.length > 0 || pushLockHolder) return;
     setPublishing(true);
+    setErrorMsg(null);
     try {
       const dialect = driverRegistry.getActiveDialect();
-      const mutations = Object.values(project.files).map((file) => ({
-        kind: "upsert" as const,
-        repoPath: file.repoPath,
-        content: dialect.emitNonDestructiveFile(file, project),
-      }));
-      setResultMsg(
-        `Prepared ${mutations.length} file(s) for ${mode} commit: "${commitMessage}".`
+      const drafts = collectDraftTexts(project, dialect);
+      const mutations: RepoMutation[] = Object.values(project.files).map(
+        (file) => ({
+          kind: "upsert" as const,
+          repoPath: file.repoPath,
+          content: drafts[file.fileId] ?? "",
+        })
       );
+
+      if (!session) {
+        setResultMsg(
+          `Prepared ${mutations.length} file(s) for ${mode} commit: "${commitMessage}".`
+        );
+        return;
+      }
+
+      const repoDriver = driverRegistry.getActiveRepository();
+      const result = await repoDriver.pushBatch(session, {
+        baseCommitSha: project.baseCommitSha ?? "",
+        targetDialogueDir: project.targetDialogueDir,
+        commitMessage,
+        mode,
+        mutations,
+      });
+      onPublished?.({
+        newCommitSha: result.newCommitSha,
+        committedPaths: result.committedPaths,
+        deletedPaths: result.deletedPaths,
+        pullRequestUrl: result.pullRequestUrl,
+      });
+      setResultMsg(
+        `Published ${result.committedPaths.length} file(s) to ${result.branch}` +
+          `${result.pullRequestUrl ? ` · PR ${result.pullRequestUrl}` : ""} · ` +
+          `local baseline rebaselined to ${result.newCommitSha.slice(0, 7)}`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setPublishing(false);
     }
@@ -216,6 +262,12 @@ export function PublishModal({
         {resultMsg && (
           <p className="rounded-lg bg-emerald-100 px-3 py-2 text-xs text-emerald-900">
             {resultMsg}
+          </p>
+        )}
+
+        {errorMsg && (
+          <p className="rounded-lg bg-rose-100 px-3 py-2 text-xs text-rose-900" role="alert">
+            {errorMsg}
           </p>
         )}
 

@@ -16,9 +16,76 @@ export const DEFAULT_EXCLUDED_METHODS = [
   "erase",
 ] as const;
 
+/**
+ * Everything under `addons/` is third-party plugin code (Dialogue Manager
+ * itself included). None of it is writer-facing narrative state, so the
+ * reflection scanner never surfaces it in `GAME FUNCTIONS`.
+ */
+export const ADDONS_DIRECTORY = "addons";
+
+/**
+ * Dialogue Manager / Godot engine internals that must never appear as draggable
+ * game functions even when a plugin script is reached by another path.
+ */
+export const DIALOGUE_MANAGER_INTERNAL_METHODS = [
+  "reseed_randomizer",
+  "get_next_dialogue_line",
+  "get_line",
+  "get_dialogue_line",
+  "show_dialogue_balloon",
+  "get_dialogue_label",
+  "callv_dotnet",
+  "translate",
+  "resolve_asset_path",
+  "get_resource_path",
+  "load_from",
+  "start",
+  "_get_property_list",
+  "notification",
+  "set_deferred",
+] as const;
+
+/**
+ * Utility singleton name hints that are only surfaced when a `.dialogue`
+ * script actually references them (save/volume/brightness helpers, etc.).
+ */
+export const UTILITY_SINGLETON_HINTS = [
+  "settings",
+  "audio",
+  "sound",
+  "volume",
+  "input",
+  "logger",
+  "log",
+  "utils",
+  "util",
+  "helper",
+  "math",
+  "debug",
+  "telemetry",
+  "analytics",
+  "locale",
+  "vfx",
+  "sfx",
+  "navigation",
+  "scene",
+] as const;
+
+const DIALOGUE_STATE_NAME_HINTS = ["state", "story", "dialogue", "narrative", "flags"] as const;
+
+export function isAddonPath(repoPath: string): boolean {
+  return repoPath
+    .replace(/\\/g, "/")
+    .toLowerCase()
+    .split("/")
+    .includes(ADDONS_DIRECTORY);
+}
+
 export interface GodotProjectMetadata {
   stateAutoloadShortcuts: string[];
   autoloadPaths: Record<string, string>;
+  /** Autoloads resolved to scripts under `addons/` (excluded from reflection). */
+  excludedAddonAutoloads: string[];
   dialogueManagerVersion: string | null;
   guardSyntaxVersion: "v4.1.x" | "v4.2.x" | "unknown";
   translationsPotFiles: string[];
@@ -80,6 +147,7 @@ export function parseGodotProjectMetadata(
 
   let stateAutoloadShortcuts: string[] = [];
   const autoloadPaths: Record<string, string> = {};
+  const excludedAddonAutoloads: string[] = [];
   let translationsPotFiles: string[] = [];
 
   let currentSection = "";
@@ -112,17 +180,24 @@ export function parseGodotProjectMetadata(
       translationsPotFiles = parsePackedStringArray(value).map(normalizeResPath);
     } else if (currentSection === "autoload") {
       const unquoted = value.replace(/^"|"$/g, "");
+      let resolvedPath: string | null = null;
       if (unquoted.startsWith("*uid://") || unquoted.startsWith("uid://")) {
-        const resolved = resolveUidToGdPath(unquoted, repoFiles);
-        if (resolved) {
-          autoloadPaths[key] = resolved;
-        }
+        resolvedPath = resolveUidToGdPath(unquoted, repoFiles);
       } else if (
         unquoted.startsWith("*res://") ||
         unquoted.startsWith("res://")
       ) {
-        autoloadPaths[key] = normalizeResPath(unquoted);
+        resolvedPath = normalizeResPath(unquoted);
       }
+      if (!resolvedPath) {
+        continue;
+      }
+      // Plugin internals (`addons/dialogue_manager/...`) never reach the writer-facing API.
+      if (isAddonPath(resolvedPath)) {
+        excludedAddonAutoloads.push(key);
+        continue;
+      }
+      autoloadPaths[key] = resolvedPath;
     }
   }
 
@@ -138,9 +213,15 @@ export function parseGodotProjectMetadata(
     }
   }
 
+  // A shortcut that only points at plugin code is not writer-facing state either.
+  stateAutoloadShortcuts = stateAutoloadShortcuts.filter(
+    (shortcut) => !excludedAddonAutoloads.includes(shortcut)
+  );
+
   return {
     stateAutoloadShortcuts,
     autoloadPaths,
+    excludedAddonAutoloads,
     dialogueManagerVersion,
     guardSyntaxVersion,
     translationsPotFiles,
@@ -217,14 +298,19 @@ function parseGdParams(rawParams: string): FunctionParam[] {
 /**
  * Parses a GDScript file for public `func` (including `static func`) and `var` declarations.
  * Filters out `_`-prefixed lifecycle hooks, `PROPERTY_USAGE_CATEGORY`/`GROUP` annotations,
- * and `excludedMethods`.
+ * Dialogue Manager internals and `excludedMethods`.
  */
 export function parseGdScriptSymbols(
   singleton: string,
   source: string,
-  excludedMethods: readonly string[] = DEFAULT_EXCLUDED_METHODS
+  excludedMethods: readonly string[] = DEFAULT_EXCLUDED_METHODS,
+  sourcePath?: string
 ): { functions: ReflectedFunction[]; variables: ReflectedVariable[] } {
-  const excludedSet = new Set(excludedMethods.map((m) => m.toLowerCase()));
+  const excludedSet = new Set(
+    [...excludedMethods, ...DIALOGUE_MANAGER_INTERNAL_METHODS].map((m) =>
+      m.toLowerCase()
+    )
+  );
   const functions: ReflectedFunction[] = [];
   const variables: ReflectedVariable[] = [];
 
@@ -284,6 +370,7 @@ export function parseGdScriptSymbols(
         returnType,
         docComment,
         isStatic,
+        ...(sourcePath ? { sourcePath } : {}),
       });
       continue;
     }
@@ -413,19 +500,251 @@ export function buildPortraitValidationIndex(
 }
 
 /**
+ * Scans workspace `.dialogue` sources for the runtime identifiers writers
+ * actually touch: `StoryState.add_tokens(1)`, `do add_tokens(...)`,
+ * `if has_flag("x")`, `import "..." as alias`.
+ */
+export function collectDialogueReferences(
+  repoFiles: ReadonlyMap<string, string>
+): {
+  singletons: Set<string>;
+  functions: Set<string>;
+  aliases: Set<string>;
+  referenced(repoPath: string, fn: ReflectedFunction): boolean;
+  directlyCalled(fn: ReflectedFunction): boolean;
+} {
+  const singletons = new Set<string>();
+  const functions = new Set<string>();
+  const aliases = new Set<string>();
+
+  const memberAccess = /\b([A-Z][A-Za-z0-9_]*)\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)/g;
+  const bareCall = /\b([a-z_][a-z0-9_]*)\s*\(/g;
+  const importAs = /\bas\s+([A-Za-z_][A-Za-z0-9_]*)/g;
+
+  for (const [path, content] of repoFiles.entries()) {
+    if (!path.toLowerCase().endsWith(".dialogue")) {
+      continue;
+    }
+    for (const match of content.matchAll(memberAccess)) {
+      const owner = match[1]?.toLowerCase();
+      const member = match[2]?.toLowerCase();
+      if (owner) {
+        singletons.add(owner);
+      }
+      if (owner && member) {
+        functions.add(`${owner}.${member}`);
+        functions.add(member);
+      }
+    }
+    for (const match of content.matchAll(bareCall)) {
+      const name = match[1]?.toLowerCase();
+      if (name) {
+        functions.add(name);
+      }
+    }
+    for (const match of content.matchAll(importAs)) {
+      const alias = match[1]?.toLowerCase();
+      if (alias) {
+        aliases.add(alias);
+      }
+    }
+  }
+
+  return {
+    singletons,
+    functions,
+    aliases,
+    referenced(_repoPath: string, fn: ReflectedFunction): boolean {
+      const singleton = fn.singleton.toLowerCase();
+      const name = fn.name.toLowerCase();
+      return (
+        functions.has(name) ||
+        functions.has(`${singleton}.${name}`) ||
+        singletons.has(singleton)
+      );
+    },
+    directlyCalled(fn: ReflectedFunction): boolean {
+      const singleton = fn.singleton.toLowerCase();
+      const name = fn.name.toLowerCase();
+      return functions.has(name) || functions.has(`${singleton}.${name}`);
+    },
+  };
+}
+
+/**
+ * Narrows reflected autoloads down to the ones that participate in Dialogue
+ * Manager runtime state: `state_autoload_shortcuts` / schema-tagged singletons,
+ * dialogue-state-named singletons (`StoryState`), and any other autoload a
+ * `.dialogue` file actually references. Plugin (`addons/`) and unrelated
+ * utility singletons (`Settings`, `Audio*`, ...) are dropped.
+ */
+export function selectDialogueStateSingletons(
+  metadata: GodotProjectMetadata,
+  refs: Pick<ReturnType<typeof collectDialogueReferences>, "singletons">,
+  schemaTags: readonly string[] = []
+): string[] {
+  const explicit = new Set(
+    [...schemaTags, ...metadata.stateAutoloadShortcuts].map((name) =>
+      name.toLowerCase()
+    )
+  );
+  const candidates = Object.keys(metadata.autoloadPaths).filter(
+    (name) => !metadata.excludedAddonAutoloads.includes(name)
+  );
+
+  const isUtility = (name: string): boolean => {
+    const lower = name.toLowerCase();
+    return UTILITY_SINGLETON_HINTS.some((hint) => lower.includes(hint));
+  };
+  const isStateNamed = (name: string): boolean => {
+    const lower = name.toLowerCase();
+    return DIALOGUE_STATE_NAME_HINTS.some((hint) => lower.includes(hint));
+  };
+
+  const selected: string[] = [];
+  const push = (name: string): void => {
+    if (!selected.includes(name)) {
+      selected.push(name);
+    }
+  };
+
+  for (const name of candidates) {
+    if (explicit.has(name.toLowerCase())) {
+      push(name);
+    }
+  }
+  for (const name of candidates) {
+    // Anything a `.dialogue` file touches is writer-facing, even a utility
+    // singleton like `Settings`.
+    if (refs.singletons.has(name.toLowerCase())) {
+      push(name);
+    }
+  }
+  for (const name of candidates) {
+    // Unreferenced ambient state helpers (e.g. `StoryState`) stay in.
+    if (isStateNamed(name) && !isUtility(name)) {
+      push(name);
+    }
+  }
+  // Anything explicitly tagged in `project.godot`/schema but missing from
+  // `[autoload]` is still a legitimate writer-facing singleton.
+  for (const name of [...metadata.stateAutoloadShortcuts, ...schemaTags]) {
+    if (!selected.includes(name)) {
+      selected.push(name);
+    }
+  }
+  return selected;
+}
+
+/**
+ * Final pill-tray gate: no plugin internals, no engine plumbing, no
+ * user-excluded methods. Only narrative state functions survive.
+ */
+export function isDialogueRelevantFunction(
+  fn: ReflectedFunction,
+  options: {
+    excludedMethods?: readonly string[];
+    refs?: Pick<
+      ReturnType<typeof collectDialogueReferences>,
+      "singletons" | "functions" | "referenced" | "directlyCalled"
+    >;
+    stateSingletons?: readonly string[];
+  } = {}
+): boolean {
+  const lowerName = fn.name.toLowerCase();
+  if (isAddonPath(fn.sourcePath ?? "")) {
+    return false;
+  }
+  if ((DIALOGUE_MANAGER_INTERNAL_METHODS as readonly string[]).includes(lowerName)) {
+    return false;
+  }
+  const excluded = new Set(
+    (options.excludedMethods ?? []).map((m) => m.toLowerCase())
+  );
+  if (excluded.has(lowerName)) {
+    return false;
+  }
+  const stateSingletons = new Set(
+    (options.stateSingletons ?? []).map((s) => s.toLowerCase())
+  );
+  const refs = options.refs;
+  if (stateSingletons.size === 0 && !refs) {
+    // Nothing is known about this project's state API: only the hard
+    // plugin/internal exclusions above apply.
+    return true;
+  }
+  if (stateSingletons.has(fn.singleton.toLowerCase())) {
+    return true;
+  }
+  return refs ? refs.referenced("", fn) : false;
+}
+
+/**
+ * Produces the ordered pill list for `GAME FUNCTIONS (DRAG ONTO WIRE)`:
+ * referenced-by-this-project functions first, then the remaining state API.
+ */
+export function filterGameFunctionPills(
+  functions: readonly ReflectedFunction[],
+  options: {
+    excludedMethods?: readonly string[];
+    repoFiles?: ReadonlyMap<string, string>;
+    stateSingletons?: readonly string[];
+    limit?: number;
+  } = {}
+): ReflectedFunction[] {
+  const refs = options.repoFiles
+    ? collectDialogueReferences(options.repoFiles)
+    : undefined;
+  const stateSingletons = options.stateSingletons ?? [];
+
+  const seen = new Set<string>();
+  const kept: ReflectedFunction[] = [];
+  for (const fn of functions) {
+    const key = `${fn.singleton}.${fn.name}`.toLowerCase();
+    if (seen.has(key)) {
+      continue;
+    }
+    if (
+      !isDialogueRelevantFunction(fn, {
+        excludedMethods: options.excludedMethods,
+        refs,
+        stateSingletons,
+      })
+    ) {
+      continue;
+    }
+    seen.add(key);
+    kept.push(fn);
+  }
+
+  const ranked = kept.sort((a, b) => {
+    if (!refs) {
+      return 0;
+    }
+    const aRef = refs.directlyCalled(a) ? 0 : 1;
+    const bRef = refs.directlyCalled(b) ? 0 : 1;
+    return aRef - bRef;
+  });
+
+  return options.limit === undefined ? ranked : ranked.slice(0, options.limit);
+}
+
+/**
  * Full Godot repository API reflection entry point.
  */
 export function reflectGodotRepository(
   repoFiles: ReadonlyMap<string, string>,
-  schema?: Pick<ProjectSchema, "excludedMethods">
+  schema?: Pick<ProjectSchema, "excludedMethods" | "stateAutoloadShortcuts">
 ): GodotRepoReflectionResult {
   const excludedMethods = schema?.excludedMethods ?? [...DEFAULT_EXCLUDED_METHODS];
   const metadata = parseGodotProjectMetadata(repoFiles);
+  const refs = collectDialogueReferences(repoFiles);
 
-  const targetSingletons =
-    metadata.stateAutoloadShortcuts.length > 0
-      ? metadata.stateAutoloadShortcuts
-      : Object.keys(metadata.autoloadPaths);
+  const targetSingletons = selectDialogueStateSingletons(
+    metadata,
+    refs,
+    schema?.stateAutoloadShortcuts ?? []
+  );
 
   const functions: ReflectedFunction[] = [];
   const variables: ReflectedVariable[] = [];
@@ -439,18 +758,34 @@ export function reflectGodotRepository(
     if (!gdSource) {
       continue;
     }
-    const parsed = parseGdScriptSymbols(singleton, gdSource, excludedMethods);
+    const parsed = parseGdScriptSymbols(
+      singleton,
+      gdSource,
+      excludedMethods,
+      gdPath
+    );
     functions.push(...parsed.functions);
     variables.push(...parsed.variables);
   }
 
-  const { knownFlags, knownEvents } = harvestWorkspaceKeys(repoFiles, functions);
+  const filteredFunctions = filterGameFunctionPills(functions, {
+    excludedMethods,
+    repoFiles,
+    stateSingletons: targetSingletons,
+  });
+  const filteredVariables = variables.filter(
+    (variable) =>
+      !isAddonPath(metadata.autoloadPaths[variable.singleton] ?? "") &&
+      targetSingletons.includes(variable.singleton)
+  );
+
+  const { knownFlags, knownEvents } = harvestWorkspaceKeys(repoFiles, filteredFunctions);
   const portraits = buildPortraitValidationIndex(repoFiles);
 
   return {
     singletons: targetSingletons,
-    functions,
-    variables,
+    functions: filteredFunctions,
+    variables: filteredVariables,
     knownFlags,
     knownEvents,
     excludedMethods: [...excludedMethods],

@@ -102,6 +102,70 @@ export const SANDBOX_SCHEMA: ProjectSchema = {
   apiContract: SANDBOX_API_CONTRACT,
 };
 
+/**
+ * Non-narrative repository files the sandbox "pulled" from the host project:
+ * engine metadata plus the Dialogue Manager addon the writer should never see
+ * in `GAME FUNCTIONS`.
+ */
+export const SANDBOX_METADATA_FILES: Record<string, string> = {
+  "project.godot": [
+    "[application]",
+    'config/name="FolioLit Sandbox"',
+    'dialogue_manager/runtime/state_autoload_shortcuts=PackedStringArray("StoryState")',
+    "",
+    "[autoload]",
+    'StoryState="*res://scripts/story_state.gd"',
+    'Settings="*res://scripts/settings.gd"',
+    'Dialogue="*res://addons/dialogue_manager/dialogue_manager.gd"',
+    "",
+  ].join("\n"),
+  "scripts/story_state.gd": [
+    "extends Node",
+    "",
+    "var gab_tokens: int = 0",
+    "var jas_trust: int = 0",
+    "",
+    "func add_tokens(amount: int = 1) -> void:",
+    "\tgab_tokens += amount",
+    "",
+    "func set_flag(flag_name: String) -> void:",
+    "\tpass",
+    "",
+    "func has_flag(flag_name: String) -> bool:",
+    "\treturn false",
+    "",
+    "func record_mistake(key: String, weight: int = 1) -> void:",
+    "\tpass",
+    "",
+    "func get_flag(flag_name: String) -> Variant:",
+    "\treturn null",
+    "",
+  ].join("\n"),
+  "scripts/settings.gd": [
+    "extends Node",
+    "",
+    "var master_volume: float = 1.0",
+    "",
+    "func set_volume(value: float) -> void:",
+    "\tpass",
+    "",
+  ].join("\n"),
+  "addons/dialogue_manager/plugin.cfg": '[plugin]\nname="Dialogue Manager"\nversion="4.2.2"\n',
+  "addons/dialogue_manager/dialogue_manager.gd": [
+    "extends Node",
+    "",
+    "func get_next_dialogue_line(filename: String, line_id: String = \"\") -> DialogueLine:",
+    "\treturn null",
+    "",
+    "func show_dialogue_balloon(dialogue: DialogueResource, first_id: String = \"\") -> void:",
+    "\tpass",
+    "",
+    "func reseed_randomizer(tag: String, seed_value: int) -> void:",
+    "\tpass",
+    "",
+  ].join("\n"),
+};
+
 export function createSandboxProject(): NarrativeProjectAST {
   const dialect = driverRegistry.getActiveDialect();
 
@@ -115,8 +179,25 @@ export function createSandboxProject(): NarrativeProjectAST {
     "\tif StoryState.gab_tokens >= 1",
     "\t\tJas [#Smirk]: Good, you brought tokens.",
     "\t\tdo StoryState.add_jas_trust(1)",
+    "\telif StoryState.has_flag(\"jas_ally\")",
+    "\t\tJas [#Base]: You still vouch for me?",
     "\telse",
     "\t\tJas [#Surprised]: You're empty-handed?",
+    "\t=> END",
+    "",
+    "~ courtyard",
+    "\tNarrator: The courtyard hums with afternoon light.",
+    "\t- Offer the token. => give_token",
+    "\t- Stay quiet. => stay_quiet",
+    "\t- Change the subject. => start",
+    "",
+    "~ give_token",
+    "\tdo StoryState.add_gab_tokens(-1)",
+    "\tJas [#Smirk]: That was reckless. I like it.",
+    "\t=> END",
+    "",
+    "~ stay_quiet",
+    "\tJas [#Base]: Nothing to say, then.",
     "\t=> END",
     "",
   ].join("\n");
@@ -160,6 +241,7 @@ export function createSandboxProject(): NarrativeProjectAST {
       sandbox_intro: introFile,
       sandbox_w1_bell: week1File,
     },
+    metadataFiles: SANDBOX_METADATA_FILES,
   };
 
   project = createCustomFolder(project, "WEEK 1 DIALOGUE", "week_1");

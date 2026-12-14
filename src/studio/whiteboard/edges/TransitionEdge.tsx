@@ -14,12 +14,14 @@ export type TransitionPillKind =
   | "ELIF"
   | "ELSE"
   | "DO"
-  | "WEIGHT";
+  | "WEIGHT"
+  | "JUMP";
 
 export interface TransitionEdgeData extends Record<string, unknown> {
   pillKind?: TransitionPillKind;
   pillText?: string;
   isDropHighlighted?: boolean;
+  isConvergence?: boolean;
   onDropFunction?: (sourceId: string, fnJson: string) => void;
 }
 
@@ -50,6 +52,27 @@ export const TransitionEdge = React.memo(function TransitionEdge({
   const showPill = Boolean(data?.pillKind) && zoom >= 0.45;
   const pillScale = Math.min(1.1, Math.max(0.65, zoom));
   const highlighted = Boolean(data?.isDropHighlighted) || dragHover;
+  const isJump = data?.pillKind === "JUMP";
+  const isBranch =
+    data?.pillKind === "IF" ||
+    data?.pillKind === "ELIF" ||
+    data?.pillKind === "ELSE" ||
+    data?.pillKind === "WEIGHT";
+
+  const pillBackground = isJump
+    ? "var(--mss-pill-portal-bg)"
+    : isBranch
+      ? "var(--mss-pill-condition-bg)"
+      : data?.pillKind === "DO"
+        ? "var(--mss-pill-pos-bg)"
+        : "var(--mss-pill-choice-bg)";
+  const pillInk = isJump
+    ? "var(--mss-pill-portal-ink)"
+    : isBranch
+      ? "var(--mss-pill-condition-ink)"
+      : data?.pillKind === "DO"
+        ? "var(--mss-pill-pos-ink)"
+        : "var(--mss-pill-choice-ink)";
 
   return (
     <>
@@ -82,6 +105,7 @@ export const TransitionEdge = React.memo(function TransitionEdge({
         style={{
           stroke: highlighted ? "#0D9488" : "var(--mss-border)",
           strokeWidth: highlighted ? 3 : 2,
+          strokeDasharray: isJump ? "7 5" : undefined,
         }}
       />
       {showPill && (
@@ -91,10 +115,10 @@ export const TransitionEdge = React.memo(function TransitionEdge({
               position: "absolute",
               transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px) scale(${pillScale})`,
               pointerEvents: "all",
-              background: "var(--mss-pill-choice-bg)",
-              color: "var(--mss-pill-choice-ink)",
+              background: pillBackground,
+              color: pillInk,
             }}
-            className="mss-pill px-2 py-0.5 text-[10px] font-semibold shadow-sm"
+            className="mss-pill max-w-[190px] truncate px-2 py-0.5 text-[10px] font-semibold shadow-sm"
           >
             {data?.pillText || data?.pillKind}
           </div>

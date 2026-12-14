@@ -40,6 +40,8 @@ export function ScriptSheetDrawer({
 
   const emittedCode = useMemo(() => {
     if (!file || !peekCode) return "";
+    // Re-emitted on every AST change: this is the live local draft, not the
+    // last published version.
     return driverRegistry.getActiveDialect().emitNonDestructiveFile(file);
   }, [file, peekCode]);
 
@@ -72,10 +74,11 @@ export function ScriptSheetDrawer({
           <button
             type="button"
             onClick={() => setPeekCode((p) => !p)}
+            data-testid="mss-show-dialogue"
             className="rounded-lg border px-2.5 py-1 text-xs font-medium"
             style={{ borderColor: "var(--mss-border)" }}
           >
-            {peekCode ? "Hide .dialogue" : "Peek .dialogue Code"}
+            {peekCode ? "Hide .dialogue" : "Show .dialogue"}
           </button>
           <button
             type="button"
@@ -89,12 +92,24 @@ export function ScriptSheetDrawer({
       </div>
 
       {peekCode ? (
-        <pre
-          className="flex-1 overflow-auto p-5 font-mono text-xs leading-relaxed"
-          style={{ background: "var(--mss-canvas-bg)" }}
-        >
-          {emittedCode}
-        </pre>
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div
+            className="border-b px-5 py-1.5 text-[10px] uppercase tracking-wider"
+            style={{
+              borderColor: "var(--mss-border)",
+              background: "var(--mss-card-bg)",
+              color: "var(--mss-ink-muted)",
+            }}
+          >
+            Local draft · unsaved to GitHub (publish is explicit)
+          </div>
+          <pre
+            className="flex-1 overflow-auto p-5 font-mono text-xs leading-relaxed"
+            style={{ background: "var(--mss-canvas-bg)" }}
+          >
+            {emittedCode}
+          </pre>
+        </div>
       ) : (
         <div className="flex-1 overflow-y-auto p-6 space-y-4">
           {section.body.map((beat) => {

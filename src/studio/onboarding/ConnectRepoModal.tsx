@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import type { NarrativeProjectAST } from "@core/ast/narrative-ast";
 import type { ProjectSchema } from "@core/ast/schema-contract";
-import type { AccessibleRepoSummary } from "@core/ports/repository-driver.port";
+import type { AccessibleRepoSummary, RepositorySession } from "@core/ports/repository-driver.port";
 import { driverRegistry } from "@core/registry/driver-registry";
 import {
   SANDBOX_SCHEMA,
@@ -15,6 +15,8 @@ export interface ConnectRepoModalProps {
     schema: ProjectSchema;
     isSandbox: boolean;
     branchProtected: boolean;
+    session?: RepositorySession;
+    token?: string;
   }) => void;
 }
 
@@ -168,10 +170,13 @@ export function ConnectRepoModal({
             targetDialogueDir: pulled.targetDialogueDir,
             folders: pulled.folders,
             files,
+            metadataFiles: pulled.metadataFiles,
           },
           schema: { ...schema, apiContract },
           isSandbox: false,
           branchProtected: perms.isBranchProtected,
+          session,
+          token: authToken.trim(),
         });
       } catch (err) {
         setErrorInfo(formatGitHubError(err));

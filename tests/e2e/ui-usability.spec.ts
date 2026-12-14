@@ -108,9 +108,12 @@ test.describe("Master Script Studio — Empirical UI/UX & Usability Audit", () =
     await page.setViewportSize({ width: 1024, height: 768 });
     await enterSandbox(page);
 
-    // Double-click TitleNode to open Script Sheet
-    await page.locator(".react-flow__node-title").first().dblclick();
-    await expect(page.getByRole("button", { name: /Peek \.dialogue Code/i })).toBeVisible();
+    // Open the Script Sheet from the section header's Sheet button
+    await page
+      .getByRole("button", { name: /Open Script Sheet/i })
+      .first()
+      .click({ timeout: 10000 });
+    await expect(page.getByTestId("mss-show-dialogue")).toBeVisible();
 
     // Verify Script Sheet does not obscure TopBar and fits within 1024px
     const layoutCheck = await page.evaluate(() => {
@@ -308,9 +311,12 @@ test.describe("Master Script Studio — Empirical UI/UX & Usability Audit", () =
     });
     expect(canvasWidth).toBeGreaterThanOrEqual(300);
 
-    // Open Script Sheet via double-tap / double-click on TitleNode and verify <= viewport width
-    await page.locator(".react-flow__node-title").first().dblclick();
-    await expect(page.getByRole("button", { name: /Peek \.dialogue Code/i })).toBeVisible();
+    // Open Script Sheet via the section header's Sheet button and verify <= viewport width
+    await page
+      .getByRole("button", { name: /Open Script Sheet/i })
+      .first()
+      .click({ timeout: 10000 });
+    await expect(page.getByTestId("mss-show-dialogue")).toBeVisible();
     const sheetWidth = await page.evaluate(() => {
       const aside = document.querySelector("aside:last-of-type");
       return aside ? aside.getBoundingClientRect().width : 0;

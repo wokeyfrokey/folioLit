@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
 import {
   DEFAULT_FOLDER_ID,
@@ -7,8 +7,13 @@ import {
   moveFileToFolder,
   renameCustomFolder,
 } from "@core/ast/folder-model";
-import type { BeatNode, NarrativeProjectAST } from "@core/ast/narrative-ast";
+import type {
+  BeatNode,
+  NarrativeProjectAST,
+  ScriptFileAST,
+} from "@core/ast/narrative-ast";
 import type { ProjectSchema, ReflectedFunction } from "@core/ast/schema-contract";
+import type { RepositorySession } from "@core/ports/repository-driver.port";
 import { driverRegistry } from "@core/registry/driver-registry";
 import { ThemeProvider } from "./studio/theme/ThemeProvider";
 import { ConnectRepoModal } from "./studio/onboarding/ConnectRepoModal";
@@ -17,14 +22,37 @@ import { FolderSidebar } from "./studio/sidebar/FolderSidebar";
 import { WhiteboardCanvas } from "./studio/whiteboard/WhiteboardCanvas";
 import { ScriptSheetDrawer } from "./studio/screenplay/ScriptSheetDrawer";
 import type { QuickInsertKind } from "./studio/whiteboard/nodes/CustomNodes";
+import {
+  appendChoiceOption,
+  appendConditionBranch,
+  findBeatInFile,
+  insertBeatAfter,
+  revertBeat,
+  updateBeatText,
+} from "./studio/whiteboard/beat-mutations";
+import {
+  applyPublishedBaseline,
+  collectDraftTexts,
+  countEditedFiles,
+} from "./studio/topbar/publish-baseline";
 import { DebugDiffWorkspace } from "./studio/debug/DebugDiffWorkspace";
 import { SimulatorDrawer } from "./studio/simulator/SimulatorDrawer";
 import { PublishModal } from "./studio/topbar/PublishModal";
+
+/** Folder slug a file currently lives in (needed when re-parsing on revert). */
+function fileFolderSlug(
+  project: NarrativeProjectAST,
+  file: ScriptFileAST
+): string {
+  const folder = project.folders.find((entry) => entry.id === file.folderId);
+  return folder && !folder.isDefault ? folder.slug : "";
+}
 
 export function App() {
   const [project, setProject] = useState<NarrativeProjectAST | null>(null);
   const [schema, setSchema] = useState<ProjectSchema | null>(null);
   const [isSandbox, setIsSandbox] = useState(false);
+  const [session, setSession] = useState<RepositorySession | null>(null);
   const [activeFileId, setActiveFileId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 768 : true
@@ -55,30 +83,44 @@ export function App() {
     }
   }, []);
 
+  /** Clicking a `=> section` portal pill opens that section's script sheet. */
+  const handleJumpPortal = useCallback(
+    (targetRaw: string) => {
+      const title = targetRaw.split("/").pop()?.replace(/^~\s*/, "").trim();
+      if (title) handleOpenScriptSheet(title);
+    },
+    [handleOpenScriptSheet]
+  );
+
+  /** Counts existing beats of a kind (nested included) for deterministic uids. */
+  const countBeatsOfKind = (file: ScriptFileAST, kind: string): number => {
+    let total = 0;
+    const walk = (nodes: readonly BeatNode[]): void => {
+      for (const node of nodes) {
+        if (node.kind === kind) total += 1;
+        if (node.kind === "choice_hub") {
+          for (const option of node.options) walk(option.body);
+        } else if (node.kind === "condition") {
+          for (const branch of node.branches) walk(branch.body);
+        }
+      }
+    };
+    walk(file.preamble);
+    for (const section of file.sections) walk(section.body);
+    return total;
+  };
+
   const handleUpdateLineText = useCallback(
     (beatUid: string, newText: string) => {
       if (!project || !activeFileId) return;
       const file = project.files[activeFileId];
       if (!file) return;
 
-      const updatedSections = file.sections.map((sec) => ({
-        ...sec,
-        body: sec.body.map((b) =>
-          b.uid === beatUid && b.kind === "dialogue_line"
-            ? {
-                ...b,
-                text: newText,
-                span: { ...b.span, dirty: true },
-              }
-            : b
-        ),
-      }));
-
       setProject({
         ...project,
         files: {
           ...project.files,
-          [activeFileId]: { ...file, sections: updatedSections },
+          [activeFileId]: updateBeatText(file, beatUid, newText),
         },
       });
     },
@@ -100,125 +142,149 @@ export function App() {
         endLine: 0,
         rawText,
         dirty: true,
-        indentUnit: "\t" as const,
-        lineEnding: "LF" as const,
+        indentUnit: file.indentUnit,
+        lineEnding: file.lineEnding,
       });
 
-      const updatedSections = file.sections.map((sec) => {
-        const idx = sec.body.findIndex((b) => b.uid === sourceNodeId);
-        if (idx === -1) return sec;
+      const sourceBeat = findBeatInFile(file, sourceNodeId);
+      const prevSpeaker =
+        sourceBeat?.kind === "dialogue_line" ? sourceBeat.speaker : undefined;
+      const nextSpeaker =
+        speakers.find((s) => s !== prevSpeaker) ?? prevSpeaker ?? "Narrator";
 
-        const prevBeat = sec.body[idx];
-        const prevSpeaker =
-          prevBeat?.kind === "dialogue_line" ? prevBeat.speaker : undefined;
-        const nextSpeaker =
-          speakers.find((s) => s !== prevSpeaker) ?? prevSpeaker ?? "Narrator";
+      const uid = `${file.fileId}::${kind}::${countBeatsOfKind(file, kind)}`;
+      let newBeat: BeatNode;
 
-        const uid = `${sec.uid}::${kind}::${Date.now()}`;
-        let newBeat: BeatNode;
-
-        if (kind === "dialogue_line") {
-          newBeat = {
-            uid,
-            kind: "dialogue_line",
-            speaker: nextSpeaker,
-            text: "New line...",
-            continuationLines: [],
+      if (kind === "dialogue_line") {
+        newBeat = {
+          uid,
+          kind: "dialogue_line",
+          speaker: nextSpeaker,
+          text: "New line...",
+          continuationLines: [],
+          tags: [],
+          span: makeSpan(`${nextSpeaker}: New line...`),
+        };
+      } else if (kind === "choice_hub") {
+        newBeat = {
+          uid,
+          kind: "choice_hub",
+          options: [0, 1].map((index) => ({
+            uid: `${uid}::option::${index}`,
+            text: `Option ${index + 1}`,
             tags: [],
-            span: makeSpan(`${nextSpeaker}: New line...`),
-          };
-        } else if (kind === "choice_hub") {
-          newBeat = {
-            uid,
-            kind: "choice_hub",
-            options: [
-              {
-                uid: `${uid}::opt0`,
-                text: "Option 1",
-                tags: [],
-                guardExpr: "",
-                inlineJumpTarget: null,
-                body: [],
-                span: makeSpan("- Option 1"),
-              },
-              {
-                uid: `${uid}::opt1`,
-                text: "Option 2",
-                tags: [],
-                guardExpr: "",
-                inlineJumpTarget: null,
-                body: [],
-                span: makeSpan("- Option 2"),
-              },
-            ],
-            span: makeSpan("- Option 1\n- Option 2"),
-          };
-        } else if (kind === "condition") {
-          const expr = firstVar
-            ? `${firstVar.singleton}.${firstVar.name} >= 1`
-            : "true";
-          newBeat = {
-            uid,
-            kind: "condition",
-            mode: "conditional",
-            branches: [
-              {
-                branchKind: "if",
-                conditionExpr: expr,
-                body: [],
-                span: makeSpan(`if ${expr}`),
-              },
-              {
-                branchKind: "else",
-                conditionExpr: "",
-                body: [],
-                span: makeSpan("else"),
-              },
-            ],
-            span: makeSpan(`if ${expr}\n\tNarrator: ...\nelse\n\tNarrator: ...`),
-          };
-        } else if (kind === "function_call") {
-          const args = firstFn
-            ? firstFn.params.map(
-                (p) => p.defaultValue ?? (p.type === "String" ? '""' : "0")
-              )
-            : [];
-          const callee = firstFn
-            ? `${firstFn.singleton}.${firstFn.name}`
-            : "do_action";
-          const rawExpression = `${callee}(${args.join(", ")})`;
-          newBeat = {
-            uid,
-            kind: "function_call",
-            callee,
-            args,
-            rawExpression,
-            isSetMutation: true,
-            span: makeSpan(`do ${rawExpression}`),
-          };
-        } else {
-          newBeat = {
-            uid,
-            kind: "end_terminal",
-            hardStop: false,
-            span: makeSpan("=> END"),
-          };
-        }
-
-        const nextBody = [...sec.body];
-        nextBody.splice(idx + 1, 0, newBeat);
-        return { ...sec, body: nextBody };
-      });
+            guardExpr: "",
+            inlineJumpTarget: null,
+            body: [],
+            span: makeSpan(`- Option ${index + 1}`),
+          })),
+          span: makeSpan("- Option 1\n- Option 2"),
+        };
+      } else if (kind === "condition") {
+        const expr = firstVar
+          ? `${firstVar.singleton}.${firstVar.name} >= 1`
+          : "true";
+        newBeat = {
+          uid,
+          kind: "condition",
+          mode: "conditional",
+          branches: [
+            {
+              branchKind: "if",
+              conditionExpr: expr,
+              body: [],
+              span: makeSpan(`if ${expr}`),
+            },
+            {
+              branchKind: "else",
+              conditionExpr: "",
+              body: [],
+              span: makeSpan("else"),
+            },
+          ],
+          span: makeSpan(`if ${expr}\n\tNarrator: ...\nelse\n\tNarrator: ...`),
+        };
+      } else if (kind === "function_call") {
+        const args = firstFn
+          ? firstFn.params.map(
+              (p) => p.defaultValue ?? (p.type === "String" ? '""' : "0")
+            )
+          : [];
+        const callee = firstFn
+          ? `${firstFn.singleton}.${firstFn.name}`
+          : "do_action";
+        const rawExpression = `${callee}(${args.join(", ")})`;
+        newBeat = {
+          uid,
+          kind: "function_call",
+          callee,
+          args,
+          rawExpression,
+          isSetMutation: true,
+          span: makeSpan(`do ${rawExpression}`),
+        };
+      } else if (kind === "portal_jump") {
+        const targetTitle =
+          file.sections[1]?.title ?? file.sections[0]?.title ?? "start";
+        newBeat = {
+          uid,
+          kind: "portal_jump",
+          targetRaw: targetTitle,
+          targetTitle,
+          span: makeSpan(`=> ${targetTitle}`),
+        };
+      } else {
+        newBeat = {
+          uid,
+          kind: "end_terminal",
+          hardStop: false,
+          span: makeSpan("=> END"),
+        };
+      }
 
       setProject({
         ...project,
         files: {
           ...project.files,
-          [activeFileId]: { ...file, sections: updatedSections },
+          [activeFileId]: insertBeatAfter(file, sourceNodeId, newBeat),
         },
       });
     },
     [project, activeFileId, schema]
+  );
+
+  /** `+` on a choice row: appends a 3rd/4th option with its own `option-<n>` handle. */
+  const handleAddChoiceOption = useCallback(
+    (hubNodeId: string) => {
+      if (!project || !activeFileId) return;
+      const file = project.files[activeFileId];
+      if (!file) return;
+      setProject({
+        ...project,
+        files: {
+          ...project.files,
+          [activeFileId]: appendChoiceOption(file, hubNodeId),
+        },
+      });
+    },
+    [project, activeFileId]
+  );
+
+  /** `+` on a condition gate: appends an `elif` branch with its own `branch-<n>` handle. */
+  const handleAddConditionBranch = useCallback(
+    (conditionNodeId: string) => {
+      if (!project || !activeFileId) return;
+      const file = project.files[activeFileId];
+      if (!file) return;
+      setProject({
+        ...project,
+        files: {
+          ...project.files,
+          [activeFileId]: appendConditionBranch(file, conditionNodeId),
+        },
+      });
+    },
+    [project, activeFileId]
   );
 
   const handleSpliceFunction = useCallback(
@@ -233,38 +299,28 @@ export function App() {
       const callee = `${fn.singleton}.${fn.name}`;
       const callExpr = `${callee}(${args.join(", ")})`;
 
-      const updatedSections = file.sections.map((sec) => {
-        const idx = sec.body.findIndex((b) => b.uid === sourceNodeId);
-        const insertIdx = idx === -1 ? 0 : idx + 1;
-        if (idx === -1 && `title_${sec.uid}` !== sourceNodeId) {
-          return sec;
-        }
-        const newBeat: BeatNode = {
-          uid: `${sec.uid}::fn::${Date.now()}`,
-          kind: "function_call",
-          callee,
-          args,
-          rawExpression: callExpr,
-          isSetMutation: true,
-          span: {
-            startLine: 0,
-            endLine: 0,
-            rawText: `do ${callExpr}`,
-            dirty: true,
-            indentUnit: "\t",
-            lineEnding: "LF",
-          },
-        };
-        const nextBody = [...sec.body];
-        nextBody.splice(insertIdx, 0, newBeat);
-        return { ...sec, body: nextBody };
-      });
+      const newBeat: BeatNode = {
+        uid: `${file.fileId}::function_call::${countBeatsOfKind(file, "function_call")}`,
+        kind: "function_call",
+        callee,
+        args,
+        rawExpression: callExpr,
+        isSetMutation: true,
+        span: {
+          startLine: 0,
+          endLine: 0,
+          rawText: `do ${callExpr}`,
+          dirty: true,
+          indentUnit: file.indentUnit,
+          lineEnding: file.lineEnding,
+        },
+      };
 
       setProject({
         ...project,
         files: {
           ...project.files,
-          [activeFileId]: { ...file, sections: updatedSections },
+          [activeFileId]: insertBeatAfter(file, sourceNodeId, newBeat),
         },
       });
     },
@@ -297,22 +353,11 @@ export function App() {
       if (!project || !activeFileId) return;
       const file = project.files[activeFileId];
       if (!file) return;
-      const updatedSections = file.sections.map((sec) => ({
-        ...sec,
-        body: sec.body.map((b) =>
-          b.uid === beatUid
-            ? {
-                ...b,
-                span: { ...b.span, dirty: false },
-              }
-            : b
-        ),
-      }));
       setProject({
         ...project,
         files: {
           ...project.files,
-          [activeFileId]: { ...file, sections: updatedSections },
+          [activeFileId]: revertBeat(file, beatUid),
         },
       });
     },
@@ -321,6 +366,24 @@ export function App() {
 
   const activeFile =
     project && activeFileId ? (project.files[activeFileId] ?? null) : null;
+
+  /**
+   * Live local drafts: every visual edit re-emits the `.dialogue` view here, so
+   * Split mode and the `.dialogue` drawer always show the newest uncommitted
+   * text without touching GitHub.
+   */
+  const draftTexts = useMemo(() => {
+    if (!project) return {};
+    return collectDraftTexts(project, driverRegistry.getActiveDialect());
+  }, [project]);
+  const editedCount = useMemo(() => {
+    if (!project) return 0;
+    return countEditedFiles(project, driverRegistry.getActiveDialect());
+  }, [project]);
+  const diagnostics = useMemo(() => {
+    if (!project || !schema) return [];
+    return driverRegistry.getActiveDialect().lintWorkspace(project, schema);
+  }, [project, schema]);
 
   return (
     <ThemeProvider>
@@ -339,6 +402,7 @@ export function App() {
               setSchema(payload.schema);
               setIsSandbox(payload.isSandbox);
               setBranchProtected(payload.branchProtected);
+              setSession(payload.session ?? null);
               if (!payload.isSandbox) {
                 const params = new URLSearchParams(window.location.search);
                 params.set("repo", payload.project.repoSlug);
@@ -361,7 +425,7 @@ export function App() {
                 repoSlug={project.repoSlug}
                 branch={project.branch}
                 isSandbox={isSandbox}
-                editedCount={0}
+                editedCount={editedCount}
                 viewMode={viewMode}
                 onChangeViewMode={setViewMode}
                 onToggleSidebar={() => setSidebarOpen((p) => !p)}
@@ -369,11 +433,13 @@ export function App() {
                   void (async () => {
                     const dialect = driverRegistry.getActiveDialect();
                     const repoFiles = new Map<string, string>();
+                    for (const [path, content] of Object.entries(
+                      project.metadataFiles ?? {}
+                    )) {
+                      repoFiles.set(path, content);
+                    }
                     for (const f of Object.values(project.files)) {
-                      repoFiles.set(
-                        f.repoPath,
-                        dialect.emitNonDestructiveFile(f, project)
-                      );
+                      repoFiles.set(f.repoPath, draftTexts[f.fileId] ?? "");
                     }
                     const apiContract = await dialect.reflectApi(repoFiles, schema);
                     setSchema((prev) => (prev ? { ...prev, apiContract } : prev));
@@ -383,6 +449,7 @@ export function App() {
                 onDisconnect={() => {
                   setProject(null);
                   setSchema(null);
+                  setSession(null);
                   setActiveFileId(null);
                   setSheetOpen(false);
                   setSimulatorOpen(false);
@@ -442,9 +509,13 @@ export function App() {
                   <WhiteboardCanvas
                     activeFile={activeFile}
                     reflectedFunctions={schema.apiContract?.functions ?? []}
+                    stateSingletons={schema.apiContract?.singletons ?? []}
                     onOpenScriptSheet={handleOpenScriptSheet}
                     onQuickInsert={handleQuickInsert}
                     onSpliceFunction={handleSpliceFunction}
+                    onAddChoiceOption={handleAddChoiceOption}
+                    onAddConditionBranch={handleAddConditionBranch}
+                    onJumpPortal={handleJumpPortal}
                     onTestStoryLogic={() => setSimulatorOpen((p) => !p)}
                   />
                 )}
@@ -452,18 +523,39 @@ export function App() {
                 {(viewMode === "debug" || viewMode === "split") && (
                   <DebugDiffWorkspace
                     file={activeFile}
-                    baseRawText={
-                      activeFile
-                        ? driverRegistry.getActiveDialect().emitNonDestructiveFile(activeFile, project)
-                        : ""
-                    }
+                    baseRawText={activeFile?.baselineText ?? draftTexts[activeFile?.fileId ?? ""] ?? ""}
                     compiledRawText={
-                      activeFile
-                        ? driverRegistry.getActiveDialect().emitNonDestructiveFile(activeFile, project)
-                        : ""
+                      activeFile ? draftTexts[activeFile.fileId] ?? "" : ""
                     }
-                    diagnostics={driverRegistry.getActiveDialect().lintWorkspace(project, schema)}
+                    diagnostics={diagnostics}
                     onJumpToLine={() => setViewMode("diagram")}
+                    onRevertFile={(fileId) =>
+                      setProject((prev) => {
+                        if (!prev) return prev;
+                        const target = prev.files[fileId];
+                        if (!target || target.baselineText === undefined) {
+                          return prev;
+                        }
+                        const rebased = driverRegistry
+                          .getActiveDialect()
+                          .parseFile({
+                            fileId,
+                            folderId: target.folderId || DEFAULT_FOLDER_ID,
+                            folderSlug: fileFolderSlug(prev, target),
+                            fileName: target.fileName,
+                            repoPath: target.repoPath,
+                            baseBlobSha: target.baseBlobSha,
+                            rawText: target.baselineText,
+                          });
+                        return {
+                          ...prev,
+                          files: {
+                            ...prev.files,
+                            [fileId]: { ...rebased, baselineText: target.baselineText },
+                          },
+                        };
+                      })
+                    }
                   />
                 )}
 
@@ -492,7 +584,18 @@ export function App() {
                 schema={schema}
                 isSandbox={isSandbox}
                 branchProtected={branchProtected}
+                session={session}
                 onClose={() => setPublishOpen(false)}
+                onPublished={(result) =>
+                  setProject((prev) => {
+                    if (!prev) return prev;
+                    return applyPublishedBaseline(
+                      prev,
+                      driverRegistry.getActiveDialect(),
+                      result
+                    );
+                  })
+                }
               />
             </>
           )}

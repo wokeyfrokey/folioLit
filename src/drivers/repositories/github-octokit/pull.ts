@@ -83,6 +83,23 @@ function normalizeDir(dir: string): string {
   return dir.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
 }
 
+/** `.gd` sources plus Godot 4.7 uid sidecars are the reflection inputs. */
+function isReflectedScriptPath(repoPath: string): boolean {
+  return repoPath.endsWith(".gd") || repoPath.endsWith(".gd.uid");
+}
+
+/**
+ * Third-party plugin code under `addons/` is engine bloat for narrative
+ * purposes, so it is never fetched as reflection metadata.
+ */
+function isAddonPath(repoPath: string): boolean {
+  return repoPath
+    .replace(/\\/g, "/")
+    .toLowerCase()
+    .split("/")
+    .includes("addons");
+}
+
 async function fetchTargetedSubtree(
   client: OctokitLike,
   owner: string,
@@ -212,8 +229,7 @@ export async function pullGitHubWorkspace(
       if (
         entry.path === "project.godot" ||
         entry.path === "addons/dialogue_manager/plugin.cfg" ||
-        entry.path.endsWith(".gd") ||
-        entry.path.endsWith(".gd.uid")
+        (isReflectedScriptPath(entry.path) && !isAddonPath(entry.path))
       ) {
         metadataEntries.push({ path: entry.path, sha: entry.sha });
       }
