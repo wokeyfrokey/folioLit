@@ -179,10 +179,22 @@ export function mergeScriptFileThreeWay(
     }
   }
 
+  const preambleMerge = mergeBeats(
+    local.repoPath,
+    baseFile?.preamble ?? [],
+    remote.preamble,
+    local.preamble
+  );
+  conflicts.push(...preambleMerge.conflicts);
+  if (preambleMerge.autoRebased) {
+    autoRebased = true;
+  }
+
   return {
     mergedFile: {
       ...local,
       baseBlobSha: remote.baseBlobSha,
+      preamble: preambleMerge.merged,
       sections: mergedSections,
     },
     conflicts,
