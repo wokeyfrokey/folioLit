@@ -46,7 +46,7 @@ export function FolderSidebar({
 
   return (
     <aside
-      className="flex h-full w-[240px] shrink-0 flex-col border-r"
+      className="fixed inset-y-0 left-0 z-40 flex h-full w-[240px] shrink-0 flex-col border-r shadow-xl md:static md:z-auto md:shadow-none"
       style={{
         background: "var(--mss-card-bg)",
         borderColor: "var(--mss-border)",

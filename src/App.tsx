@@ -26,7 +26,9 @@ export function App() {
   const [schema, setSchema] = useState<ProjectSchema | null>(null);
   const [isSandbox, setIsSandbox] = useState(false);
   const [activeFileId, setActiveFileId] = useState<string | null>(null);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 768 : true
+  );
   const [sheetSectionTitle, setSheetSectionTitle] = useState<string | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [simulatorOpen, setSimulatorOpen] = useState(false);
@@ -324,7 +326,7 @@ export function App() {
     <ThemeProvider>
       <ReactFlowProvider>
         <div
-          className="flex h-screen w-screen flex-col overflow-hidden"
+          className="flex h-[100dvh] w-screen flex-col overflow-hidden"
           style={{
             background: "var(--mss-canvas-bg)",
             color: "var(--mss-ink)",

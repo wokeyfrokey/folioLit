@@ -244,7 +244,7 @@ export function WhiteboardCanvas({
 
       {/* Floating Bottom Canva Dock */}
       <div
-        className="mss-frosted mss-pill absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 border px-3 py-1.5 shadow-lg"
+        className="mss-frosted mss-pill absolute bottom-4 left-1/2 z-20 flex max-w-[calc(100vw-1rem)] -translate-x-1/2 items-center gap-1.5 overflow-x-auto border px-3 py-1.5 shadow-lg whitespace-nowrap"
         style={{
           borderColor: "var(--mss-border)",
           color: "var(--mss-ink)",

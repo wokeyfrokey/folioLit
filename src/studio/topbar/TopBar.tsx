@@ -37,25 +37,28 @@ export function TopBar({
 
   return (
     <header
-      className="mss-frosted flex h-[52px] shrink-0 items-center justify-between border-b px-3"
+      className="mss-frosted flex min-h-[52px] shrink-0 flex-wrap items-center justify-between gap-2 border-b px-2.5 py-1.5 sm:flex-nowrap sm:px-3 sm:py-0"
       style={{
         borderColor: "var(--mss-border)",
         color: "var(--mss-ink)",
       }}
     >
-      <div className="flex items-center gap-2.5">
+      <div className="flex min-w-0 items-center gap-2">
         <button
           type="button"
           onClick={onToggleSidebar}
+          aria-label="Toggle Folders"
           title="Toggle Folders (Cmd/Ctrl + B)"
-          className="rounded-lg border px-2 py-1 text-xs font-medium"
+          className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border px-2 py-1 text-xs font-medium sm:min-h-[30px] sm:min-w-[30px]"
           style={{ borderColor: "var(--mss-border)" }}
         >
           ☰
         </button>
-        <span className="text-sm font-semibold tracking-tight">{repoSlug}</span>
+        <span className="truncate text-sm font-semibold tracking-tight max-w-[120px] sm:max-w-none">
+          {repoSlug}
+        </span>
         <span
-          className="mss-pill border px-2.5 py-0.5 text-xs font-medium"
+          className="mss-pill hidden border px-2.5 py-0.5 text-xs font-medium md:inline-flex"
           style={{
             borderColor: "var(--mss-border)",
             color: "var(--mss-ink-muted)",
@@ -65,7 +68,7 @@ export function TopBar({
         </span>
         {isSandbox && (
           <span
-            className="mss-pill px-2.5 py-0.5 text-xs font-medium"
+            className="mss-pill hidden px-2.5 py-0.5 text-xs font-medium lg:inline-flex"
             style={{
               background: "var(--mss-pill-condition-bg)",
               color: "var(--mss-pill-condition-ink)",
@@ -76,7 +79,7 @@ export function TopBar({
         )}
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
         <div
           className="mss-pill flex items-center border p-0.5 text-xs"
           style={{ borderColor: "var(--mss-border)" }}
@@ -86,7 +89,7 @@ export function TopBar({
               key={m}
               type="button"
               onClick={() => onChangeViewMode(m)}
-              className="mss-pill px-2.5 py-0.5 capitalize"
+              className="mss-pill min-h-[40px] min-w-[40px] px-2.5 py-0.5 capitalize sm:min-h-[26px] sm:min-w-0"
               style={
                 viewMode === m
                   ? { background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }
@@ -102,20 +105,21 @@ export function TopBar({
           <button
             type="button"
             onClick={onRebaseSync}
-            className="mss-pill px-3 py-1 text-xs font-semibold"
+            className="mss-pill min-h-[40px] px-3 py-1 text-xs font-semibold sm:min-h-[28px]"
             style={{
               background: "var(--mss-pill-condition-bg)",
               color: "var(--mss-pill-condition-ink)",
             }}
           >
-            ⇄ Rebase &amp; Sync Tree
+            ⇄ Rebase &amp; Sync
           </button>
         )}
 
         <button
           type="button"
           onClick={onRefreshApi}
-          className="rounded-lg border px-2.5 py-1 text-xs font-medium"
+          aria-label="Refresh API"
+          className="hidden min-h-[40px] rounded-lg border px-2.5 py-1 text-xs font-medium sm:inline-flex sm:min-h-[28px] sm:items-center"
           style={{ borderColor: "var(--mss-border)" }}
         >
           ↻ Refresh API
@@ -125,7 +129,7 @@ export function TopBar({
           aria-label="Theme"
           value={theme}
           onChange={(e) => setTheme(e.target.value as StudioTheme)}
-          className="mss-pill border px-2.5 py-1 text-xs outline-none"
+          className="mss-pill min-h-[40px] min-w-[44px] border px-2.5 py-1 text-xs outline-none sm:min-h-[28px]"
           style={{
             background: "var(--mss-card-bg)",
             borderColor: "var(--mss-border)",
@@ -141,13 +145,14 @@ export function TopBar({
         <button
           type="button"
           onClick={onPublishClick}
-          className="mss-pill px-3.5 py-1.5 text-xs font-semibold shadow-sm"
+          className="mss-pill min-h-[40px] min-w-[44px] px-3 py-1.5 text-xs font-semibold shadow-sm sm:min-h-[30px] sm:px-3.5"
           style={{
             background: "var(--mss-cta)",
             color: "var(--mss-cta-ink)",
           }}
         >
-          ↑ Publish to GitHub ({editedCount})
+          <span className="sm:hidden">↑ Publish ({editedCount})</span>
+          <span className="hidden sm:inline">↑ Publish to GitHub ({editedCount})</span>
         </button>
       </div>
     </header>

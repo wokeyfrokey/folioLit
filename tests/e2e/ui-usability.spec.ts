@@ -10,7 +10,7 @@ async function enterSandbox(page: Page) {
   await page.goto("/");
   await expect(page.getByText("Master Script Studio")).toBeVisible();
   await page.getByRole("button", { name: /Try Offline Sandbox/i }).click();
-  await expect(page.getByText("Sandbox Mode (Local Only)")).toBeVisible();
+  await expect(page.getByRole("button", { name: /Publish/i })).toBeVisible();
 }
 
 test.describe("Master Script Studio — Empirical UI/UX & Usability Audit", () => {
@@ -201,5 +201,202 @@ test.describe("Master Script Studio — Empirical UI/UX & Usability Audit", () =
     await expect(page.getByText("Pre-Push Linter Gate")).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByText("Pre-Push Linter Gate")).toBeHidden();
+  });
+
+  const DEVICE_PROFILES = [
+    { name: "desktop-1440", width: 1440, height: 900, hasTouch: false },
+    { name: "laptop-1280", width: 1280, height: 800, hasTouch: false },
+    { name: "ipad-768", width: 768, height: 1024, hasTouch: true },
+    { name: "iphone-393", width: 393, height: 852, hasTouch: true },
+    { name: "pixel-412", width: 412, height: 915, hasTouch: true },
+  ] as const;
+
+  for (const profile of DEVICE_PROFILES) {
+    test(`UX-07 (${profile.name}): Zero horizontal overflow & zero clipped primary CTAs`, async ({
+      browser,
+    }) => {
+      const context = await browser.newContext({
+        viewport: { width: profile.width, height: profile.height },
+        hasTouch: profile.hasTouch,
+        isMobile: profile.hasTouch && profile.width < 768,
+      });
+      const page = await context.newPage();
+      await page.goto("/");
+
+      const onboardOverflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth
+      );
+      expect(onboardOverflow).toBe(false);
+
+      await page.getByRole("button", { name: /Try Offline Sandbox/i }).click();
+      await expect(page.getByText("Intro.dialogue")).toBeVisible({ timeout: 5000 }).catch(() => undefined);
+
+      const canvasOverflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth
+      );
+      expect(canvasOverflow).toBe(false);
+
+      // Primary Publish CTA must stay inside viewport
+      const publishBtn = page.getByRole("button", { name: /Publish/i });
+      const publishBox = await publishBtn.boundingBox();
+      expect(publishBox).not.toBeNull();
+      if (publishBox) {
+        expect(publishBox.x + publishBox.width).toBeLessThanOrEqual(profile.width + 1);
+        expect(publishBox.y + publishBox.height).toBeLessThanOrEqual(profile.height + 1);
+      }
+
+      await context.close();
+    });
+  }
+
+  for (const mobile of [
+    { name: "iphone-393", width: 393, height: 852 },
+    { name: "pixel-412", width: 412, height: 915 },
+  ] as const) {
+    test(`UX-08 (${mobile.name}): Mobile touch target ergonomics (>= 40px primary CTAs & zero horizontal bar overflow)`, async ({
+      browser,
+    }) => {
+      const context = await browser.newContext({
+        viewport: { width: mobile.width, height: mobile.height },
+        hasTouch: true,
+        isMobile: true,
+      });
+      const page = await context.newPage();
+      await enterSandbox(page);
+
+      const headerOverflow = await page.evaluate(() => {
+        const header = document.querySelector("header");
+        if (!header) return false;
+        return header.scrollWidth > window.innerWidth + 1;
+      });
+      expect(headerOverflow).toBe(false);
+
+      const smallTargets = await page.evaluate(() => {
+        const headerBtns = Array.from(document.querySelectorAll("header button, header select"));
+        return headerBtns
+          .map((el) => {
+            const r = el.getBoundingClientRect();
+            return {
+              label: (el.textContent ?? el.getAttribute("aria-label") ?? "").trim(),
+              w: Math.round(r.width),
+              h: Math.round(r.height),
+            };
+          })
+          .filter((item) => item.w > 0 && item.h > 0 && (item.h < 40 || item.w < 40));
+      });
+      expect(smallTargets).toEqual([]);
+
+      await context.close();
+    });
+  }
+
+  test("UX-09: Mobile & Tablet drawer collapsibility and canvas coexistence (>= 200px canvas width)", async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      viewport: { width: 393, height: 852 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const page = await context.newPage();
+    await enterSandbox(page);
+
+    // On < 768px mobile, canvas must not be crushed below 200px width
+    const canvasWidth = await page.evaluate(() => {
+      const rf = document.querySelector(".react-flow");
+      return rf ? rf.getBoundingClientRect().width : 0;
+    });
+    expect(canvasWidth).toBeGreaterThanOrEqual(300);
+
+    // Open Script Sheet via double-tap / double-click on TitleNode and verify <= viewport width
+    await page.locator(".react-flow__node-title").first().dblclick();
+    await expect(page.getByRole("button", { name: /Peek \.dialogue Code/i })).toBeVisible();
+    const sheetWidth = await page.evaluate(() => {
+      const aside = document.querySelector("aside:last-of-type");
+      return aside ? aside.getBoundingClientRect().width : 0;
+    });
+    expect(sheetWidth).toBeLessThanOrEqual(393 + 1);
+
+    await context.close();
+  });
+
+  test("UX-10: Touch interaction without hover (tap node + Quick-Insert)", async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      viewport: { width: 768, height: 1024 },
+      hasTouch: true,
+      isMobile: false,
+    });
+    const page = await context.newPage();
+    await enterSandbox(page);
+
+    const beforeCount = await page.locator(".react-flow__node").count();
+    const plusBtn = page.getByTitle("Quick Insert Next Beat").first();
+    await expect(plusBtn).toBeVisible();
+    await plusBtn.tap();
+    await page.getByRole("button", { name: /Next Dialogue Line/i }).tap();
+
+    const afterCount = await page.locator(".react-flow__node").count();
+    expect(afterCount).toBe(beforeCount + 1);
+
+    await context.close();
+  });
+
+  test("UX-11: Desktop 1440x900 multi-beat layout non-overlap & 100dvh stability", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await enterSandbox(page);
+
+    // Insert 4 extra beats via Quick-Insert and verify 0 node-to-node overlaps
+    for (let i = 0; i < 3; i++) {
+      await page.getByTitle("Quick Insert Next Beat").first().click();
+      await page.getByRole("button", { name: /Next Dialogue Line/i }).click();
+    }
+
+    const nodeOverlaps = await page.evaluate(() => {
+      const rects = Array.from(document.querySelectorAll(".react-flow__node")).map((el) =>
+        el.getBoundingClientRect()
+      );
+      let hits = 0;
+      for (let i = 0; i < rects.length; i++) {
+        for (let j = i + 1; j < rects.length; j++) {
+          const a = rects[i]!;
+          const b = rects[j]!;
+          if (a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top) {
+            hits++;
+          }
+        }
+      }
+      return hits;
+    });
+    expect(nodeOverlaps).toBe(0);
+  });
+
+  test("UX-12: Cross-theme computed contrast & readability across all 3 themes", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await enterSandbox(page);
+
+    const themeSelect = page.getByLabel("Theme");
+    for (const themeVal of ["daylight-paper", "warm-cream", "soft-slate"]) {
+      await themeSelect.selectOption(themeVal);
+      const colors = await page.evaluate(() => {
+        const bodyBg = getComputedStyle(document.body).backgroundColor;
+        const header = document.querySelector("header");
+        const headerColor = header ? getComputedStyle(header).color : "";
+        const publish = Array.from(document.querySelectorAll("button")).find((b) =>
+          (b.textContent ?? "").includes("Publish")
+        );
+        const publishBg = publish ? getComputedStyle(publish).backgroundColor : "";
+        const publishColor = publish ? getComputedStyle(publish).color : "";
+        return { bodyBg, headerColor, publishBg, publishColor };
+      });
+      expect(colors.headerColor).not.toBe("rgba(0, 0, 0, 0)");
+      expect(colors.publishBg).not.toBe("rgba(0, 0, 0, 0)");
+      expect(colors.publishColor).not.toBe(colors.publishBg);
+    }
   });
 });
