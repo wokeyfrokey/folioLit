@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { NarrativeProjectAST } from "@core/ast/narrative-ast";
 import type { ProjectSchema } from "@core/ast/schema-contract";
 import type { AccessibleRepoSummary, RepositorySession } from "@core/ports/repository-driver.port";
@@ -77,6 +77,36 @@ function formatGitHubError(err: unknown): FormattedAuthError {
   };
 }
 
+/** GitHub OAuth redirect payload carried in the URL hash. */
+export interface OAuthHandoff {
+  token: string | null;
+  error: string | null;
+}
+
+/**
+ * Reads and scrubs the `#github_token=` / `#github_oauth_error=` handoff that the
+ * OAuth callback leaves in the address bar. Scrubbing keeps the access token out of
+ * the URL, browser history and any later share/screenshot, so the value must be read
+ * exactly once per mount and then cached for subsequent effect runs.
+ */
+export function consumeOAuthHandoff(): OAuthHandoff | null {
+  const hash = window.location.hash;
+  if (!hash.includes("github_token=") && !hash.includes("github_oauth_error=")) {
+    return null;
+  }
+  const params = new URLSearchParams(hash.replace(/^#/, ""));
+  const handoff: OAuthHandoff = {
+    token: params.get("github_token"),
+    error: params.get("github_oauth_error"),
+  };
+  window.history.replaceState(
+    null,
+    "",
+    window.location.pathname + window.location.search
+  );
+  return handoff.token || handoff.error ? handoff : null;
+}
+
 export function ConnectRepoModal({
   isOpen,
   onConnected,
@@ -97,6 +127,19 @@ export function ConnectRepoModal({
   const [candidateDirs, setCandidateDirs] = useState<string[]>([]);
   const [errorInfo, setErrorInfo] = useState<FormattedAuthError | null>(null);
   const [loading, setLoading] = useState(false);
+  /**
+   * The OAuth redirect hands its payload back in the URL hash, which this
+   * component must scrub. The effect below re-runs whenever an identity it
+   * depends on changes (App passes an inline `onConnected`), so reading and
+   * clearing the hash *inside* the effect is destructive: the second run sees an
+   * empty hash and falls through to the "fresh start" branch, wiping the token or
+   * error the first round-trip captured. Consume the hash once per mount so every
+   * effect run is idempotent.
+   */
+  const oauthHandoffRef = useRef<OAuthHandoff | null>(null);
+  if (oauthHandoffRef.current === null) {
+    oauthHandoffRef.current = consumeOAuthHandoff();
+  }
 
   const connectAndHydrate = useCallback(
     async (
@@ -198,16 +241,16 @@ export function ConnectRepoModal({
     if (inviteBranch) setBranch(inviteBranch);
     if (inviteDir) setTargetDir(inviteDir);
 
-    const hash = window.location.hash;
-    if (hash.includes("github_token=") || hash.includes("github_oauth_error=")) {
-      const params = new URLSearchParams(hash.replace(/^#/, ""));
-      const oauthToken = params.get("github_token");
-      const oauthError = params.get("github_oauth_error");
-      window.history.replaceState(
-        null,
-        "",
-        window.location.pathname + window.location.search
-      );
+    // The OAuth handoff is consumed once per mount (see `consumeOAuthHandoff`).
+    // Re-reading and clearing the hash inside this effect would be destructive:
+    // App passes an inline `onConnected`, so `connectAndHydrate` gets a new
+    // identity on every render and this effect re-runs. The second run would see
+    // an empty hash and fall through to the "fresh start" branch below, wiping the
+    // token or error the first round-trip captured.
+    const handoff = oauthHandoffRef.current;
+    if (handoff) {
+      const oauthToken = handoff.token;
+      const oauthError = handoff.error;
       if (oauthToken) {
         setToken(oauthToken);
         setShowToken(false);
