@@ -1,0 +1,121 @@
+import type {
+  PulledWorkspace,
+  PushBatchRequest,
+  PushBatchResult,
+  RepositoryConnectionConfig,
+  RepositoryDriver,
+  RepositoryPermissions,
+  RepositorySession,
+  UpstreamDriftStatus,
+} from "@core/ports/repository-driver.port";
+import { DriverRegistry, driverRegistry } from "@core/registry/driver-registry";
+import {
+  checkGitHubPermissions,
+  setSessionToken,
+  type OctokitLike,
+} from "./auth";
+import {
+  checkGitHubUpstreamDrift,
+  listGitHubCandidateFolders,
+  pullGitHubWorkspace,
+} from "./pull";
+import { pushGitHubBatch, type PushBatchOptions } from "./push";
+
+export * from "./auth";
+export * from "./pull";
+export * from "./push";
+
+export const GITHUB_OCTOKIT_DRIVER_ID = "github-octokit" as const;
+
+export type OctokitClientFactory = (token?: string) => OctokitLike;
+
+export function createGitHubOctokitDriver(
+  clientFactory?: OctokitClientFactory,
+  pushOptions?: PushBatchOptions
+): RepositoryDriver {
+  let activeClient: OctokitLike | null = null;
+
+  function requireClient(): OctokitLike {
+    if (!activeClient) {
+      throw new Error(
+        "GitHubOctokitDriver is not connected. Call connect() first."
+      );
+    }
+    return activeClient;
+  }
+
+  return {
+    id: GITHUB_OCTOKIT_DRIVER_ID,
+    displayName: "GitHub · Octokit Git Data API",
+
+    async connect(
+      config: RepositoryConnectionConfig
+    ): Promise<RepositorySession> {
+      if (config.token) {
+        setSessionToken(config.token);
+      }
+      if (!clientFactory) {
+        throw new Error(
+          "No OctokitClientFactory provided to createGitHubOctokitDriver()."
+        );
+      }
+      activeClient = clientFactory(config.token);
+      return {
+        driverId: GITHUB_OCTOKIT_DRIVER_ID,
+        owner: config.owner,
+        repo: config.repo,
+        branch: config.branch,
+        connectedAtIso: new Date().toISOString(),
+      };
+    },
+
+    checkPermissions(
+      session: RepositorySession
+    ): Promise<RepositoryPermissions> {
+      return checkGitHubPermissions(
+        requireClient(),
+        session.owner,
+        session.repo,
+        session.branch
+      );
+    },
+
+    listCandidateFolders(session: RepositorySession): Promise<string[]> {
+      return listGitHubCandidateFolders(requireClient(), session);
+    },
+
+    pullWorkspace(
+      session: RepositorySession,
+      targetDialogueDir: string
+    ): Promise<PulledWorkspace> {
+      return pullGitHubWorkspace(requireClient(), session, targetDialogueDir);
+    },
+
+    checkUpstreamDrift(
+      session: RepositorySession,
+      baseCommitSha: string
+    ): Promise<UpstreamDriftStatus> {
+      return checkGitHubUpstreamDrift(
+        requireClient(),
+        session,
+        baseCommitSha
+      );
+    },
+
+    pushBatch(
+      session: RepositorySession,
+      request: PushBatchRequest
+    ): Promise<PushBatchResult> {
+      return pushGitHubBatch(requireClient(), session, request, pushOptions);
+    },
+  };
+}
+
+export function registerGitHubOctokitDriver(
+  driver: RepositoryDriver,
+  registry: DriverRegistry = driverRegistry,
+  setActive = false
+): RepositoryDriver {
+  registry.registerRepository(driver, setActive);
+  return driver;
+}

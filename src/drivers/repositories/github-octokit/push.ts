@@ -1,0 +1,249 @@
+import type { NarrativeProjectAST } from "@core/ast/narrative-ast";
+import type { LintDiagnostic, ProjectSchema } from "@core/ast/schema-contract";
+import type { DialectDriver } from "@core/ports/dialect-driver.port";
+import type {
+  PushBatchRequest,
+  PushBatchResult,
+  RepositorySession,
+} from "@core/ports/repository-driver.port";
+import {
+  GitHubAuthExpiredError,
+  isUnauthorizedError,
+  type OctokitLike,
+} from "./auth";
+
+export class ScopeViolationError extends Error {
+  constructor(repoPath: string, targetDialogueDir: string) {
+    super(
+      `ScopeViolationError: Path "${repoPath}" is outside allowed targetDialogueDir "${targetDialogueDir}".`
+    );
+    this.name = "ScopeViolationError";
+  }
+}
+
+export class LintBlockerError extends Error {
+  readonly diagnostics: LintDiagnostic[];
+  constructor(diagnostics: LintDiagnostic[]) {
+    super(
+      `Push blocked by ${diagnostics.length} Tier 1 linter error(s): ${diagnostics
+        .map((d) => `${d.code} (${d.repoPath}:${d.line})`)
+        .join(", ")}`
+    );
+    this.name = "LintBlockerError";
+    this.diagnostics = diagnostics;
+  }
+}
+
+function normalizePath(p: string): string {
+  return p.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+}
+
+function assertPathInScope(repoPath: string, targetDialogueDir: string): string {
+  const normPath = normalizePath(repoPath);
+  const normDir = normalizePath(targetDialogueDir);
+  if (!normPath.startsWith(`${normDir}/`)) {
+    throw new ScopeViolationError(repoPath, targetDialogueDir);
+  }
+  return normPath;
+}
+
+function formatCommitMessage(request: PushBatchRequest): string {
+  if (!request.coAuthors || request.coAuthors.length === 0) {
+    return request.commitMessage;
+  }
+  const trailers = request.coAuthors
+    .map((c) => `Co-authored-by: ${c.name} <${c.email}>`)
+    .join("\n");
+  return `${request.commitMessage.trimEnd()}\n\n${trailers}`;
+}
+
+export interface PushBatchOptions {
+  dialect?: DialectDriver;
+  project?: NarrativeProjectAST;
+  schema?: ProjectSchema;
+  dateProvider?: () => Date;
+}
+
+export async function pushGitHubBatch(
+  client: OctokitLike,
+  session: RepositorySession,
+  request: PushBatchRequest,
+  options?: PushBatchOptions
+): Promise<PushBatchResult> {
+  // 1. Enforce targetDialogueDir path allowlist before any GitHub API call
+  for (const mutation of request.mutations) {
+    assertPathInScope(mutation.repoPath, request.targetDialogueDir);
+    if (mutation.kind === "delete" && mutation.sidecarPaths) {
+      for (const sidecar of mutation.sidecarPaths) {
+        assertPathInScope(sidecar, request.targetDialogueDir);
+      }
+    }
+  }
+
+  // 2. Enforce Tier 1 linter blockers (DM001-DM005) before creating any blob
+  if (options?.dialect && options.project && options.schema) {
+    const diagnostics = options.dialect.lintWorkspace(
+      options.project,
+      options.schema
+    );
+    const blockers = diagnostics.filter((d) => d.severity === "error");
+    if (blockers.length > 0) {
+      throw new LintBlockerError(blockers);
+    }
+  }
+
+  try {
+    // 3. Resolve base_tree from baseCommitSha
+    const baseCommit = await client.git.getCommit({
+      owner: session.owner,
+      repo: session.repo,
+      commit_sha: request.baseCommitSha,
+    });
+
+    const treeEntries: Array<{
+      path: string;
+      mode: "100644";
+      type: "blob";
+      sha: string | null;
+    }> = [];
+    const committedPaths: string[] = [];
+    const deletedPaths: string[] = [];
+
+    for (const mutation of request.mutations) {
+      const cleanPath = normalizePath(mutation.repoPath);
+      if (mutation.kind === "upsert") {
+        const blob = await client.git.createBlob({
+          owner: session.owner,
+          repo: session.repo,
+          content: mutation.content,
+          encoding: "utf-8",
+        });
+        treeEntries.push({
+          path: cleanPath,
+          mode: "100644",
+          type: "blob",
+          sha: blob.data.sha,
+        });
+        committedPaths.push(cleanPath);
+      } else {
+        treeEntries.push({
+          path: cleanPath,
+          mode: "100644",
+          type: "blob",
+          sha: null,
+        });
+        deletedPaths.push(cleanPath);
+
+        if (mutation.sidecarPaths) {
+          for (const sidecar of mutation.sidecarPaths) {
+            const cleanSidecar = normalizePath(sidecar);
+            treeEntries.push({
+              path: cleanSidecar,
+              mode: "100644",
+              type: "blob",
+              sha: null,
+            });
+            deletedPaths.push(cleanSidecar);
+          }
+        }
+      }
+    }
+
+    const newTree = await client.git.createTree({
+      owner: session.owner,
+      repo: session.repo,
+      base_tree: baseCommit.data.tree.sha,
+      tree: treeEntries,
+    });
+
+    const newCommit = await client.git.createCommit({
+      owner: session.owner,
+      repo: session.repo,
+      message: formatCommitMessage(request),
+      tree: newTree.data.sha,
+      parents: [request.baseCommitSha],
+    });
+
+    const newCommitSha = newCommit.data.sha;
+
+    if (request.mode === "direct") {
+      await client.git.updateRef({
+        owner: session.owner,
+        repo: session.repo,
+        ref: `heads/${session.branch}`,
+        sha: newCommitSha,
+        force: false,
+      });
+
+      return {
+        newCommitSha,
+        branch: session.branch,
+        committedPaths,
+        deletedPaths,
+      };
+    }
+
+    // Pull-request mode
+    const now = options?.dateProvider ? options.dateProvider() : new Date();
+    const dateSlug = now.toISOString().slice(0, 10);
+    const prBranch = `narrative/studio-batch-${dateSlug}`;
+
+    try {
+      await client.git.getRef({
+        owner: session.owner,
+        repo: session.repo,
+        ref: `heads/${prBranch}`,
+      });
+      await client.git.updateRef({
+        owner: session.owner,
+        repo: session.repo,
+        ref: `heads/${prBranch}`,
+        sha: newCommitSha,
+        force: false,
+      });
+    } catch {
+      await client.git.createRef({
+        owner: session.owner,
+        repo: session.repo,
+        ref: `refs/heads/${prBranch}`,
+        sha: newCommitSha,
+      });
+    }
+
+    const existingPrs = await client.pulls.list({
+      owner: session.owner,
+      repo: session.repo,
+      head: `${session.owner}:${prBranch}`,
+      base: session.branch,
+      state: "open",
+    });
+
+    let pullRequestUrl = existingPrs.data[0]?.html_url;
+    if (!pullRequestUrl) {
+      const createdPr = await client.pulls.create({
+        owner: session.owner,
+        repo: session.repo,
+        title: request.prTitle ?? request.commitMessage,
+        head: prBranch,
+        base: session.branch,
+        body:
+          request.prBody ??
+          `Automated narrative batch from Master Script Studio.\n\n- Updated: ${committedPaths.length}\n- Deleted: ${deletedPaths.length}`,
+      });
+      pullRequestUrl = createdPr.data.html_url;
+    }
+
+    return {
+      newCommitSha,
+      branch: prBranch,
+      pullRequestUrl,
+      committedPaths,
+      deletedPaths,
+    };
+  } catch (err) {
+    if (isUnauthorizedError(err)) {
+      throw new GitHubAuthExpiredError();
+    }
+    throw err;
+  }
+}
