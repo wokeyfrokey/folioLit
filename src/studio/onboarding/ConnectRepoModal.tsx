@@ -70,7 +70,10 @@ export function ConnectRepoModal({
   const [step, setStep] = useState<1 | 2>(1);
   const [token, setToken] = useState("");
   const [showToken, setShowToken] = useState(false);
-  const [oauthEnabled, setOauthEnabled] = useState(false);
+  const [oauthStatus, setOauthStatus] = useState<
+    "checking" | "enabled" | "unconfigured"
+  >("checking");
+  const [showOauthGuide, setShowOauthGuide] = useState(false);
   const [repoSlug, setRepoSlug] = useState("wokeyfrokey/folioLit");
   const [branch, setBranch] = useState("main");
   const [targetDir, setTargetDir] = useState("Resources/Dialogue Scripts");
@@ -112,20 +115,21 @@ export function ConnectRepoModal({
     setToken("");
     setShowToken(false);
     setErrorInfo(null);
+    setShowOauthGuide(false);
   }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
     let active = true;
-    fetch("/api/github/config")
+    fetch("/api/github/config", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : { oauthEnabled: false }))
       .then((data: { oauthEnabled?: boolean }) => {
         if (active) {
-          setOauthEnabled(Boolean(data.oauthEnabled));
+          setOauthStatus(data.oauthEnabled ? "enabled" : "unconfigured");
         }
       })
       .catch(() => {
-        if (active) setOauthEnabled(false);
+        if (active) setOauthStatus("unconfigured");
       });
     return () => {
       active = false;
@@ -262,27 +266,44 @@ export function ConnectRepoModal({
               Connect a Godot Dialogue Manager repository (tokens stay strictly
               in memory), or explore the Offline Sandbox.
             </p>
-            {oauthEnabled && (
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={() => window.location.assign("/api/github/login")}
-                  className="min-h-[42px] w-full rounded-lg px-4 py-2 text-sm font-semibold shadow-sm"
-                  style={{
-                    background: "var(--mss-cta)",
-                    color: "var(--mss-cta-ink)",
-                  }}
-                >
-                  Continue with GitHub
-                </button>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (oauthStatus === "unconfigured") {
+                    setShowOauthGuide(true);
+                  } else {
+                    window.location.assign("/api/github/login");
+                  }
+                }}
+                className="min-h-[44px] w-full rounded-lg px-4 py-2 text-sm font-semibold shadow-sm"
+                style={{
+                  background: "var(--mss-cta)",
+                  color: "var(--mss-cta-ink)",
+                }}
+              >
+                Continue with GitHub
+              </button>
+              {showOauthGuide && (
                 <div
-                  className="text-center text-[11px]"
-                  style={{ color: "var(--mss-ink-muted)" }}
+                  role="status"
+                  className="rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-[11px] leading-relaxed text-amber-950"
                 >
-                  Or use a Fine-Grained PAT
+                  1-click GitHub OAuth isn&apos;t configured on this deployment yet.
+                  Add <code>GITHUB_CLIENT_ID</code> and{" "}
+                  <code>GITHUB_CLIENT_SECRET</code> in Cloudflare Worker →
+                  Settings → Variables and Secrets (Callback URL:{" "}
+                  <code>{window.location.origin}/api/github/callback</code>), or
+                  paste a Fine-Grained PAT below.
                 </div>
+              )}
+              <div
+                className="text-center text-[11px]"
+                style={{ color: "var(--mss-ink-muted)" }}
+              >
+                Or use a Fine-Grained PAT
               </div>
-            )}
+            </div>
             <div
               className="rounded-lg border p-2.5 text-[11px] leading-relaxed"
               style={{

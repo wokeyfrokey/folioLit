@@ -283,4 +283,32 @@ test.describe("GitHub Authentication & Repository Sync Usability", () => {
     }, oauthToken);
     expect(leaked).toBe(false);
   });
+
+  test("AUTH-08: Unconfigured OAuth shows inline setup guidance and #github_oauth_error= is surfaced cleanly", async ({
+    page,
+  }) => {
+    await page.route("**/api/github/config", async (route) => {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          oauthEnabled: false,
+          hasClientId: false,
+          hasClientSecret: false,
+        }),
+      });
+    });
+
+    await page.goto("/");
+    const oauthBtn = page.getByRole("button", { name: "Continue with GitHub" });
+    await expect(oauthBtn).toBeVisible();
+    await oauthBtn.click();
+    await expect(page.getByRole("status")).toContainText("GITHUB_CLIENT_ID");
+
+    // #github_oauth_error= is scrubbed and surfaced in Step 1
+    await page.goto("about:blank");
+    await page.goto("/#github_oauth_error=access_denied");
+    await expect(page.getByRole("alert")).toContainText("access_denied");
+    expect(await page.evaluate(() => window.location.hash)).toBe("");
+  });
 });

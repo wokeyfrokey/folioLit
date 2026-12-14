@@ -24,28 +24,36 @@ function parseCookies(cookieHeader: string | null): Record<string, string> {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    const clientId = env.GITHUB_CLIENT_ID?.trim() ?? "";
+    const clientSecret = env.GITHUB_CLIENT_SECRET?.trim() ?? "";
+    const hasClientId = Boolean(clientId);
+    const hasClientSecret = Boolean(clientSecret);
+    const oauthEnabled = hasClientId && hasClientSecret;
 
     if (url.pathname === "/api/github/config" && request.method === "GET") {
-      const oauthEnabled = Boolean(
-        env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET
+      return new Response(
+        JSON.stringify({ oauthEnabled, hasClientId, hasClientSecret }),
+        {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "cache-control": "no-store",
+          },
+        }
       );
-      return new Response(JSON.stringify({ oauthEnabled }), {
-        status: 200,
-        headers: {
-          "content-type": "application/json",
-          "cache-control": "no-store",
-        },
-      });
     }
 
     if (url.pathname === "/api/github/login" && request.method === "GET") {
-      if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) {
-        return new Response("GitHub OAuth is not configured.", { status: 501 });
+      if (!oauthEnabled) {
+        return Response.redirect(
+          `${url.origin}/#github_oauth_error=oauth_not_configured`,
+          302
+        );
       }
       const state = crypto.randomUUID();
       const redirectUri = `${url.origin}/api/github/callback`;
       const authorizeUrl = new URL("https://github.com/login/oauth/authorize");
-      authorizeUrl.searchParams.set("client_id", env.GITHUB_CLIENT_ID);
+      authorizeUrl.searchParams.set("client_id", clientId);
       authorizeUrl.searchParams.set("redirect_uri", redirectUri);
       authorizeUrl.searchParams.set("scope", "repo");
       authorizeUrl.searchParams.set("state", state);
@@ -60,24 +68,38 @@ export default {
     }
 
     if (url.pathname === "/api/github/callback" && request.method === "GET") {
-      if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) {
-        return new Response("GitHub OAuth is not configured.", { status: 501 });
+      if (!oauthEnabled) {
+        return Response.redirect(
+          `${url.origin}/#github_oauth_error=oauth_not_configured`,
+          302
+        );
       }
 
       const code = url.searchParams.get("code");
       const state = url.searchParams.get("state");
       const oauthError = url.searchParams.get("error");
 
+      const clearCookie = `${STATE_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`;
+
       if (oauthError) {
-        return Response.redirect(
-          `${url.origin}/#github_oauth_error=${encodeURIComponent(oauthError)}`,
-          302
+        const headers = new Headers();
+        headers.set("Set-Cookie", clearCookie);
+        headers.set(
+          "Location",
+          `${url.origin}/#github_oauth_error=${encodeURIComponent(oauthError)}`
         );
+        return new Response(null, { status: 302, headers });
       }
 
       const cookies = parseCookies(request.headers.get("Cookie"));
       if (!code || !state || cookies[STATE_COOKIE] !== state) {
-        return new Response("Invalid OAuth state.", { status: 400 });
+        const headers = new Headers();
+        headers.set("Set-Cookie", clearCookie);
+        headers.set(
+          "Location",
+          `${url.origin}/#github_oauth_error=invalid_oauth_state`
+        );
+        return new Response(null, { status: 302, headers });
       }
 
       const tokenRes = await fetch(
@@ -89,8 +111,8 @@ export default {
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
-            client_id: env.GITHUB_CLIENT_ID,
-            client_secret: env.GITHUB_CLIENT_SECRET,
+            client_id: clientId,
+            client_secret: clientSecret,
             code,
             redirect_uri: `${url.origin}/api/github/callback`,
           }),
@@ -104,13 +126,11 @@ export default {
       };
 
       const headers = new Headers();
-      headers.set(
-        "Set-Cookie",
-        `${STATE_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`
-      );
+      headers.set("Set-Cookie", clearCookie);
 
       if (!tokenRes.ok || !tokenJson.access_token) {
-        const msg = tokenJson.error_description || tokenJson.error || "oauth_failed";
+        const msg =
+          tokenJson.error_description || tokenJson.error || "oauth_failed";
         headers.set(
           "Location",
           `${url.origin}/#github_oauth_error=${encodeURIComponent(msg)}`
