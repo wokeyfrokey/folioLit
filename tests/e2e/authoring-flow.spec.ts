@@ -202,6 +202,113 @@ test.describe("Studio authoring flow: spawn, inline edit, layout, contents", () 
     await expect(page.getByTestId("mss-end-terminal")).toBeVisible();
   });
 
+  test("WIRE-01: socket cancel, rewire onto title, × and Backspace disconnects keep prose", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await enterSandbox(page);
+
+    const edges = page.locator(".react-flow__edge");
+    const edgeCount = await edges.count();
+    // One wire feeds every END card (the sequential link from its prior beat).
+    const endWires = page.locator('.react-flow__edge[data-id*="end_terminal"]');
+    await expect(endWires).toHaveCount(3); // jas_branch, give_token, stay_quiet
+
+    // Courtyard hub: options render as inline inputs, so match on value.
+    const hub = page
+      .locator(".react-flow__node")
+      .filter({ has: page.locator('input[value="Offer the token."]') });
+    await expect(hub).toHaveCount(1);
+    const option0 = hub.locator('[data-handleid="option-0"]');
+    await expect(option0).toBeVisible();
+
+    // ---- Grab + release in empty space = clean cancel (zero side effects) ----
+    const grab = (await option0.boundingBox())!;
+    const grabX = grab.x + grab.width / 2;
+    const grabY = grab.y + grab.height / 2;
+    // Find a guaranteed-empty pane pixel around the socket to drop on.
+    const drop = await page.evaluate(
+      ({ x, y }) => {
+        for (let r = 140; r < 900; r += 40) {
+          for (let a = 0; a < 360; a += 30) {
+            const px = Math.round(x + Math.cos((a * Math.PI) / 180) * r);
+            const py = Math.round(y + Math.sin((a * Math.PI) / 180) * r);
+            if (px < 8 || py < 8 || px > innerWidth - 8 || py > innerHeight - 8) {
+              continue;
+            }
+            if (document.elementFromPoint(px, py)?.classList.contains("react-flow__pane")) {
+              return { px, py };
+            }
+          }
+        }
+        return { px: x + 200, py: y + 200 };
+      },
+      { x: grabX, y: grabY }
+    );
+    await page.mouse.move(grabX, grabY);
+    await page.mouse.down();
+    await page.mouse.move(drop.px, drop.py, { steps: 12 });
+    // The live preview noodle follows the cursor while dragging.
+    await expect(page.locator(".react-flow__connection")).toBeVisible();
+    await page.mouse.up();
+    await expect(page.locator(".react-flow__connection")).toHaveCount(0);
+    await expect(edges).toHaveCount(edgeCount); // nothing wired, nothing cut
+    await expect(hub.getByText("⇒ give_token")).toBeVisible(); // slot unchanged
+
+    // ---- Release on a title header = the option's single slot re-points ----
+    const stayQuiet = page.locator(
+      '.react-flow__node:has([data-section-title="stay_quiet"])'
+    );
+    // RF only connects when the cursor is within connectionRadius of the
+    // receiving handle, so release right on the header's left socket.
+    const landing = (await stayQuiet.locator(".react-flow__handle").first().boundingBox())!;
+    await page.mouse.move(grabX, grabY);
+    await page.mouse.down();
+    await page.mouse.move(landing.x + landing.width / 2, landing.y + landing.height / 2, {
+      steps: 10,
+    });
+    // Compatible landing spots glow while the noodle is live.
+    await expect(page.locator(".react-flow__handle.mss-socket-hot").first()).toBeVisible();
+    await page.mouse.up();
+
+    await page.getByRole("button", { name: /^split$/i }).click();
+    await expect(
+      page.getByText("- Offer the token. => stay_quiet").first()
+    ).toBeVisible();
+    // Siblings untouched: option-1/2 and every dialogue line are still there.
+    await expect(page.getByText("- Stay quiet. => stay_quiet").first()).toBeVisible();
+    await expect(page.getByText("- Change the subject. => start").first()).toBeVisible();
+    await expect(edges).toHaveCount(edgeCount); // replaced, never duplicated
+
+    // ---- Click-select an END wire, × badge disconnects it ----
+    // (Dispatched on the edge <g> itself: the S-curve's bbox center sits far
+    // from the thin stroke, and RF's handler is onClick on the group.)
+    await endWires.first().dispatchEvent("click");
+    const badge = page.locator('[data-testid="mss-edge-disconnect"]');
+    // Selection lights exactly one × badge (opacity-100); click it.
+    await expect(badge.first()).toBeAttached();
+    const visibleBadge = page.locator(
+      '[data-testid="mss-edge-disconnect"].opacity-100, .opacity-100:has([data-testid="mss-edge-disconnect"])'
+    );
+    await expect(visibleBadge).toHaveCount(1);
+    await visibleBadge.click();
+    await expect(endWires).toHaveCount(2);
+    await expect(page.getByTestId("mss-end-terminal")).toHaveCount(2);
+    await expect(page.getByText("That was reckless. I like it.").first()).toBeVisible();
+    await expect(page.getByText("Nothing to say, then.").first()).toBeVisible();
+
+    // ---- Backspace on the next selected wire clears only its link ----
+    await endWires.first().dispatchEvent("click");
+    await expect(visibleBadge).toHaveCount(1);
+    await page.keyboard.press("Backspace");
+    await expect(endWires).toHaveCount(1);
+    await expect(page.getByTestId("mss-end-terminal")).toHaveCount(1);
+    // All authored dialogue across sections is intact after both disconnects.
+    await expect(page.getByText("Welcome back. Did you talk to Jas yet?").first()).toBeVisible();
+    await expect(page.getByText("Good, you brought tokens.").first()).toBeVisible();
+    await expect(page.getByText("You're empty-handed?").first()).toBeVisible();
+  });
+
   test("LAYOUT-01: the sandbox tree renders with zero card overlap", async ({
     page,
   }) => {

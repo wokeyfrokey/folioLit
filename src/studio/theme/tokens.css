@@ -154,3 +154,23 @@
 .react-flow__minimap {
   overflow: hidden;
 }
+
+/* ---- Blender-style socket rewiring affordances ---- */
+
+/* A receiving socket while a wire is being dragged toward it. */
+.react-flow__handle.mss-socket-hot {
+  transform: scale(1.25);
+  border-color: #6366f1;
+  box-shadow: 0 0 0 2px color-mix(in srgb, #818cf8 70%, transparent);
+  opacity: 1;
+}
+
+/* Live connection noodle should read above cards, never under them. */
+.react-flow__connectionline {
+  z-index: 10;
+}
+
+/* Selected or bleeding wire hint reused by TransitionEdge inline styles. */
+.react-flow__edge.mss-wire-target .react-flow__edge-path {
+  stroke: #6366f1;
+}

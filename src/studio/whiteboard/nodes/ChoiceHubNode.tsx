@@ -6,6 +6,7 @@ import React from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import type { CanvasNodeData } from "../canvas-graph";
 import { useWhiteboardActions } from "../WhiteboardActionsContext";
+import { SocketTargetHandle } from "./SocketTargetHandle";
 import type { StudioNode } from "./node-types";
 import {
   InlineField,
@@ -80,7 +81,7 @@ export const ChoiceHubNode = React.memo(function ChoiceHubNode({
       }`}
       style={baseCardStyle}
     >
-      <Handle type="target" position={Position.Left} />
+      <SocketTargetHandle nodeId={id} />
       <div className="mb-2 flex items-center justify-between gap-2">
         <span
           className="mss-pill inline-block px-2 py-0.5 text-[10px] font-semibold"

@@ -84,8 +84,12 @@ test.describe("Master Script Studio — Empirical UI/UX & Usability Audit", () =
         el.getBoundingClientRect()
       );
       const pills = Array.from(
-        document.querySelectorAll(".react-flow__edgelabel-renderer > div")
-      ).map((el) => el.getBoundingClientRect());
+        document.querySelectorAll(".react-flow__edgelabel-renderer > div > div")
+      )
+        .map((el) => el.getBoundingClientRect())
+        // Label wrappers are zero-sized anchor points; the pill chrome is the
+        // child div (the hover × is a button). Only real chrome can collide.
+        .filter((r) => r.width >= 2 && r.height >= 2);
       let hit = 0;
       for (const p of pills) {
         for (const n of nodes) {

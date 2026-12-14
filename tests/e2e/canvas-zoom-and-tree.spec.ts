@@ -179,10 +179,11 @@ test.describe("Full dialogue-tree rendering", () => {
     await expect(page.getByTestId("mss-zoom-readout")).toHaveText("100%", {
       timeout: 3000,
     });
-    // `=> target_section` wires carry jump pills.
+    // `=> target_section` wires carry jump pills (the pill chrome itself —
+    // label wrappers are zero-sized anchor points).
     await expect(
       page
-        .locator(".react-flow__edgelabel-renderer div")
+        .locator(".react-flow__edgelabel-renderer div.mss-pill")
         .filter({ hasText: /=>/ })
         .first()
     ).toBeVisible({ timeout: 5000 });

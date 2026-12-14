@@ -30,6 +30,18 @@ export interface TransitionEdgeData extends Record<string, unknown> {
    */
   isLongJump?: boolean;
   channelX?: number;
+  /**
+   * This wire visualises an actual jump/terminal link (portal, option or
+   * branch target, `=> END`), so it offers the hover `×` disconnect badge.
+   * Plain sequence beards never do — they are pure layout adjacency.
+   */
+  canDisconnect?: boolean;
+  /**
+   * The fork/beat handle this wire leaves from (`option-1`, `branch-0`, …).
+   * EdgeProps hides `sourceHandle`, so the canvas mirrors it here for the
+   * drag-bleed highlight and disconnect translation.
+   */
+  sourceHandle?: string | null;
 }
 
 export type StudioEdge = Edge<TransitionEdgeData>;
@@ -68,11 +80,20 @@ export const TransitionEdge = React.memo(function TransitionEdge({
   targetY,
   sourcePosition,
   targetPosition,
+  selected,
   data,
 }: EdgeProps<StudioEdge>) {
-  const { requestFunctionDrop } = useWhiteboardActions();
+  const { requestFunctionDrop, disconnectWire, connectingFrom } =
+    useWhiteboardActions();
   const { zoom } = useViewport();
   const [dragHover, setDragHover] = React.useState(false);
+  // Blender bleed: while a wire is dragged out of THIS socket, every wire it
+  // already owns lights up in the accent colour, marking the slot that is
+  // about to be re-pointed (or taken over) on drop.
+  const bleeding =
+    connectingFrom !== null &&
+    connectingFrom.nodeId === source &&
+    (connectingFrom.handleId ?? null) === (data?.sourceHandle ?? null);
   const channelX = data?.channelX;
   const useCorridor = Boolean(data?.isLongJump) && channelX !== undefined;
   const [edgePath, labelX, labelY] = useCorridor
@@ -147,29 +168,76 @@ export const TransitionEdge = React.memo(function TransitionEdge({
         id={id}
         path={edgePath}
         data-testid={dragHover ? "mss-edge-drop-glow" : undefined}
+        className={bleeding ? "mss-wire-bleed" : undefined}
         style={{
-          stroke: highlighted ? "#0D9488" : "var(--mss-border)",
-          strokeWidth: highlighted ? 3 : 2,
+          stroke: bleeding
+            ? "var(--mss-cta)"
+            : highlighted
+              ? "#0D9488"
+              : selected
+                ? "#6366F1"
+                : "var(--mss-border)",
+          strokeWidth: bleeding || highlighted || selected ? 3 : 2,
           strokeDasharray: isJump ? "7 5" : undefined,
-          filter: dragHover ? "drop-shadow(0 0 6px #0D9488)" : undefined,
+          filter: dragHover
+            ? "drop-shadow(0 0 6px #0D9488)"
+            : bleeding
+              ? "drop-shadow(0 0 5px var(--mss-cta))"
+              : undefined,
         }}
       />
-      {showPill && (
+      {(showPill || data?.canDisconnect) && (
         <EdgeLabelRenderer>
+          {/*
+            The wrapper is deliberately ZERO-sized: pill and badge lay out
+            centered on the wire's label point but never grow the parent rect,
+            so wide labels can't "overlap" cards in the canvas-geometry audits
+            (ui-usability UX-02 measures `.react-flow__edgelabel-renderer > div`).
+          */}
           <div
+            className="group relative flex h-0 w-0 items-center justify-center gap-1"
             style={{
               position: "absolute",
               transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px) scale(${pillScale})`,
               pointerEvents: "all",
-              background: pillBackground,
-              color: pillInk,
-              // Fork badges must fit inside the lane gutter they float in, so the
-              // canvas never shows a wire label sitting on top of a beat card.
-              maxWidth: isJump ? 150 : 96,
             }}
-            className="mss-pill truncate px-2 py-0.5 text-[10px] font-semibold shadow-sm"
           >
-            {data?.pillText || data?.pillKind}
+            {showPill && (
+              <div
+                style={{
+                  background: pillBackground,
+                  color: pillInk,
+                  // Fork badges must fit inside the lane gutter they float in, so the
+                  // canvas never shows a wire label sitting on top of a beat card.
+                  maxWidth: isJump ? 150 : 96,
+                }}
+                className="mss-pill shrink-0 truncate px-2 py-0.5 text-[10px] font-semibold shadow-sm"
+              >
+                {data?.pillText || data?.pillKind}
+              </div>
+            )}
+            {data?.canDisconnect && (
+              <button
+                type="button"
+                aria-label="Remove wire link"
+                title="Remove this jump link (all dialogue stays intact)"
+                data-testid="mss-edge-disconnect"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  disconnectWire(id);
+                }}
+                className={`mss-pill flex h-4 w-4 shrink-0 items-center justify-center rounded-full border text-[10px] font-bold leading-none transition-opacity ${
+                  selected ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+                }`}
+                style={{
+                  borderColor: "var(--mss-border)",
+                  background: "var(--mss-card-bg)",
+                  color: "var(--mss-danger, #E11D48)",
+                }}
+              >
+                ×
+              </button>
+            )}
           </div>
         </EdgeLabelRenderer>
       )}
