@@ -183,6 +183,59 @@ test.describe("Master Script Studio — Empirical UI/UX & Usability Audit", () =
     await expect(page.getByText("Pre-Push Linter Gate")).toBeVisible();
   });
 
+  test("UX-13: Accent color selection live-previews instantly and persists across reload", async ({
+    page,
+  }) => {
+    test.slow();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await enterSandbox(page);
+
+    const root = page.locator("html");
+    const publishBtn = page.getByRole("button", { name: /Publish to GitHub/i });
+    const readAccent = () =>
+      root.evaluate((el) => getComputedStyle(el).getPropertyValue("--accent").trim());
+    const before = await readAccent();
+    expect(before).not.toBe("");
+
+    // Open the accent menu: all twelve swatches are present.
+    await page.getByTestId("mss-accent-trigger").click();
+    await expect(page.getByTestId("mss-accent-menu")).toBeVisible();
+    await expect(page.getByTestId("mss-accent-swatch")).toHaveCount(12);
+
+    // Amber → the five --accent-* variables change on <html> with NO reload,
+    // and a real CTA (its background is var(--mss-cta) → var(--accent))
+    // repaints to the same color: the live preview truly flows through.
+    // (Click by test id: getByRole on the animated, hover-scaling swatches is
+    // flaky on actionability.)
+    await page.getByTestId("mss-accent-swatch").nth(2).click();
+    await expect(page.getByTestId("mss-accent-menu")).toBeHidden();
+    await expect.poll(readAccent, { timeout: 8000 }).toBe("#d97706");
+    expect(
+      await root.evaluate((el) =>
+        getComputedStyle(el).getPropertyValue("--accent-strong").trim()
+      )
+    ).toBe("#b45309");
+    expect("#d97706").not.toBe(before);
+    await expect(publishBtn).toHaveCSS("background-color", "rgb(217, 119, 6)");
+
+    // Violet → values follow immediately (selection swaps without refresh).
+    await page.getByTestId("mss-accent-trigger").click();
+    await page.getByTestId("mss-accent-swatch").nth(4).click();
+    await expect.poll(readAccent, { timeout: 8000 }).toBe("#7c3aed");
+    await expect(publishBtn).toHaveCSS("background-color", "rgb(124, 58, 237)");
+
+    // Persist: reload the app; hydrateAccentFromStorage applies the stored
+    // accent before first paint (sessionStorage keeps the sandbox warm, but
+    // poll either way so the assertion is boot-order independent).
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect.poll(readAccent, { timeout: 10000 }).toBe("#7c3aed");
+    const afterReload = await root.evaluate((el) => ({
+      accent: getComputedStyle(el).getPropertyValue("--accent").trim(),
+      ink: getComputedStyle(el).getPropertyValue("--accent-contrast").trim(),
+    }));
+    expect(afterReload).toEqual({ accent: "#7c3aed", ink: "#ffffff" });
+  });
+
   test("UX-06: Keyboard accessibility (Escape closes modals/drawers, aria-labels present)", async ({
     page,
   }) => {

@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getAuthPalette } from "../theme/accents";
+import { useStudioTheme } from "../theme/ThemeProvider";
 import type { NarrativeProjectAST } from "@core/ast/narrative-ast";
 import type { ProjectSchema } from "@core/ast/schema-contract";
 import type { AccessibleRepoSummary, RepositorySession } from "@core/ports/repository-driver.port";
@@ -111,6 +113,8 @@ export function ConnectRepoModal({
   isOpen,
   onConnected,
 }: ConnectRepoModalProps) {
+  const { accent } = useStudioTheme();
+  const authPalette = getAuthPalette(accent);
   const [step, setStep] = useState<1 | 2>(1);
   const [token, setToken] = useState("");
   const [showToken, setShowToken] = useState(false);
@@ -407,7 +411,15 @@ export function ConnectRepoModal({
       >
         <div className="mb-3 flex items-center justify-between">
           <h2 className="text-lg font-semibold">Master Script Studio</h2>
-          <span className="text-xs" style={{ color: "var(--mss-ink-muted)" }}>
+          {/* Auth-screen palette hook: the step badge is the one place this
+              gate paints accent color outside the shared --mss-cta tokens. */}
+          <span
+            className="mss-pill px-2 py-0.5 text-xs font-medium"
+            style={{
+              color: authPalette.textAccent,
+              background: authPalette.softBg,
+            }}
+          >
             Step {step} of 2
           </span>
         </div>

@@ -175,7 +175,7 @@ export const TransitionEdge = React.memo(function TransitionEdge({
             : highlighted
               ? "#0D9488"
               : selected
-                ? "#6366F1"
+                ? "var(--accent)"
                 : "var(--mss-border)",
           strokeWidth: bleeding || highlighted || selected ? 3 : 2,
           strokeDasharray: isJump ? "7 5" : undefined,

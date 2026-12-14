@@ -1,4 +1,5 @@
 import { useStudioTheme, type StudioTheme } from "../theme/ThemeProvider";
+import { AccentMenu } from "./AccentMenu";
 
 export interface TopBarProps {
   repoSlug: string;
@@ -39,7 +40,7 @@ export function TopBar({
 
   return (
     <header
-      className="mss-frosted flex min-h-[52px] shrink-0 flex-wrap items-center justify-between gap-2 border-b px-2.5 py-1.5 sm:flex-nowrap sm:px-3 sm:py-0"
+      className="mss-frosted relative z-30 flex min-h-[52px] shrink-0 flex-wrap items-center justify-between gap-2 border-b px-2.5 py-1.5 sm:flex-nowrap sm:px-3 sm:py-0"
       style={{
         borderColor: "var(--mss-border)",
         color: "var(--mss-ink)",
@@ -143,6 +144,8 @@ export function TopBar({
             </option>
           ))}
         </select>
+
+        <AccentMenu />
 
         {!isSandbox && (
           <button

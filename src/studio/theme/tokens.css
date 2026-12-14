@@ -1,3 +1,21 @@
+/*
+ * Accent layer: the five --accent-* variables are the single source of truth
+ * for every accent-dependent style. themes below only provide the defaults;
+ * selecting a different accent in the settings panel writes these same names
+ * inline onto <html>, which outranks every rule here. --mss-cta* remain as
+ * aliases so existing consumers follow the accent automatically.
+ */
+:root {
+  --accent: #4f46e5;
+  --accent-strong: #4338ca;
+  --accent-contrast: #ffffff;
+  --accent-glow: rgba(79, 70, 229, 0.13);
+  --accent-soft: rgba(99, 102, 241, 0.1);
+  --mss-cta: var(--accent);
+  --mss-cta-hover: var(--accent-strong);
+  --mss-cta-ink: var(--accent-contrast);
+}
+
 :root,
 [data-theme="daylight-paper"] {
   --mss-canvas-bg: #F6F7F9;
@@ -7,9 +25,6 @@
   --mss-ink: #1E2430;
   --mss-ink-muted: #5A6475;
   --mss-border: #E4E7EC;
-  --mss-cta: #4F46E5;
-  --mss-cta-hover: #4338CA;
-  --mss-cta-ink: #FFFFFF;
 
   /* Semantic Pill Colors */
   --mss-pill-choice-bg: #F3E8FF;
@@ -38,9 +53,6 @@
   --mss-ink: #2A2520;
   --mss-ink-muted: #6E655B;
   --mss-border: #E5DFD3;
-  --mss-cta: #4F46E5;
-  --mss-cta-hover: #4338CA;
-  --mss-cta-ink: #FFFFFF;
 }
 
 [data-theme="soft-slate"] {
@@ -51,9 +63,10 @@
   --mss-ink: #E2E8F0;
   --mss-ink-muted: #94A3B8;
   --mss-border: #2A3142;
-  --mss-cta: #6366F1;
-  --mss-cta-hover: #4F46E5;
-  --mss-cta-ink: #FFFFFF;
+  /* Slate reads better with the lighter indigo accent by default; the
+     settings panel's inline override still wins over this. */
+  --accent: #6366f1;
+  --accent-strong: #4f46e5;
 }
 
 .mss-frosted {
@@ -68,10 +81,10 @@
 
 @keyframes mss-halo-pulse {
   0% {
-    box-shadow: 0 0 0 0 rgba(79, 70, 229, 0.45);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent);
   }
   100% {
-    box-shadow: 0 0 0 18px rgba(79, 70, 229, 0);
+    box-shadow: 0 0 0 18px color-mix(in srgb, var(--accent) 0%, transparent);
   }
 }
 
@@ -160,8 +173,8 @@
 /* A receiving socket while a wire is being dragged toward it. */
 .react-flow__handle.mss-socket-hot {
   transform: scale(1.25);
-  border-color: #6366f1;
-  box-shadow: 0 0 0 2px color-mix(in srgb, #818cf8 70%, transparent);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-glow);
   opacity: 1;
 }
 
@@ -172,5 +185,5 @@
 
 /* Selected or bleeding wire hint reused by TransitionEdge inline styles. */
 .react-flow__edge.mss-wire-target .react-flow__edge-path {
-  stroke: #6366f1;
+  stroke: var(--accent);
 }

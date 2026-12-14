@@ -7,8 +7,13 @@ import {
   registerGitHubOctokitDriver,
 } from "@drivers/repositories/github-octokit/index";
 import { registerLocalSoloDriver } from "@drivers/realtime/local-solo/index";
+import { hydrateAccentFromStorage } from "./studio/theme/accents";
 import "./index.css";
 import { App } from "./App";
+
+// Apply the persisted accent before first paint so the first render already
+// wears it (tokens.css only carries the fallback defaults).
+hydrateAccentFromStorage();
 
 registerLocalSoloDriver(undefined, true);
 registerGitHubOctokitDriver(
