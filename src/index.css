@@ -1,1 +1,99 @@
 @import "tailwindcss";
+
+/*
+ * MASTER THEME BINDING.
+ *
+ * folioLit themes via an explicit data-theme selector on <html>
+ * (daylight-paper / warm-cream / soft-slate), never via the OS. Tailwind v4's
+ * default `dark:` variant is @media (prefers-color-scheme: dark) — with an OS
+ * in Dark mode that leaked dark:* utilities (dark:text-emerald-200) into
+ * Daylight and rendered diff text as pale mint-on-mint (~1.15:1). `dark:` is
+ * rebound below to ONLY match the app's explicit dark selector; the media
+ * query must NEVER return here.
+ */
+@custom-variant dark (
+  &:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *,
+          [data-theme="soft-slate"], [data-theme="soft-slate"] *)
+);
+
+/*
+ * Canonical diff tokens — the single source of truth for every +/− surface
+ * (Unified, Split, Raw mutation highlight, badges). Scoping is by explicit
+ * theme selector on <html> ONLY:
+ *   light set  → :root + every light app theme (covers daylight & cream)
+ *   dark set   → .dark / [data-theme="dark"] / the studio's soft-slate theme
+ * Diff components consume the .mss-diff-* classes; raw emerald/rose/green/red
+ * text utilities and dark: variants on diff rows are banned.
+ */
+:root,
+[data-theme="daylight"],
+[data-theme="daylight-paper"],
+[data-theme="warm-cream"] {
+  --mss-diff-add-bg: #dcfce7;
+  --mss-diff-add-fg: #052e16; /* near-black forest green — 13.5:1 contrast */
+  --mss-diff-add-gutter: #14532d;
+  --mss-diff-add-border: #86efac;
+  --mss-diff-del-bg: #ffe4e6;
+  --mss-diff-del-fg: #4c0519; /* near-black burgundy — 13.8:1 contrast */
+  --mss-diff-del-gutter: #881337;
+  --mss-diff-del-border: #fda4af;
+}
+
+.dark,
+[data-theme="dark"],
+[data-theme="soft-slate"] {
+  --mss-diff-add-bg: #052e16;
+  --mss-diff-add-fg: #ecfdf5; /* near-white mint — 13.5:1 contrast */
+  --mss-diff-add-gutter: #6ee7b7;
+  --mss-diff-add-border: rgba(16, 185, 129, 0.35);
+  --mss-diff-del-bg: #4c0519;
+  --mss-diff-del-fg: #fff1f2; /* near-white rose — 13.8:1 contrast */
+  --mss-diff-del-gutter: #fda4af;
+  --mss-diff-del-border: rgba(244, 63, 94, 0.35);
+}
+
+@layer components {
+  /*
+   * Diff row fills. `!important` + the `* { color: inherit }` guard make the
+   * hexes override ANY stray utility (past Tailwind states, inline classes);
+   * colors still flow from the theme-scoped custom properties, so Daylight
+   * can never be recolored by an OS preference.
+   */
+  .mss-diff-add,
+  .mss-diff-row-add {
+    background-color: var(--mss-diff-add-bg) !important;
+    color: var(--mss-diff-add-fg) !important;
+    border-left: 2px solid var(--mss-diff-add-border) !important;
+  }
+  .mss-diff-del,
+  .mss-diff-row-del {
+    background-color: var(--mss-diff-del-bg) !important;
+    color: var(--mss-diff-del-fg) !important;
+    border-left: 2px solid var(--mss-diff-del-border) !important;
+  }
+  /* Stray colored children (badges, syntax spans) inside a diff row inherit
+     the guaranteed-contrast row ink instead of painting pastel. */
+  .mss-diff-add *,
+  .mss-diff-del *,
+  .mss-diff-row-add *,
+  .mss-diff-row-del * {
+    color: inherit !important;
+  }
+  /* Gutter columns (+/− signs, line numbers) carry the saturated marker hue;
+     declared after the inherit guard so they win at equal specificity. */
+  .mss-diff-gutter-add {
+    color: var(--mss-diff-add-gutter) !important;
+  }
+  .mss-diff-gutter-del {
+    color: var(--mss-diff-del-gutter) !important;
+  }
+  /* Compact +N / −M stat pills (headers, badges, popover surfaces). */
+  .mss-diff-stat-add {
+    background-color: var(--mss-diff-add-bg) !important;
+    color: var(--mss-diff-add-gutter) !important;
+  }
+  .mss-diff-stat-del {
+    background-color: var(--mss-diff-del-bg) !important;
+    color: var(--mss-diff-del-gutter) !important;
+  }
+}

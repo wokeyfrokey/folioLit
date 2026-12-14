@@ -79,10 +79,10 @@ export function DebugDiffWorkspace({
           >
             Live local draft vs last synced commit
           </span>
-          <span className="mss-pill bg-emerald-100 px-2 py-0.5 font-mono text-emerald-800">
+          <span className="mss-pill mss-diff-stat-add px-2 py-0.5 font-mono">
             +{summary.additions}
           </span>
-          <span className="mss-pill bg-rose-100 px-2 py-0.5 font-mono text-rose-800">
+          <span className="mss-pill mss-diff-stat-del px-2 py-0.5 font-mono">
             -{summary.deletions}
           </span>
           <span
@@ -174,7 +174,7 @@ export function DebugDiffWorkspace({
                               : tok.kind === "keyword"
                                 ? "font-semibold text-amber-700"
                                 : tok.kind === "mutation"
-                                  ? "text-emerald-700"
+                                  ? "mss-diff-gutter-add"
                                   : tok.kind === "jump"
                                     ? "text-purple-700"
                                     : tok.kind === "comment"
@@ -205,7 +205,7 @@ export function DebugDiffWorkspace({
               summary.hunks.map((hunk) => (
                 <div
                   key={hunk.id}
-                  className="overflow-hidden rounded-xl border"
+                  className="overflow-x-auto rounded-xl border"
                   style={{ borderColor: "var(--mss-border)" }}
                 >
                   <div
@@ -231,22 +231,44 @@ export function DebugDiffWorkspace({
                       onDoubleClick={() =>
                         onJumpToLine?.(l.newLineNumber ?? l.oldLineNumber ?? 1)
                       }
-                      className={`flex gap-3 border-l-2 px-3 py-0.5 ${
+                      className={`flex w-max min-w-full gap-3 px-3 py-0.5 ${
                         l.kind === "add"
-                          ? "border-emerald-500 bg-emerald-500/15 text-emerald-950 dark:text-emerald-200"
+                          ? "mss-diff-add"
                           : l.kind === "remove"
-                            ? "line-through border-rose-500 bg-rose-500/15 text-rose-900 dark:text-rose-200"
-                            : "border-transparent"
+                            ? "mss-diff-del line-through"
+                            : "border-l-2 border-transparent"
                       }`}
                     >
-                      <span className="w-6 select-none text-right opacity-50">
+                      <span
+                        className={`w-6 shrink-0 select-none text-right ${
+                          l.kind === "add"
+                            ? "mss-diff-gutter-add"
+                            : l.kind === "remove"
+                              ? "mss-diff-gutter-del"
+                              : "opacity-50"
+                        }`}
+                      >
                         {l.oldLineNumber ?? ""}
                       </span>
-                      <span className="w-6 select-none text-right opacity-50">
+                      <span
+                        className={`w-6 shrink-0 select-none text-right ${
+                          l.kind === "add"
+                            ? "mss-diff-gutter-add"
+                            : l.kind === "remove"
+                              ? "mss-diff-gutter-del"
+                              : "opacity-50"
+                        }`}
+                      >
                         {l.newLineNumber ?? ""}
                       </span>
                       <span
-                        className="w-4 select-none font-bold"
+                        className={`w-4 shrink-0 select-none font-bold ${
+                          l.kind === "add"
+                            ? "mss-diff-gutter-add"
+                            : l.kind === "remove"
+                              ? "mss-diff-gutter-del"
+                              : ""
+                        }`}
                         data-testid={
                           l.kind === "add"
                             ? "mss-diff-gutter-add"
@@ -257,7 +279,7 @@ export function DebugDiffWorkspace({
                       >
                         {l.kind === "add" ? "+" : l.kind === "remove" ? "-" : " "}
                       </span>
-                      <span className="flex-1 whitespace-pre">{l.content}</span>
+                      <span className="whitespace-pre">{l.content}</span>
                       {showCstSpans && (
                         <span className="text-[10px] opacity-50">
                           {l.kind === "context" ? "VERBATIM" : "PATCHED"}

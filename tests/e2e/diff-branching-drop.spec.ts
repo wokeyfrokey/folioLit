@@ -38,8 +38,7 @@ test.describe("Live git-style .dialogue diff", () => {
     const added = page.getByTestId("mss-diff-line-add");
     await expect(added.first()).toBeVisible();
     const classes = await added.first().getAttribute("class");
-    expect(classes).toContain("bg-emerald-500/15");
-    expect(classes).toContain("border-emerald-500");
+    expect(classes).toContain("mss-diff-add");
 
     await expect(page.getByTestId("mss-diff-stat")).toContainText("+");
   });
@@ -72,7 +71,7 @@ test.describe("Live git-style .dialogue diff", () => {
     await expect(page.getByText("Live local draft").first()).toBeVisible();
     const added = page.getByTestId("mss-diff-line-add").first();
     await expect(added).toBeVisible();
-    expect(await added.getAttribute("class")).toContain("bg-emerald-500/15");
+    expect(await added.getAttribute("class")).toContain("mss-diff-add");
   });
 });
 

@@ -39,7 +39,7 @@ export function DiffCodeLines({
   }, [baselineText, currentText, mode]);
 
   return (
-    <div className="font-mono text-xs leading-relaxed">
+    <div className="overflow-x-auto font-mono text-xs leading-relaxed">
       {rows.map((row, idx) => (
         <div
           key={idx}
@@ -57,21 +57,38 @@ export function DiffCodeLines({
             row.newLineNumber !== null &&
             onJumpToLine?.(row.newLineNumber)
           }
-          className={`flex gap-2 border-l-2 px-2 py-0.5 ${
+          className={`flex w-max min-w-full gap-2 px-2 py-0.5 ${
             row.kind === "add"
-              ? "border-emerald-500 bg-emerald-500/15 text-emerald-950 dark:text-emerald-200"
+              ? "mss-diff-add"
               : row.kind === "remove"
-                ? "line-through border-rose-500 bg-rose-500/15 text-rose-900 dark:text-rose-200"
-                : "border-transparent"
+                ? "mss-diff-del line-through"
+                : "border-l-2 border-transparent"
           }`}
         >
-          <span className="w-8 shrink-0 select-none text-right opacity-50">
+          <span
+            className={`w-8 shrink-0 select-none text-right ${
+              row.kind === "add"
+                ? "mss-diff-gutter-add"
+                : row.kind === "remove"
+                  ? "mss-diff-gutter-del"
+                  : "opacity-50"
+            }`}
+          >
             {row.kind === "add" ? "" : (row.oldLineNumber ?? "")}
           </span>
-          <span className="w-4 shrink-0 select-none font-bold" aria-hidden>
+          <span
+            className={`w-4 shrink-0 select-none font-bold ${
+              row.kind === "add"
+                ? "mss-diff-gutter-add"
+                : row.kind === "remove"
+                  ? "mss-diff-gutter-del"
+                  : ""
+            }`}
+            aria-hidden
+          >
             {row.kind === "add" ? "+" : row.kind === "remove" ? "-" : " "}
           </span>
-          <span className="flex-1 whitespace-pre">{row.content || "\u00a0"}</span>
+          <span className="whitespace-pre">{row.content || "\u00a0"}</span>
         </div>
       ))}
     </div>
@@ -92,10 +109,10 @@ export function DiffStatBadges({
   );
   return (
     <span className="flex items-center gap-1 font-mono" data-testid="mss-diff-stat">
-      <span className="mss-pill bg-emerald-500/15 px-1.5 py-0.5 text-emerald-700 dark:text-emerald-300">
+      <span className="mss-pill mss-diff-stat-add px-1.5 py-0.5">
         +{stat.additions}
       </span>
-      <span className="mss-pill bg-rose-500/15 px-1.5 py-0.5 text-rose-700 dark:text-rose-300">
+      <span className="mss-pill mss-diff-stat-del px-1.5 py-0.5">
         -{stat.deletions}
       </span>
     </span>
