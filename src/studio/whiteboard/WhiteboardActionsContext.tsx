@@ -11,6 +11,12 @@
 import { createContext, useContext, type ReactNode } from "react";
 import type { BeatMutationActions } from "./useBeatMutations";
 
+/** The socket a wire is being dragged from, in canvas-node terms. */
+export interface SocketOrigin {
+  nodeId: string;
+  handleId: string | null;
+}
+
 export interface WhiteboardActions {
   /** Every beat mutation, owned by App through the mutateActiveFile gatekeeper. */
   mutations: BeatMutationActions;
@@ -40,6 +46,18 @@ export interface WhiteboardActions {
     fnJson: string,
     point: { x: number; y: number }
   ) => void;
+
+  /* ------------------------------ wire rewiring ------------------------------ */
+
+  /**
+   * Non-null while the user drags a wire from a socket: target handles glow,
+   * and the originator's existing wires bleed the accent colour. View state
+   * only — it lives here instead of `node.data`, so React Flow's node objects
+   * never churn mid-drag.
+   */
+  connectingFrom: SocketOrigin | null;
+  /** Removes ONLY the jump/terminal link a canvas wire represents. */
+  disconnectWire: (edgeId: string) => void;
 }
 
 const WhiteboardActionsContext = createContext<WhiteboardActions | null>(null);
@@ -67,4 +85,13 @@ export function useWhiteboardActions(): WhiteboardActions {
     );
   }
   return actions;
+}
+
+/**
+ * True while the writer drags a wire toward this node from somewhere else —
+ * the signal for target sockets to light up as legal landing spots.
+ */
+export function useSocketTargetGlow(nodeId: string): boolean {
+  const { connectingFrom } = useWhiteboardActions();
+  return connectingFrom !== null && connectingFrom.nodeId !== nodeId;
 }

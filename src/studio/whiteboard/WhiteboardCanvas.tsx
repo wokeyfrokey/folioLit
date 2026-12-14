@@ -2,12 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   BackgroundVariant,
+  ConnectionLineType,
   getNodesBounds,
   MiniMap,
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
   useViewport,
+  type Connection,
   type Edge,
   type Node,
 } from "@xyflow/react";
@@ -319,6 +321,24 @@ function WhiteboardCanvasInner({
   );
   graphNodesRef.current = graph.nodes;
 
+  /* ------------------ socket-wiring view state (Blender-style) ------------------ */
+
+  /**
+   * The originator socket during a connection drag. Published through
+   * `WhiteboardActionsContext`, so every card/wire can glow compatible
+   * targets live — without ever stamping callbacks onto `node.data`.
+   */
+  const [connectingFrom, setConnectingFrom] = useState<{
+    nodeId: string;
+    handleId: string | null;
+  } | null>(null);
+  /**
+   * The selected WIRE. Edges are AST-derived (no `onEdgesChange`), so
+   * selection is driven by explicit click handlers and Backspace/Delete is
+   * guarded by a capture-phase listener that ignores inline text editing.
+   */
+  const [selectedWireId, setSelectedWireId] = useState<string | null>(null);
+
   const tocSections = useMemo(
     () => buildTableOfContents(activeFile),
     [activeFile]
@@ -478,6 +498,123 @@ function WhiteboardCanvasInner({
     []
   );
 
+  /* --------------------- socket rewiring (Blender 4-state) --------------------- */
+
+  /**
+   * Canvas node id + source handle → the REAL beat a wire originates from.
+   * Grouped dialogue cards report their `lastBeatUid` (wiring hangs off the
+   * end of the conversation); fork handles keep the hub/gate uid so the
+   * engine can resolve `option-<n>` / `branch-<n>` slots exactly.
+   */
+  const beatOriginOf = (nodeId: string, handleId?: string | null): string => {
+    if (
+      handleId &&
+      (handleId.startsWith("option-") || handleId.startsWith("branch-"))
+    ) {
+      return nodeId;
+    }
+    const node = graph.nodes.find((entry) => entry.id === nodeId);
+    return node?.data.lastBeatUid ?? nodeId;
+  };
+
+  /** END terminals never originate a wire; nothing may loop onto itself. */
+  const isSocketValid = (connection: Connection | Edge): boolean => {
+    const { source, target } = connection;
+    if (!source || !target || source === target) {
+      return false;
+    }
+    const origin = graph.nodes.find((entry) => entry.id === source);
+    return Boolean(origin) && origin!.type !== "end_terminal";
+  };
+
+  const handleSocketConnect = (connection: Connection) => {
+    if (!connection.source || !connection.target) {
+      return;
+    }
+    beatActions.rewireConnection({
+      sourceNodeId: beatOriginOf(connection.source, connection.sourceHandle),
+      sourceHandle: connection.sourceHandle ?? null,
+      targetNodeId: connection.target,
+    });
+  };
+
+  /**
+   * Existing wire dragged to a new socket: one atomic re-point. When the
+   * originator itself changed, the displaced wire's slot is cleared first, so
+   * no duplicate or ghost jump ever survives the swap.
+   */
+  const handleSocketReconnect = (oldEdge: Edge, newConnection: Connection) => {
+    if (!newConnection.source || !newConnection.target) {
+      return;
+    }
+    const moved =
+      oldEdge.source !== newConnection.source ||
+      (oldEdge.sourceHandle ?? null) !== (newConnection.sourceHandle ?? null);
+    if (moved) {
+      beatActions.disconnectConnection({
+        sourceNodeId: beatOriginOf(oldEdge.source, oldEdge.sourceHandle),
+        sourceHandle: oldEdge.sourceHandle ?? null,
+        targetNodeId: oldEdge.target,
+      });
+    }
+    beatActions.rewireConnection({
+      sourceNodeId: beatOriginOf(
+        newConnection.source,
+        newConnection.sourceHandle
+      ),
+      sourceHandle: newConnection.sourceHandle ?? null,
+      targetNodeId: newConnection.target,
+    });
+  };
+
+  /** Release in empty space = clean cancel: no menu, no edit, nothing wired. */
+  const handleConnectEnd = () => {
+    setConnectingFrom(null);
+  };
+
+  const disconnectWire = useCallback(
+    (edgeId: string) => {
+      const edge = graph.edges.find((entry) => entry.id === edgeId);
+      if (!edge) {
+        return;
+      }
+      beatActions.disconnectConnection({
+        sourceNodeId: beatOriginOf(edge.source, edge.sourceHandle),
+        sourceHandle: edge.sourceHandle ?? null,
+        targetNodeId: edge.target,
+      });
+      setSelectedWireId(null);
+    },
+    // beatOriginOf only closes over the current `graph` (already a dep).
+    [graph, beatActions]
+  );
+
+  // Backspace/Delete on a SELECTED wire clears its jump link. The listener is
+  // capture-phase and bails whenever focus sits in an input, textarea or
+  // contenteditable, so inline prose editing can never trigger a disconnect.
+  useEffect(() => {
+    if (!selectedWireId) {
+      return;
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Backspace" && event.key !== "Delete") {
+        return;
+      }
+      const el = document.activeElement;
+      if (
+        el instanceof HTMLInputElement ||
+        el instanceof HTMLTextAreaElement ||
+        (el instanceof HTMLElement && el.isContentEditable)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      disconnectWire(selectedWireId);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [selectedWireId, disconnectWire]);
+
   /**
    * One stable action surface for every card and wire. `node.data` stays pure
    * serializable display data, so handler churn no longer rebuilds node objects.
@@ -493,6 +630,8 @@ function WhiteboardCanvasInner({
       toggleSection,
       configureFunction,
       requestFunctionDrop,
+      connectingFrom,
+      disconnectWire,
     }),
     [
       beatActions,
@@ -504,6 +643,8 @@ function WhiteboardCanvasInner({
       toggleSection,
       configureFunction,
       requestFunctionDrop,
+      connectingFrom,
+      disconnectWire,
     ]
   );
 
@@ -529,6 +670,8 @@ function WhiteboardCanvasInner({
       },
     }));
 
+    const nodesById = new Map(graph.nodes.map((spec) => [spec.id, spec]));
+
     const mappedEdges: Edge<TransitionEdgeData>[] = graph.edges.map(
       (spec: CanvasEdgeSpec) => ({
         id: spec.id,
@@ -537,6 +680,10 @@ function WhiteboardCanvasInner({
         ...(spec.sourceHandle ? { sourceHandle: spec.sourceHandle } : {}),
         ...(spec.targetHandle ? { targetHandle: spec.targetHandle } : {}),
         type: "transition",
+        // Wire selection lives here (not in React Flow state) because the
+        // edge list is pure CST projection: Backspace/Delete and the × badge
+        // both route through `disconnectWire` and rebuild from the AST.
+        selected: spec.id === selectedWireId,
         data: {
           ...(spec.pillKind ? { pillKind: spec.pillKind } : {}),
           ...(spec.pillText ? { pillText: spec.pillText } : {}),
@@ -545,12 +692,21 @@ function WhiteboardCanvasInner({
           // bezier that would cut straight through the cards in between.
           ...(spec.isLongJump ? { isLongJump: true } : {}),
           ...(spec.channelX !== undefined ? { channelX: spec.channelX } : {}),
+          sourceHandle: spec.sourceHandle ?? null,
+          // Only wires that actually express a jump/terminal link offer the
+          // disconnect affordance; plain sequence beards never do.
+          ...(spec.pillKind === "JUMP" ||
+          spec.sourceHandle !== undefined ||
+          nodesById.get(spec.source)?.type === "portal_jump" ||
+          nodesById.get(spec.target)?.type === "end_terminal"
+            ? { canDisconnect: true }
+            : {}),
         },
       })
     );
 
     return { nodes: [...decorated, ...stickyNotes], edges: mappedEdges };
-  }, [graph, stickyNotes, flashNodeId]);
+  }, [graph, stickyNotes, flashNodeId, selectedWireId]);
 
   const handleAddSticky = useCallback(() => {
     const pos = screenToFlowPosition({ x: 400, y: 260 });
@@ -789,16 +945,51 @@ function WhiteboardCanvasInner({
         panOnScroll={!isPanning}
         panActivationKeyCode="Space"
         selectionOnDrag={false}
-        // Beat cards are AST-derived and hold inline text editors: Backspace must
-        // never delete a block while the writer is typing.
+        // Wires are AST-derived, so React Flow gets no delete key of its own:
+        // Backspace/Delete on a selected wire is handled by the guarded
+        // capture listener (never while typing in inline editors), and beat
+        // cards themselves can only be removed through the CST mutations.
         deleteKeyCode={null}
         onMoveEnd={syncActiveFromCamera}
-        onNodeClick={(_event, node) => setActiveNodeId(node.id)}
+        onNodeClick={(event, node) => {
+          // A socket press is the grab gesture — keep the wire origin selected
+          // instead of juggling node focus under the cursor.
+          if ((event.target as HTMLElement).closest(".react-flow__handle")) {
+            return;
+          }
+          setActiveNodeId(node.id);
+        }}
+        onConnectStart={(_event, params) =>
+          setConnectingFrom({
+            nodeId: params.nodeId ?? "",
+            handleId: params.handleId ? String(params.handleId) : null,
+          })
+        }
+        onConnectEnd={handleConnectEnd}
+        onConnect={handleSocketConnect}
+        edgesReconnectable
+        onReconnect={handleSocketReconnect}
+        onReconnectStart={(_event, edge) =>
+          setConnectingFrom({
+            nodeId: edge.source,
+            handleId: edge.sourceHandle ?? null,
+          })
+        }
+        onReconnectEnd={handleConnectEnd}
+        isValidConnection={isSocketValid}
+        onEdgeClick={(_event, edge) =>
+          setSelectedWireId((prev) => (prev === edge.id ? null : edge.id))
+        }
+        onPaneClick={() => setSelectedWireId(null)}
         minZoom={ZOOM_MIN}
         maxZoom={ZOOM_MAX}
         defaultEdgeOptions={{ type: "transition" }}
         nodesDraggable
-        nodesConnectable={false}
+        nodesConnectable
+        edgesFocusable
+        connectionRadius={28}
+        connectionLineType={ConnectionLineType.Bezier}
+        connectionLineStyle={{ stroke: "var(--mss-cta)", strokeWidth: 2, strokeDasharray: "6 4" }}
         elementsSelectable
         fitView
         fitViewOptions={{ ...AUTO_FIT_OPTIONS, duration: 320 }}

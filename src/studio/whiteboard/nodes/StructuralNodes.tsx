@@ -6,6 +6,7 @@
 import React from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import { useWhiteboardActions } from "../WhiteboardActionsContext";
+import { SocketTargetHandle } from "./SocketTargetHandle";
 import type { StudioNode } from "./node-types";
 import {
   InlineField,
@@ -33,7 +34,7 @@ export const TitleNode = React.memo(function TitleNode({
           : "4px solid var(--mss-cta)",
       }}
     >
-      <Handle type="target" position={Position.Left} />
+      <SocketTargetHandle nodeId={id} />
       <div className="flex items-center justify-between gap-2">
         <div className="truncate text-xs font-bold tracking-tight">
           ~ {data.label}
@@ -110,7 +111,7 @@ export const FunctionNode = React.memo(function FunctionNode({
       }`}
       style={baseCardStyle}
     >
-      <Handle type="target" position={Position.Left} />
+      <SocketTargetHandle nodeId={id} />
       <span
         className="mss-pill shrink-0 px-1.5 py-0.5 text-[10px] font-bold"
         style={{
@@ -162,7 +163,7 @@ export const PortalNode = React.memo(function PortalNode({
       }`}
       style={baseCardStyle}
     >
-      <Handle type="target" position={Position.Left} />
+      <SocketTargetHandle nodeId={id} />
       <span
         className="mss-pill shrink-0 px-1.5 py-0.5 text-[10px] font-bold"
         style={{
@@ -214,7 +215,7 @@ export const EndTerminalNode = React.memo(function EndTerminalNode({
         borderColor: "var(--mss-border)",
       }}
     >
-      <Handle type="target" position={Position.Left} />
+      <SocketTargetHandle nodeId={id} />
       <span aria-hidden>■</span>
       {data.label || "=> END"}
     </div>
@@ -251,7 +252,7 @@ export const CommentNode = React.memo(function CommentNode({
             }
       }
     >
-      <Handle type="target" position={Position.Left} />
+      <SocketTargetHandle nodeId={id} />
       <span className="shrink-0 pr-1 not-italic">#</span>
       <InlineField
         field={field}
@@ -295,7 +296,7 @@ export const RawBlockNode = React.memo(function RawBlockNode({
       }`}
       style={baseCardStyle}
     >
-      <Handle type="target" position={Position.Left} />
+      <SocketTargetHandle nodeId={id} />
       <div className="mb-1 text-[10px] font-semibold opacity-70">RAW BLOCK</div>
       <pre className="line-clamp-4 whitespace-pre-wrap">{data.label}</pre>
       <Handle type="source" position={Position.Right} />

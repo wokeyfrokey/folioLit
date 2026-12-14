@@ -19,6 +19,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import type { DialogueBeatRow } from "../canvas-graph";
 import { useWhiteboardActions } from "../WhiteboardActionsContext";
+import { SocketTargetHandle } from "./SocketTargetHandle";
 import type { StudioNode } from "./node-types";
 import {
   EDIT_CLASS,
@@ -279,7 +280,7 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
       }`}
       style={baseCardStyle}
     >
-      <Handle type="target" position={Position.Left} />
+      <SocketTargetHandle nodeId={id} />
 
       {rows.map((row, index) => (
         <React.Fragment key={row.uid}>

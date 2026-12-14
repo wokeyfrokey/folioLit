@@ -16,6 +16,7 @@ import {
   addBeatTag,
   appendChoiceOption,
   appendConditionBranch,
+  disconnectConnection,
   editChoiceOptionText,
   editCommentText,
   editDialogueBeat,
@@ -23,11 +24,13 @@ import {
   removeBeatTag,
   removeBeat,
   removeConditionBranch,
+  rewireConnection,
   revertBeat as revertBeatMutation,
   setBeatExpression,
   updateBeatText,
   updateBranchCondition,
   updateFunctionCall,
+  type SocketConnection,
 } from "./beat-mutations";
 import {
   createAppendedDialogueBeat,
@@ -119,6 +122,21 @@ export interface BeatMutationActions {
   removeDialogueLine: (beatUid: string) => void;
   /** Clears a beat's dirty span so the committed file text wins again. */
   revertBeat: (beatUid: string) => void;
+
+  /* ------------------------------ wire rewiring ------------------------------ */
+
+  /**
+   * Blender-style socket drop: re-points the single outgoing slot of the
+   * connection's originator at the dropped-on target, replacing (never
+   * duplicating) whatever jump lived there. Canvas ids are translated to
+   * real beats (grouped dialogue → `lastBeatUid`) before this is called.
+   */
+  rewireConnection: (connection: SocketConnection) => void;
+  /**
+   * Removes ONLY the jump/terminal link of a wire's slot — inline option
+   * target or trailing portal/`END` beat — never dialogue prose or `do`s.
+   */
+  disconnectConnection: (connection: SocketConnection) => void;
 }
 
 export function useBeatMutations(
@@ -199,6 +217,10 @@ export function useBeatMutations(
         ),
       removeDialogueLine: (beatUid) =>
         mutateActiveFile((file) => removeBeat(file, beatUid)),
+      rewireConnection: (connection) =>
+        mutateActiveFile((file) => rewireConnection(file, connection)),
+      disconnectConnection: (connection) =>
+        mutateActiveFile((file) => disconnectConnection(file, connection)),
       revertBeat: (beatUid) =>
         mutateActiveFile((file) => revertBeatMutation(file, beatUid)),
     }),
