@@ -22,6 +22,31 @@ async function viewportOffset(page: Page): Promise<{ x: number; y: number }> {
   return { x: Number(match?.[1] ?? "0"), y: Number(match?.[2] ?? "0") };
 }
 
+/**
+ * A point inside the canvas that has bare pane under it: with the tree centred by
+ * the auto-fit, a fixed coordinate would land on a card (or its text field), and
+ * a drag started there belongs to the card, not to the camera.
+ */
+async function panePoint(page: Page): Promise<{ x: number; y: number }> {
+  return page.evaluate(() => {
+    const pane = document.querySelector(".react-flow__pane")?.getBoundingClientRect();
+    if (!pane) {
+      return { x: 700, y: 420 };
+    }
+    for (let y = pane.height - 40; y > 40; y -= 40) {
+      for (let x = pane.width - 40; x > 40; x -= 40) {
+        const cx = pane.left + x;
+        const cy = pane.top + y;
+        const top = document.elementFromPoint(cx, cy);
+        if (top?.classList.contains("react-flow__pane")) {
+          return { x: cx, y: cy };
+        }
+      }
+    }
+    return { x: pane.left + 60, y: pane.top + 60 };
+  });
+}
+
 test.describe("Canvas navigation: drag-pan + magnifier zoom widget", () => {
   test("ZOOM-01: floating 🔍 widget exposes −, live %, + and Fit View with >=40px targets", async ({
     page,
@@ -86,9 +111,10 @@ test.describe("Canvas navigation: drag-pan + magnifier zoom widget", () => {
       .toBe("grab");
 
     const beforePan = await viewportOffset(page);
-    await page.mouse.move(700, 420);
+    const pan1 = await panePoint(page);
+    await page.mouse.move(pan1.x, pan1.y);
     await page.mouse.down();
-    await page.mouse.move(880, 540, { steps: 10 });
+    await page.mouse.move(pan1.x + 180, pan1.y + 120, { steps: 10 });
     await page.mouse.up();
     const afterPan = await viewportOffset(page);
     expect(
@@ -98,9 +124,10 @@ test.describe("Canvas navigation: drag-pan + magnifier zoom widget", () => {
     // Back to Select: left-drag must not pan, middle-drag must.
     await page.getByRole("button", { name: "Select tool" }).click();
     const beforeMiddle = await viewportOffset(page);
-    await page.mouse.move(700, 420);
+    const pan2 = await panePoint(page);
+    await page.mouse.move(pan2.x, pan2.y);
     await page.mouse.down({ button: "middle" });
-    await page.mouse.move(880, 520, { steps: 8 });
+    await page.mouse.move(pan2.x + 180, pan2.y + 100, { steps: 8 });
     await page.mouse.up({ button: "middle" });
     const afterMiddle = await viewportOffset(page);
     expect(
@@ -109,10 +136,11 @@ test.describe("Canvas navigation: drag-pan + magnifier zoom widget", () => {
 
     // Space + left-drag pans too.
     const beforeSpace = await viewportOffset(page);
+    const pan3 = await panePoint(page);
     await page.keyboard.down("Space");
-    await page.mouse.move(700, 420);
+    await page.mouse.move(pan3.x, pan3.y);
     await page.mouse.down();
-    await page.mouse.move(560, 300, { steps: 8 });
+    await page.mouse.move(pan3.x - 140, pan3.y - 120, { steps: 8 });
     await page.mouse.up();
     await page.keyboard.up("Space");
     const afterSpace = await viewportOffset(page);

@@ -8,6 +8,11 @@ export interface GameFunctionsDockProps {
   stateSingletons?: readonly string[];
   excludedMethods?: readonly string[];
   onDragStartFunction: (fn: ReflectedFunction) => void;
+  /**
+   * Render in normal flow instead of floating, so the canvas can stack the table
+   * of contents directly beneath this card in one left rail.
+   */
+  inline?: boolean;
 }
 
 export function GameFunctionsDock({
@@ -15,6 +20,7 @@ export function GameFunctionsDock({
   stateSingletons,
   excludedMethods,
   onDragStartFunction,
+  inline = false,
 }: GameFunctionsDockProps) {
   /**
    * Second defensive pass, requested through the dialect port so the studio never
@@ -37,7 +43,11 @@ export function GameFunctionsDock({
   return (
     <div
       data-testid="mss-game-functions"
-      className="mss-frosted absolute left-4 top-4 z-20 flex max-w-xs flex-wrap gap-1.5 rounded-2xl border p-2 shadow-lg"
+      className={
+        inline
+          ? "mss-frosted flex w-full flex-wrap gap-1.5 rounded-2xl border p-2 shadow-lg"
+          : "mss-frosted absolute left-4 top-4 z-20 flex max-w-xs flex-wrap gap-1.5 rounded-2xl border p-2 shadow-lg"
+      }
       style={{
         borderColor: "var(--mss-border)",
         color: "var(--mss-ink)",

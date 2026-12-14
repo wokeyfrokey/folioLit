@@ -5,14 +5,32 @@ import type {
   ScriptFileAST,
   TitleSectionNode,
 } from "@core/ast/narrative-ast";
+import {
+  JUMP_CHANNEL_OFFSET,
+  JUMP_CHANNEL_WIDTH,
+  SEQUENCE_GAP_Y,
+  boundsOf,
+  isStubKey,
+  layoutChain,
+  type Bounds,
+  type LayoutNode,
+  type PlacedBox,
+} from "./tree-layout";
 
 /**
  * Pure, React-free projection of a `ScriptFileAST` into whiteboard nodes and
  * wires. Keeping this out of `WhiteboardCanvas.tsx` makes full-tree rendering,
  * section expansion and per-branch handle isolation unit-testable.
+ *
+ * Geometry comes from `tree-layout.ts`: sequences descend, forks open lanes to
+ * the right, and every card is placed from a recursive bounding box, so a
+ * multi-option choice never stacks its siblings and no branch body lands on top
+ * of the beat that follows it.
  */
 
 export const TITLE_NODE_PREFIX = "title_";
+/** Sections are laid out side by side; this is the clear space between lanes. */
+export const SECTION_GAP = 260;
 
 export function optionHandleId(index: number): string {
   return `option-${index}`;
@@ -24,6 +42,60 @@ export function branchHandleId(index: number): string {
 
 export function titleNodeId(sectionUid: string): string {
   return `${TITLE_NODE_PREFIX}${sectionUid}`;
+}
+
+export function isTitleNodeId(nodeId: string): boolean {
+  return nodeId.startsWith(TITLE_NODE_PREFIX);
+}
+
+/**
+ * The tag the canvas presents as a line's facial expression: an explicit
+ * `[#expression:Smirk]` / `[#expr:Smirk]` pair, or Dialogue Manager's bare
+ * `[#Smirk]`. Shared by rendering and mutation so an edit always targets the
+ * slot the writer is looking at.
+ */
+export function findExpressionTag<T extends { key: string; value: string }>(
+  tags: readonly T[]
+): T | undefined {
+  return (
+    tags.find((tag) => tag.key === "expression" || tag.key === "expr") ??
+    tags.find((tag) => tag.value.length === 0)
+  );
+}
+
+/**
+ * `Jas [#Smirk]: hello` is legal Dialogue Manager syntax, but the strict
+ * `^Name:` speaker regex cannot see a name that a tag precedes, so the parser
+ * returns an empty speaker with `Jas : hello` as the prose. This recovers the
+ * identity for display *and* for editing (so a canvas edit of such a line writes
+ * a real speaker instead of typing into the prose). The AST itself is only
+ * changed when the writer actually edits, keeping emission byte-verbatim.
+ */
+export function deriveDialogueIdentity(beat: {
+  speaker: string;
+  text: string;
+}): { speaker: string; text: string; derived: boolean } {
+  if (beat.speaker.length > 0) {
+    return { speaker: beat.speaker, text: beat.text, derived: false };
+  }
+  const match = /^([A-Z][A-Za-z0-9_]*)\s*:\s*(.+)$/.exec(beat.text);
+  if (!match) {
+    return { speaker: "", text: beat.text, derived: false };
+  }
+  return { speaker: match[1] ?? "", text: (match[2] ?? "").trim(), derived: true };
+}
+
+/** The section a canvas node belongs to (`title_<uid>` nodes carry their own). */
+export function sectionUidForBeat(file: ScriptFileAST, beatUid: string): string | null {
+  if (isTitleNodeId(beatUid)) {
+    return beatUid.slice(TITLE_NODE_PREFIX.length);
+  }
+  for (const section of file.sections) {
+    if (containsBeat(section.body, (beat) => beat.uid === beatUid)) {
+      return section.uid;
+    }
+  }
+  return null;
 }
 
 export type CanvasNodeType =
@@ -55,6 +127,8 @@ export interface ChoiceOptionRow {
   tagSummary: string;
   jumpTarget: string;
   isWired: boolean;
+  /** Option uid, so inline edits address the exact row of the exact hub. */
+  optionUid: string;
 }
 
 export interface ConditionBranchRow {
@@ -71,6 +145,8 @@ export interface CanvasNodeData extends Record<string, unknown> {
   beatUid?: string;
   speaker?: string;
   expression?: string;
+  /** AST tag key the expression pill edits (`dialogue_line` only). */
+  expressionTagKey?: string;
   tags?: string[];
   text?: string;
   continuationLines?: string[];
@@ -83,12 +159,23 @@ export interface CanvasNodeData extends Record<string, unknown> {
   sectionTitle?: string;
   beatCount?: number;
   isExpanded?: boolean;
+  /** True for the `~ start` section header: rendered with a START entry badge. */
+  isStart?: boolean;
+  /** Section uid this card lives in (used by the table of contents + TOC focus). */
+  ownerSection?: string;
 }
 
 export interface CanvasNodeSpec {
   id: string;
   type: CanvasNodeType;
   position: { x: number; y: number };
+  /**
+   * Footprint the layout engine reserved for this card. The canvas applies it as
+   * an explicit node size so what was measured is what is rendered — the only way
+   * the zero-overlap guarantee survives a long line of prose.
+   */
+  width: number;
+  height: number;
   data: CanvasNodeData;
 }
 
@@ -101,11 +188,24 @@ export interface CanvasEdgeSpec {
   pillKind?: CanvasPillKind;
   pillText?: string;
   isConvergence?: boolean;
+  /**
+   * Cross-section `=> target` wire: routed through a dedicated vertical channel
+   * (`channelX`) instead of a diagonal bezier that would cut through the cards
+   * sitting between the two sections.
+   */
+  isLongJump?: boolean;
+  channelX?: number;
 }
 
 export interface CanvasGraph {
   nodes: CanvasNodeSpec[];
   edges: CanvasEdgeSpec[];
+  /**
+   * Recursive bounding box of everything placed, in flow coordinates. The
+   * canvas uses it for the clamped auto-fit so opening a file always centres
+   * the tree instead of dumping the writer at 0,0.
+   */
+  bounds: Bounds;
 }
 
 export interface BuildCanvasGraphOptions {
@@ -114,29 +214,37 @@ export interface BuildCanvasGraphOptions {
   origin?: { x: number; y: number };
 }
 
-const COLUMN_WIDTH = 330;
-const SECTION_GAP = 150;
-const ROW_GAP = 40;
-const TITLE_HEIGHT = 74;
-const BASE_HEIGHT = 92;
-const ROW_HEIGHT = 30;
-const COMPACT_HEIGHT = 58;
+/** Card footprints. Height estimates must be >= rendered content height. */
+const SIZE = {
+  title: { width: 252, height: 76 },
+  // A dialogue card always shows: speaker row, prose area (2 rows minimum),
+  // expression + tag row. Extra continuation lines and tag wraps add to it.
+  dialogue: { width: 292, height: 138 },
+  choice: { width: 296, height: 56 },
+  condition: { width: 304, height: 56 },
+  function: { width: 300, height: 56 },
+  portal: { width: 240, height: 56 },
+  end: { width: 210, height: 60 },
+  comment: { width: 240, height: 50 },
+  raw: { width: 252, height: 96 },
+} as const;
 
-interface Placed {
-  x: number;
-  y: number;
-  height: number;
-}
+const OPTION_ROW_HEIGHT = 58;
+const BRANCH_ROW_HEIGHT = 54;
+const CONTINUATION_ROW_HEIGHT = 20;
+const TAG_ROW_HEIGHT = 20;
+/** Prose rows the inline editor renders: 2 + up to 2 continuation lines. */
+export const MAX_VISIBLE_CONTINUATION = 2;
+/** Tag pills that fit on the expression row before it wraps. */
+const TAG_WRAP_THRESHOLD = 3;
+/** Vertical rhythm between beats; also the layout engine's sequence gap. */
+export const BEAT_STEP_Y = SEQUENCE_GAP_Y;
 
-interface LayoutState {
+interface LayoutCtx {
   nodes: CanvasNodeSpec[];
   edges: CanvasEdgeSpec[];
   seenEdgeIds: Set<string>;
-  placed: Map<string, Placed>;
-  /** Vertical cursor inside the section currently being laid out. */
-  cursorY: number;
-  /** Deepest nesting column reached for the current section. */
-  maxDepth: number;
+  boxes: Map<string, PlacedBox>;
 }
 
 interface ChildGroup {
@@ -146,22 +254,44 @@ interface ChildGroup {
   body: readonly BeatNode[];
 }
 
-function beatHeight(node: BeatNode): number {
+function beatSize(node: BeatNode): { width: number; height: number } {
   switch (node.kind) {
-    case "dialogue_line":
-      return (
-        BASE_HEIGHT +
-        node.tags.length * 16 +
-        node.continuationLines.length * ROW_HEIGHT
-      );
+    case "dialogue_line": {
+      // Mirrors the inline editor's own geometry: 2 prose rows plus one per
+      // continuation line (capped), one tag row that wraps past 3 extra tags.
+      const rows = Math.max(2, Math.min(1 + node.continuationLines.length, 4));
+      const tagCount = node.tags.filter((tag) => tag !== findExpressionTag(node.tags)).length;
+      return {
+        width: SIZE.dialogue.width,
+        height:
+          SIZE.dialogue.height +
+          (rows - 2) * CONTINUATION_ROW_HEIGHT +
+          (tagCount > TAG_WRAP_THRESHOLD ? TAG_ROW_HEIGHT : 0),
+      };
+    }
     case "choice_hub":
-      return 64 + Math.max(1, node.options.length) * ROW_HEIGHT + 40;
+      return {
+        width: SIZE.choice.width,
+        height: SIZE.choice.height + Math.max(1, node.options.length) * OPTION_ROW_HEIGHT,
+      };
     case "condition":
-      return 64 + Math.max(1, node.branches.length) * ROW_HEIGHT + 40;
+      return {
+        width: SIZE.condition.width,
+        height:
+          SIZE.condition.height + Math.max(1, node.branches.length) * BRANCH_ROW_HEIGHT,
+      };
     case "comment_trivia":
-      return node.isBlankLine ? 24 : 44;
+      return { width: SIZE.comment.width, height: node.isBlankLine ? 24 : SIZE.comment.height };
+    case "function_call":
+      return { width: SIZE.function.width, height: SIZE.function.height };
+    case "portal_jump":
+      return { width: SIZE.portal.width, height: SIZE.portal.height };
+    case "end_terminal":
+      return { width: SIZE.end.width, height: SIZE.end.height };
+    case "raw_block":
+      return { width: SIZE.raw.width, height: SIZE.raw.height };
     default:
-      return COMPACT_HEIGHT;
+      return { width: SIZE.comment.width, height: SIZE.comment.height };
   }
 }
 
@@ -173,6 +303,27 @@ function tagSummary(tags: readonly { key: string; value: string }[]): string {
 
 function isRenderableBeat(node: BeatNode): boolean {
   return !(node.kind === "comment_trivia" && node.isBlankLine);
+}
+
+function containsBeat(
+  nodes: readonly BeatNode[],
+  predicate: (node: BeatNode) => boolean
+): boolean {
+  for (const node of nodes) {
+    if (predicate(node)) {
+      return true;
+    }
+    if (node.kind === "choice_hub") {
+      for (const option of node.options) {
+        if (containsBeat(option.body, predicate)) return true;
+      }
+    } else if (node.kind === "condition") {
+      for (const branch of node.branches) {
+        if (containsBeat(branch.body, predicate)) return true;
+      }
+    }
+  }
+  return false;
 }
 
 /** Nested bodies that hang off per-index handles (options or condition branches). */
@@ -206,55 +357,37 @@ function childGroups(beat: BeatNode): ChildGroup[] {
   return [];
 }
 
-function pushEdge(state: LayoutState, edge: CanvasEdgeSpec): void {
-  if (state.seenEdgeIds.has(edge.id)) {
+function pushEdge(ctx: LayoutCtx, edge: CanvasEdgeSpec): void {
+  if (ctx.seenEdgeIds.has(edge.id)) {
     return;
   }
-  state.seenEdgeIds.add(edge.id);
-  state.edges.push(edge);
+  ctx.seenEdgeIds.add(edge.id);
+  ctx.edges.push(edge);
 }
 
-function place(
-  state: LayoutState,
-  spec: Omit<CanvasNodeSpec, "position">,
-  x: number,
-  y: number,
-  height: number
-): void {
-  state.nodes.push({ ...spec, position: { x, y } });
-  state.placed.set(spec.id, { x, y, height });
-}
-
-function beatNodeSpec(beat: BeatNode): { type: CanvasNodeType; spec: CanvasNodeData; height: number } {
+function beatNodeData(beat: BeatNode): {
+  type: CanvasNodeType;
+  data: CanvasNodeData;
+} {
   const data: CanvasNodeData = { label: "", beatUid: beat.uid };
 
   if (beat.kind === "dialogue_line") {
-    const expressionTag =
-      beat.tags.find((tag) => tag.key === "expression" || tag.key === "expr") ??
-      // DM's bare `Jas [#Smirk]:` form carries the expression as a valueless tag.
-      beat.tags.find((tag) => tag.value.length === 0);
-    // Display-only recovery for `Jas [#Smirk]: line`: the strict speaker regex
-    // cannot see a tag before the colon, so the parsed text still carries `Jas :`.
-    // The AST is untouched, so emission stays byte-verbatim.
-    const derived =
-      beat.speaker.length === 0
-        ? /^([A-Z][A-Za-z0-9_]*)\s*:\s*(.+)$/.exec(beat.text)
-        : null;
-    const speaker = beat.speaker || derived?.[1] || "";
-    const text = derived?.[2]?.trim() || beat.text;
+    const expressionTag = findExpressionTag(beat.tags);
+    const identity = deriveDialogueIdentity(beat);
     return {
       type: "dialogue_line",
-      height: beatHeight(beat),
-      spec: {
+      data: {
         ...data,
-        label: text,
-        speaker,
-        text,
+        label: identity.text,
+        speaker: identity.speaker,
+        text: identity.text,
         expression: expressionTag
           ? expressionTag.value.length > 0
             ? expressionTag.value
             : expressionTag.key
           : undefined,
+        /** Which tag slot holds the expression so canvas edits round-trip it. */
+        expressionTagKey: expressionTag?.key,
         tags: beat.tags
           .filter((tag) => tag !== expressionTag)
           .map((tag) => (tag.value ? `${tag.key}:${tag.value}` : tag.key)),
@@ -266,8 +399,7 @@ function beatNodeSpec(beat: BeatNode): { type: CanvasNodeType; spec: CanvasNodeD
   if (beat.kind === "choice_hub") {
     return {
       type: "choice_hub",
-      height: beatHeight(beat),
-      spec: {
+      data: {
         ...data,
         label: "Choice",
         options: beat.options.map((option, index) => ({
@@ -280,6 +412,7 @@ function beatNodeSpec(beat: BeatNode): { type: CanvasNodeType; spec: CanvasNodeD
           isWired:
             option.body.some(isRenderableBeat) ||
             (option.inlineJumpTarget ?? "").length > 0,
+          optionUid: option.uid,
         })),
       },
     };
@@ -296,8 +429,7 @@ function beatNodeSpec(beat: BeatNode): { type: CanvasNodeType; spec: CanvasNodeD
     }));
     return {
       type: "condition",
-      height: beatHeight(beat),
-      spec: {
+      data: {
         ...data,
         label: branches[0]?.expr || (beat.mode === "random_weight" ? "%" : "if"),
         conditionExpr: branches[0]?.expr,
@@ -309,8 +441,7 @@ function beatNodeSpec(beat: BeatNode): { type: CanvasNodeType; spec: CanvasNodeD
   if (beat.kind === "function_call") {
     return {
       type: "function_call",
-      height: beatHeight(beat),
-      spec: {
+      data: {
         ...data,
         label: beat.rawExpression || beat.callee,
         functionExpr: beat.rawExpression || beat.callee,
@@ -321,113 +452,98 @@ function beatNodeSpec(beat: BeatNode): { type: CanvasNodeType; spec: CanvasNodeD
   if (beat.kind === "portal_jump") {
     return {
       type: "portal_jump",
-      height: beatHeight(beat),
-      spec: { ...data, label: beat.targetRaw, targetRaw: beat.targetRaw },
+      data: { ...data, label: beat.targetRaw, targetRaw: beat.targetRaw },
     };
   }
 
   if (beat.kind === "end_terminal") {
     return {
       type: "end_terminal",
-      height: beatHeight(beat),
-      spec: { ...data, label: beat.hardStop ? "=> END!" : "=> END" },
+      data: { ...data, label: beat.hardStop ? "=> END!" : "=> END" },
     };
   }
 
   if (beat.kind === "raw_block") {
-    return {
-      type: "raw_block",
-      height: beatHeight(beat),
-      spec: { ...data, label: beat.span.rawText.trim() },
-    };
+    return { type: "raw_block", data: { ...data, label: beat.span.rawText.trim() } };
   }
 
-  return {
-    type: "comment",
-    height: beatHeight(beat),
-    spec: { ...data, label: beat.text.trim() },
-  };
+  return { type: "comment", data: { ...data, label: beat.text.trim() } };
 }
 
-/** Places a beat, then stacks its nested groups to the right and centres it. */
-function layoutBeat(
-  state: LayoutState,
+/**
+ * Turns one beat into a layout node, recursing into its fork bodies first so the
+ * parent's lane reservations are based on true subtree extents.
+ */
+function toLayoutNode(
+  ctx: LayoutCtx,
   beat: BeatNode,
-  depth: number,
-  sectionX: number
-): void {
-  const x = sectionX + depth * COLUMN_WIDTH;
-  state.maxDepth = Math.max(state.maxDepth, depth);
-  const ownTop = state.cursorY;
-  const { type, spec, height } = beatNodeSpec(beat);
-  const groups = childGroups(beat).filter((group) =>
-    group.body.some(isRenderableBeat)
+  ownerSection: string
+): LayoutNode {
+  const { type, data } = beatNodeData(beat);
+  const { width, height } = beatSize(beat);
+  ctx.nodes.push({
+    id: beat.uid,
+    type,
+    position: { x: 0, y: 0 },
+    width,
+    height,
+    data: { ...data, ownerSection },
+  });
+
+  const lanes = childGroups(beat).map((group) =>
+    // Keep every fork — an empty `- Option` still reserves its own column so the
+    // writer can type into it without the tree reflowing sideways.
+    group.body.filter(isRenderableBeat).map((b) => toLayoutNode(ctx, b, ownerSection))
   );
 
-  let entryTop: number | null = null;
-  let entryBottom: number | null = null;
-
-  for (const group of groups) {
-    const before = state.cursorY;
-    layoutSequence(state, group.body, depth + 1, sectionX);
-    const entry = group.body.find(isRenderableBeat);
-    const placedEntry = entry ? state.placed.get(entry.uid) : undefined;
-    if (placedEntry) {
-      entryTop = entryTop === null ? placedEntry.y : Math.min(entryTop, placedEntry.y);
-      entryBottom = entryBottom === null
-        ? placedEntry.y + placedEntry.height
-        : Math.max(entryBottom, placedEntry.y + placedEntry.height);
-    }
-    // Empty groups (a fresh `+` insert) still reserve a row so handles never stack.
-    if (!entry) {
-      state.cursorY = Math.max(state.cursorY, before + ROW_HEIGHT + ROW_GAP);
-    }
-  }
-
-  const childrenBottom = state.cursorY;
-  const y =
-    entryTop !== null && entryBottom !== null
-      ? Math.max(ownTop, (entryTop + entryBottom) / 2 - height / 2)
-      : ownTop;
-
-  place(state, { id: beat.uid, type, data: spec }, x, y, height);
-  state.cursorY = Math.max(childrenBottom, y + height + ROW_GAP);
-
-  for (const group of groups) {
-    const entry = group.body.find(isRenderableBeat);
-    if (!entry) {
-      continue;
-    }
-    pushEdge(state, {
-      id: `edge_${beat.uid}_${group.handleId}_${entry.uid}`,
-      source: beat.uid,
-      sourceHandle: group.handleId,
-      target: entry.uid,
-      pillKind: group.pillKind,
-      pillText: group.pillText,
-    });
-  }
+  return { id: beat.uid, width, height, lanes };
 }
 
-/** Top-to-bottom sequence of beats inside one nesting column. */
-function layoutSequence(
-  state: LayoutState,
+/** Sequence wires + per-handle fork wires for one laid-out chain of beats. */
+function wireChain(
+  ctx: LayoutCtx,
   beats: readonly BeatNode[],
-  depth: number,
-  sectionX: number
+  from: string | null,
+  fromHandle?: string,
+  fromPill?: { kind: CanvasPillKind; text: string }
 ): void {
-  let previous: string | null = null;
-  for (const beat of beats.filter(isRenderableBeat)) {
+  const rendered = beats.filter(isRenderableBeat);
+  let previous = from;
+  let first = true;
+
+  for (const beat of rendered) {
     if (previous) {
-      pushEdge(state, {
-        id: `edge_seq_${previous}_${beat.uid}`,
-        source: previous,
-        target: beat.uid,
-        ...(beat.kind === "function_call" ? { pillKind: "DO" as const } : {}),
+      if (first && fromHandle && fromPill) {
+        pushEdge(ctx, {
+          id: `edge_${previous}_${fromHandle}_${beat.uid}`,
+          source: previous,
+          sourceHandle: fromHandle,
+          target: beat.uid,
+          pillKind: fromPill.kind,
+          pillText: fromPill.text,
+        });
+      } else {
+        pushEdge(ctx, {
+          id: `edge_seq_${previous}_${beat.uid}`,
+          source: previous,
+          target: beat.uid,
+          ...(beat.kind === "function_call" ? { pillKind: "DO" as const } : {}),
+        });
+      }
+    }
+    for (const group of childGroups(beat)) {
+      const groupBeats = group.body.filter(isRenderableBeat);
+      if (groupBeats.length === 0) {
+        continue;
+      }
+      // Each fork's body is its own recursive chain, wired from its index handle.
+      wireChain(ctx, groupBeats, beat.uid, group.handleId, {
+        kind: group.pillKind,
+        text: group.pillText,
       });
     }
-    layoutBeat(state, beat, depth, sectionX);
     previous = beat.uid;
+    first = false;
   }
 }
 
@@ -457,53 +573,79 @@ function findOptionOwner(
   return found;
 }
 
-/** Cross-section `=> target` wires, including inline jump options. */
+/**
+ * Cross-section `=> target` wires, including inline jump options. Each jump gets
+ * its own routing channel x so parallel long jumps never share a corridor.
+ */
 function buildJumpEdges(
   file: ScriptFileAST,
-  state: LayoutState
+  ctx: LayoutCtx,
+  sectionChannels: Map<string, { x: number; used: number }>
 ): void {
   for (const edge of file.edges) {
     if (edge.kind !== "jump") {
       continue;
     }
     const targetId = titleNodeId(edge.targetUid);
-    if (!state.placed.has(targetId)) {
+    const targetBox = ctx.boxes.get(targetId);
+    if (!targetBox) {
       continue;
     }
     const pillText = `=> ${edge.targetUid.split("::")[1] ?? ""}`.trim();
-    if (state.placed.has(edge.sourceUid)) {
-      pushEdge(state, {
-        id: `wire_${edge.id}`,
-        source: edge.sourceUid,
-        target: targetId,
-        pillKind: "JUMP",
-        pillText,
-      });
+
+    let sourceId: string | null = null;
+    let sourceHandle: string | undefined;
+    if (ctx.boxes.has(edge.sourceUid)) {
+      sourceId = edge.sourceUid;
+    } else {
+      for (const section of file.sections) {
+        const owner = findOptionOwner(section, edge.sourceUid);
+        if (owner) {
+          sourceId = owner.hubUid;
+          sourceHandle = owner.handleId;
+          break;
+        }
+      }
+    }
+    if (!sourceId || !ctx.boxes.has(sourceId)) {
       continue;
     }
-    // Choice options are rows, not nodes: jump from the owning hub's option handle.
-    for (const section of file.sections) {
-      const owner = findOptionOwner(section, edge.sourceUid);
-      if (!owner) {
-        continue;
-      }
-      pushEdge(state, {
-        id: `wire_${edge.id}`,
-        source: owner.hubUid,
-        sourceHandle: owner.handleId,
-        target: targetId,
-        pillKind: "JUMP",
-        pillText,
-      });
-    }
+
+    // Corridor lives to the right of both sections so it never cuts through cards.
+    const sourceBox = ctx.boxes.get(sourceId)!;
+    const channel = sectionChannels.get(edge.targetUid) ?? {
+      x:
+        Math.max(
+          targetBox.x + targetBox.width,
+          sourceBox.x + sourceBox.width
+        ) + JUMP_CHANNEL_OFFSET,
+      used: 0,
+    };
+    channel.used += 1;
+    const channelX = channel.x + (channel.used - 1) * JUMP_CHANNEL_WIDTH;
+    sectionChannels.set(edge.targetUid, channel);
+
+    pushEdge(ctx, {
+      id: `wire_${edge.id}`,
+      source: sourceId,
+      ...(sourceHandle ? { sourceHandle } : {}),
+      target: targetId,
+      pillKind: "JUMP",
+      pillText,
+      isLongJump: true,
+      channelX,
+    });
   }
 }
 
 /**
  * Renders every section of `file` as a fully expanded dialogue tree: speaker
- * lines, tags, choice options, condition branches and nested bodies. Choice
+ * lines, tags, choice options, condition branches and nested bodies. Each section
+ * is one lane: its `~ title` header on top and the beat sequence descending
+ * underneath it, with every fork opening a labelled lane to the right. Choice
  * options and condition branches each get a dedicated, index-stable source
- * handle (`option-<n>` / `branch-<n>`) so wires never stack on the first one.
+ * handle (`option-<n>` / `branch-<n>`) so wires never stack on the first one,
+ * and every card is placed from a recursive subtree box so nothing overlaps.
  */
 export function buildCanvasGraph(
   file: ScriptFileAST | null,
@@ -512,62 +654,101 @@ export function buildCanvasGraph(
   const collapsed = options.collapsedSections ?? new Set<string>();
   const origin = options.origin ?? { x: 40, y: 40 };
   if (!file) {
-    return { nodes: [], edges: [] };
+    return { nodes: [], edges: [], bounds: { x: 0, y: 0, width: 0, height: 0 } };
   }
 
-  const state: LayoutState = {
+  const ctx: LayoutCtx = {
     nodes: [],
     edges: [],
     seenEdgeIds: new Set<string>(),
-    placed: new Map<string, Placed>(),
-    cursorY: origin.y,
-    maxDepth: 0,
+    boxes: new Map<string, PlacedBox>(),
   };
+  const sectionChannels = new Map<string, { x: number; used: number }>();
+
   let sectionX = origin.x;
+  // Layout nodes are pushed top-down while the tree is walked, so positions are
+  // patched from the boxes the layout engine returns, afterwards.
+  const pending: { id: string; box: PlacedBox }[] = [];
 
   for (const section of file.sections) {
     const isExpanded = !collapsed.has(section.uid);
-    state.cursorY = origin.y;
-    state.maxDepth = 0;
 
-    place(
-      state,
-      {
-        id: titleNodeId(section.uid),
-        type: "title",
-        data: {
-          label: section.title,
-          title: section.title,
-          sectionTitle: section.title,
-          beatUid: section.uid,
-          beatCount: section.body.filter(isRenderableBeat).length,
-          isExpanded,
-        },
+    ctx.nodes.push({
+      id: titleNodeId(section.uid),
+      type: "title",
+      position: { x: sectionX, y: origin.y },
+      width: SIZE.title.width,
+      height: SIZE.title.height,
+      data: {
+        label: section.title,
+        title: section.title,
+        sectionTitle: section.title,
+        beatUid: section.uid,
+        beatCount: section.body.filter(isRenderableBeat).length,
+        isExpanded,
+        isStart: section.title === "start",
+        ownerSection: section.uid,
       },
-      sectionX,
-      origin.y,
-      TITLE_HEIGHT
-    );
+    });
+    pending.push({
+      id: titleNodeId(section.uid),
+      box: { x: sectionX, y: origin.y, width: SIZE.title.width, height: SIZE.title.height },
+    });
 
+    const beats = section.body.filter(isRenderableBeat);
+    const chain: LayoutNode[] = [];
     if (isExpanded) {
-      const beats = section.body.filter(isRenderableBeat);
+      for (const beat of beats) {
+        chain.push(toLayoutNode(ctx, beat, section.uid));
+      }
       const first = beats[0];
       if (first) {
-        pushEdge(state, {
+        pushEdge(ctx, {
           id: `edge_title_${section.uid}_${first.uid}`,
           source: titleNodeId(section.uid),
           target: first.uid,
         });
       }
-      layoutSequence(state, beats, 1, sectionX);
+      wireChain(ctx, beats, null);
     }
 
-    sectionX += (state.maxDepth + 1) * COLUMN_WIDTH + SECTION_GAP;
+    // Header on top, sequence descending directly below it in the same column,
+    // so a section reads top-to-bottom like the screenplay it stands for.
+    const laid = layoutChain(
+      chain,
+      sectionX,
+      origin.y + SIZE.title.height + SEQUENCE_GAP_Y
+    );
+
+    for (const [id, box] of laid.boxes) {
+      if (isStubKey(id)) {
+        continue;
+      }
+      pending.push({ id, box });
+    }
+    const right = Math.max(
+      sectionX + SIZE.title.width,
+      laid.extent.x + laid.extent.width
+    );
+    sectionChannels.set(section.uid, { x: right + JUMP_CHANNEL_OFFSET, used: 0 });
+    // Sections advance by their true subtree width, keeping lanes apart.
+    sectionX = right + SECTION_GAP;
   }
 
-  buildJumpEdges(file, state);
+  const index = new Map(ctx.nodes.map((node) => [node.id, node]));
+  const placed: PlacedBox[] = [];
+  for (const { id, box } of pending) {
+    const node = index.get(id);
+    if (node) {
+      node.position = { x: box.x, y: box.y };
+      placed.push(box);
+    }
+  }
+  ctx.boxes = new Map(pending.map(({ id, box }) => [id, box]));
 
-  return { nodes: state.nodes, edges: state.edges };
+  buildJumpEdges(file, ctx, sectionChannels);
+
+  return { nodes: ctx.nodes, edges: ctx.edges, bounds: boundsOf(placed) };
 }
 
 /**
@@ -603,3 +784,147 @@ export function findNodeUidForBeat(
   }
   return found;
 }
+
+/* ------------------------------------------------------------------ TOC --- */
+
+export type TocEntryKind =
+  | "dialogue"
+  | "choice"
+  | "condition"
+  | "function"
+  | "jump"
+  | "end"
+  | "comment"
+  | "raw";
+
+export interface TocEntry {
+  /** Canvas node id the panel teleports the camera to. */
+  nodeId: string;
+  kind: TocEntryKind;
+  label: string;
+  /** Secondary line: expression tags, branch counts, guard conditions. */
+  detail?: string;
+  ownerSection: string;
+}
+
+export interface TocSection {
+  /** Canvas id of the section header card (`~ title`). */
+  nodeId: string;
+  sectionUid: string;
+  title: string;
+  isStart: boolean;
+  beatCount: number;
+  entries: TocEntry[];
+}
+
+function truncate(text: string, max = 64): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
+function tocEntryFor(beat: BeatNode, ownerSection: string): TocEntry | null {
+  const base = { nodeId: beat.uid, ownerSection };
+  switch (beat.kind) {
+    case "dialogue_line": {
+      const identity = deriveDialogueIdentity(beat);
+      const detail = beat.tags
+        .map((tag) => (tag.value ? `#${tag.key}:${tag.value}` : `#${tag.key}`))
+        .join(" ");
+      return {
+        ...base,
+        kind: "dialogue",
+        label: `${identity.speaker || "Narrator"}: ${truncate(identity.text, 52)}`,
+        ...(detail ? { detail } : {}),
+      };
+    }
+    case "choice_hub":
+      return {
+        ...base,
+        kind: "choice",
+        label: `◆ Choice: ${beat.options.map((o) => truncate(o.text, 22)).join(" / ")}`,
+        detail: `${beat.options.length} option${beat.options.length === 1 ? "" : "s"}`,
+      };
+    case "condition": {
+      const keywords = beat.branches.map((branch) =>
+        branch.branchKind === "random_weight" ? "%" : branch.branchKind
+      );
+      return {
+        ...base,
+        kind: "condition",
+        label: `◇ ${beat.branches[0]?.conditionExpr || beat.mode}`.slice(0, 72),
+        detail: keywords.join(" / "),
+      };
+    }
+    case "function_call":
+      return {
+        ...base,
+        kind: "function",
+        label: `ƒ ${truncate(beat.rawExpression || beat.callee, 58)}`,
+      };
+    case "portal_jump":
+      return { ...base, kind: "jump", label: `➔ ${beat.targetRaw}` };
+    case "end_terminal":
+      return {
+        ...base,
+        kind: "end",
+        label: beat.hardStop ? "■ END! (hard stop)" : "■ END",
+      };
+    case "comment_trivia":
+      return { ...base, kind: "comment", label: `# ${truncate(beat.text, 56)}` };
+    case "raw_block":
+      return { ...base, kind: "raw", label: `⬛ ${truncate(beat.span.rawText, 56)}` };
+    default:
+      return null;
+  }
+}
+
+/**
+ * Writer-facing table of contents for the open file: one collapsible block per
+ * `~ section`, listing its top-level beats (dialogue lines, choice hubs,
+ * condition gates, jumps and terminals) with the canvas node id each entry
+ * teleports to. Pure and React-free so the panel and its tests share one source.
+ */
+export function buildTableOfContents(file: ScriptFileAST | null): TocSection[] {
+  if (!file) {
+    return [];
+  }
+  const flatten = (
+    beats: readonly BeatNode[],
+    ownerSection: string,
+    out: TocEntry[]
+  ): void => {
+    for (const beat of beats) {
+      if (!isRenderableBeat(beat)) {
+        continue;
+      }
+      const entry = tocEntryFor(beat, ownerSection);
+      if (entry) {
+        out.push(entry);
+      }
+      // Nested bodies (choice options, if/elif/else branches) contain real beats
+      // that exist as canvas nodes, so they must be teleportable from the TOC.
+      if (beat.kind === "choice_hub") {
+        for (const option of beat.options) {
+          flatten(option.body, ownerSection, out);
+        }
+      } else if (beat.kind === "condition") {
+        for (const branch of beat.branches) {
+          flatten(branch.body, ownerSection, out);
+        }
+      }
+    }
+  };
+  return file.sections.map((section) => {
+    const entries: TocEntry[] = [];
+    flatten(section.body, section.uid, entries);
+    return {
+      nodeId: titleNodeId(section.uid),
+      sectionUid: section.uid,
+      title: section.title,
+      isStart: section.title === "start",
+      beatCount: entries.length,
+      entries,
+    };
+  });
+}
+

@@ -22,12 +22,19 @@ import { WhiteboardCanvas } from "./studio/whiteboard/WhiteboardCanvas";
 import { ScriptSheetDrawer } from "./studio/screenplay/ScriptSheetDrawer";
 import type { QuickInsertKind } from "./studio/whiteboard/nodes/CustomNodes";
 import {
+  addBeatTag,
   appendChoiceOption,
   appendConditionBranch,
+  editChoiceOptionText,
+  editCommentText,
+  editDialogueBeat,
+  editPortalTarget,
   findBeatInFile,
   insertBeatAfter,
+  removeBeatTag,
   removeConditionBranch,
   revertBeat,
+  setBeatExpression,
   updateBeatText,
   updateBranchCondition,
   updateFunctionCall,
@@ -130,6 +137,75 @@ export function App() {
     },
     [project, activeFileId]
   );
+
+  /**
+   * Runs one pure beat mutation against the open file. Returning the same object
+   * when nothing changed keeps React from re-rendering the whole canvas, and the
+   * new AST immediately re-emits the local `.dialogue` draft (Split / Diff /
+   * Script Sheet) without any GitHub write.
+   */
+  const patchActiveFile = useCallback(
+    (mutate: (file: ScriptFileAST) => ScriptFileAST) => {
+      if (!project || !activeFileId) return;
+      const file = project.files[activeFileId];
+      if (!file) return;
+      const next = mutate(file);
+      if (next === file) return;
+      setProject({
+        ...project,
+        files: { ...project.files, [activeFileId]: next },
+      });
+    },
+    [project, activeFileId]
+  );
+
+  const handleEditDialogue = useCallback(
+    (beatUid: string, patch: { speaker?: string; text?: string }) =>
+      patchActiveFile((file) => editDialogueBeat(file, beatUid, patch)),
+    [patchActiveFile]
+  );
+  const handleEditExpression = useCallback(
+    (beatUid: string, expression: string) =>
+      patchActiveFile((file) => setBeatExpression(file, beatUid, expression)),
+    [patchActiveFile]
+  );
+  const handleAddBeatTag = useCallback(
+    (beatUid: string, key: string, value: string) =>
+      patchActiveFile((file) => addBeatTag(file, beatUid, key, value)),
+    [patchActiveFile]
+  );
+  const handleRemoveBeatTag = useCallback(
+    (beatUid: string, tagKey: string) =>
+      patchActiveFile((file) => removeBeatTag(file, beatUid, tagKey)),
+    [patchActiveFile]
+  );
+  const handleEditChoiceOption = useCallback(
+    (hubUid: string, optionUid: string, text: string) =>
+      patchActiveFile((file) =>
+        editChoiceOptionText(file, hubUid, optionUid, text)
+      ),
+    [patchActiveFile]
+  );
+  const handleEditPortalTarget = useCallback(
+    (beatUid: string, targetRaw: string) =>
+      patchActiveFile((file) => editPortalTarget(file, beatUid, targetRaw)),
+    [patchActiveFile]
+  );
+  const handleEditComment = useCallback(
+    (beatUid: string, text: string) =>
+      patchActiveFile((file) => editCommentText(file, beatUid, text)),
+    [patchActiveFile]
+  );
+
+  /** Combobox sources for the inline speaker + expression editors. */
+  const knownSpeakers = useMemo(
+    () => (schema ? schema.characters.map((c) => c.speaker) : []),
+    [schema]
+  );
+  const knownExpressions = useMemo(() => {
+    if (!schema) return [];
+    return [...new Set(schema.characters.flatMap((c) => c.allowedExpressions))];
+  }, [schema]);
 
   const handleQuickInsert = useCallback(
     (sourceNodeId: string, kind: QuickInsertKind) => {
@@ -586,7 +662,11 @@ export function App() {
                       fileName,
                       repoPath,
                       baseBlobSha: null,
-                      rawText: "~ start\nNarrator: New scene.\n=> END\n",
+                      // Tab-indented body: this dialect scopes beats to a `~ title`
+                      // by indentation, so unindented lines would land in the file
+                      // preamble and the canvas would spawn a header with nothing
+                      // under it.
+                      rawText: "~ start\n\tNarrator: New scene.\n\t=> END\n",
                       baselineText: "",
                     });
                     setProject({
@@ -613,6 +693,15 @@ export function App() {
                     conditionHints={conditionHints}
                     onReplaceFunction={handleReplaceFunctionCall}
                     onJumpPortal={handleJumpPortal}
+                    onEditDialogue={handleEditDialogue}
+                    onEditExpression={handleEditExpression}
+                    onAddBeatTag={handleAddBeatTag}
+                    onRemoveBeatTag={handleRemoveBeatTag}
+                    onEditChoiceOption={handleEditChoiceOption}
+                    onEditPortalTarget={handleEditPortalTarget}
+                    onEditComment={handleEditComment}
+                    knownSpeakers={knownSpeakers}
+                    knownExpressions={knownExpressions}
                     onTestStoryLogic={() => setSimulatorOpen((p) => !p)}
                   />
                 )}

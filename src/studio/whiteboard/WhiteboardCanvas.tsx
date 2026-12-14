@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   BackgroundVariant,
+  getNodesBounds,
   MiniMap,
   ReactFlow,
   ReactFlowProvider,
@@ -13,7 +14,8 @@ import {
 import "@xyflow/react/dist/style.css";
 import type { ScriptFileAST } from "@core/ast/narrative-ast";
 import type { ReflectedFunction } from "@core/ast/schema-contract";
-import { buildCanvasGraph, type CanvasEdgeSpec } from "./canvas-graph";
+import { buildTableOfContents, buildCanvasGraph, type CanvasEdgeSpec } from "./canvas-graph";
+import { TableOfContentsPanel } from "./TableOfContentsPanel";
 import {
   studioNodeTypes,
   type QuickInsertKind,
@@ -22,6 +24,7 @@ import {
 import { studioEdgeTypes, type TransitionEdgeData } from "./edges/TransitionEdge";
 import { GameFunctionsDock } from "./function-dock/GameFunctionsDock";
 import { FunctionParamConfigurator } from "./function-dock/FunctionParamConfigurator";
+import { FIT_ZOOM_MAX, fitZoomForBounds } from "./tree-layout";
 import { parseCallExpression } from "@core/reflection/typed-params";
 
 export interface WhiteboardCanvasProps {
@@ -54,12 +57,51 @@ export interface WhiteboardCanvasProps {
   conditionHints?: readonly string[];
   onJumpPortal?: (targetRaw: string) => void;
   onTestStoryLogic: () => void;
+
+  /* ----------------------- inline dialogue block editing ------------------- */
+
+  /** Speaker and/or prose of a dialogue/narration card. */
+  onEditDialogue?: (
+    beatUid: string,
+    patch: { speaker?: string; text?: string }
+  ) => void;
+  onEditExpression?: (beatUid: string, expression: string) => void;
+  onAddBeatTag?: (beatUid: string, key: string, value: string) => void;
+  onRemoveBeatTag?: (beatUid: string, tagKey: string) => void;
+  onEditChoiceOption?: (hubUid: string, optionUid: string, text: string) => void;
+  onEditPortalTarget?: (beatUid: string, targetRaw: string) => void;
+  onEditComment?: (beatUid: string, text: string) => void;
+  /** `Name:` values to suggest in the speaker combobox. */
+  knownSpeakers?: readonly string[];
+  /** Portrait expressions to suggest in the expression pill. */
+  knownExpressions?: readonly string[];
 }
 
 /** Deep enough that `Fit View` can show a whole multi-section tree at once. */
 const ZOOM_MIN = 0.1;
 const ZOOM_MAX = 2.0;
 const ZOOM_STEP = 1.25;
+/**
+ * Auto-fit on open/new file never blows cards past 1.0. For a genuinely huge
+ * tree it may go below `FIT_ZOOM_MIN`: framing every card beats parking
+ * sections off-screen behind a readability floor.
+ */
+const AUTO_FIT_OPTIONS = {
+  padding: 0.12,
+  includeHiddenNodes: false,
+  minZoom: ZOOM_MIN,
+  maxZoom: FIT_ZOOM_MAX,
+  duration: 380,
+} as const;
+/**
+ * Width the glass left rail (Game Functions + Table of Contents) steals from
+ * the canvas: `left-4` (16px) + 300px panel + a 16px breathing gutter.
+ */
+const RAIL_INSET = 332;
+/** Teleporting from the table of contents never zooms below this. */
+const TOC_MIN_ZOOM = 0.85;
+/** How long a teleport target stays ringed. */
+const FLASH_MS = 900;
 
 function clampZoom(value: number): number {
   return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, value));
@@ -160,16 +202,82 @@ function WhiteboardCanvasInner({
   conditionHints,
   onJumpPortal,
   onTestStoryLogic,
+  onEditDialogue,
+  onEditExpression,
+  onAddBeatTag,
+  onRemoveBeatTag,
+  onEditChoiceOption,
+  onEditPortalTarget,
+  onEditComment,
+  knownSpeakers,
+  knownExpressions,
 }: WhiteboardCanvasProps) {
-  const { screenToFlowPosition, fitView, zoomTo, getZoom } = useReactFlow();
+  const { screenToFlowPosition, zoomTo, getZoom, setCenter, setViewport } =
+    useReactFlow();
   const { zoom } = useViewport();
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
+  const flashTimer = useRef<number | null>(null);
+  /** Latest laid-out nodes, so `frameGraph` works from camera-only callbacks. */
+  const graphNodesRef = useRef<Node<StudioNodeData>[]>([]);
+
+  /**
+   * Frame the whole tree in the canvas area that is *not* covered by the glass
+   * left rail (Game Functions + Table of Contents). Plain `fitView` centres on
+   * the full pane, which slides the first section's cards under the overlay and
+   * makes their buttons unclickable (the rail eats the pointer events).
+   */
+  const frameGraph = useCallback(
+    (duration = 380) => {
+      const host = canvasHostRef.current;
+      const nodes = graphNodesRef.current;
+      if (!host || nodes.length === 0) {
+        return;
+      }
+      const { width: hostW, height: hostH } = host.getBoundingClientRect();
+      // Only desktop-wide canvases can afford to park the tree right of the
+      // rail; on phones/tablets the rail is a drawer and centring wins.
+      const inset = hostW >= 900 ? RAIL_INSET : 0;
+      const areaW = Math.max(240, hostW - inset);
+      const bounds = getNodesBounds(nodes);
+      const zoom = fitZoomForBounds(bounds, { width: areaW, height: hostH }, 0.12);
+      void setViewport(
+        {
+          x: inset + areaW / 2 - (bounds.x + bounds.width / 2) * zoom,
+          y: hostH / 2 - (bounds.y + bounds.height / 2) * zoom,
+          zoom,
+        },
+        { duration }
+      );
+    },
+    [setViewport]
+  );
   const [toolMode, setToolMode] = useState<"select" | "pan">("select");
+  /**
+   * On narrow canvases (< 90px of usable room lost is worse than the panels
+   * themselves) the rail is collapsed to a chip, so cards stay clickable and
+   * `frameGraph` can use the whole pane again. Writers can still pull it up.
+   */
+  const [railNarrow, setRailNarrow] = useState(false);
+  const [railForced, setRailForced] = useState(false);
+  useEffect(() => {
+    const host = canvasHostRef.current;
+    if (!host) {
+      return;
+    }
+    const measure = () => setRailNarrow(host.getBoundingClientRect().width < 900);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, []);
   const [spacePressed, setSpacePressed] = useState(false);
   const [stickyNotes, setStickyNotes] = useState<Node<StudioNodeData>[]>([]);
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(
     () => new Set()
   );
+  /** Beat the writer teleported to: ringed briefly, then marked active. */
+  const [flashNodeId, setFlashNodeId] = useState<string | null>(null);
+  const [activeNodeId, setActiveNodeId] = useState<string | null>(null);
 
   /**
    * Live HTML5 drag-and-drop state. `dropHint` is the glowing insertion hairline
@@ -208,7 +316,7 @@ function WhiteboardCanvasInner({
         setSpacePressed(true);
       } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "l") {
         e.preventDefault();
-        void fitView({ duration: 420, padding: 0.12 });
+        frameGraph();
       } else if ((e.metaKey || e.ctrlKey) && (e.key === "=" || e.key === "+")) {
         e.preventDefault();
         void zoomTo(clampZoom(getZoom() * ZOOM_STEP), { duration: 160 });
@@ -231,7 +339,7 @@ function WhiteboardCanvasInner({
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [fitView, zoomTo, getZoom]);
+  }, [frameGraph, zoomTo, getZoom]);
 
   const toggleSection = useCallback((sectionUid: string) => {
     setCollapsedSections((prev) => {
@@ -249,17 +357,121 @@ function WhiteboardCanvasInner({
     () => buildCanvasGraph(activeFile, { collapsedSections }),
     [activeFile, collapsedSections]
   );
+  graphNodesRef.current = graph.nodes;
+
+  const tocSections = useMemo(
+    () => buildTableOfContents(activeFile),
+    [activeFile]
+  );
+
+  /**
+   * Opening (or creating) a file frames its dialogue tree instead of leaving the
+   * camera where the previous file was. The zoom is clamped to 0.65–1.0 by the
+   * layout contract, so a fresh 3-beat script lands readable and centred rather
+   * than microscopic or blown up.
+   */
+  const fileId = activeFile?.fileId ?? null;
+  useEffect(() => {
+    if (!fileId || graph.nodes.length === 0) {
+      return;
+    }
+    // React Flow needs one frame to register the new node dimensions.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => frameGraph());
+    });
+    return () => cancelAnimationFrame(frame);
+    // Only on file switches: beat-level edits relayout in place.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fileId, frameGraph]);
+
+  useEffect(
+    () => () => {
+      if (flashTimer.current !== null) {
+        window.clearTimeout(flashTimer.current);
+      }
+    },
+    []
+  );
+
+  /**
+   * TOC navigation: pan + zoom the camera onto a card, ring it for a moment and
+   * mark it active in the outline. Collapsed sections expand first so the target
+   * node actually exists on the canvas.
+   */
+  const handleTocSelect = useCallback(
+    ({ nodeId, sectionUid }: { nodeId: string; sectionUid: string }) => {
+      if (collapsedSections.has(sectionUid)) {
+        setCollapsedSections((prev) => {
+          const next = new Set(prev);
+          next.delete(sectionUid);
+          return next;
+        });
+      }
+      const spec = graph.nodes.find((node) => node.id === nodeId);
+      if (!spec) {
+        return;
+      }
+      const zoom = Math.max(getZoom(), TOC_MIN_ZOOM);
+      void setCenter(
+        spec.position.x + spec.width / 2,
+        spec.position.y + spec.height / 2,
+        { zoom, duration: 350 }
+      );
+      setActiveNodeId(nodeId);
+      setFlashNodeId(nodeId);
+      if (flashTimer.current !== null) {
+        window.clearTimeout(flashTimer.current);
+      }
+      flashTimer.current = window.setTimeout(() => {
+        setFlashNodeId(null);
+        flashTimer.current = null;
+      }, FLASH_MS);
+    },
+    [collapsedSections, graph.nodes, getZoom, setCenter]
+  );
+
+  /** Keeps the outline honest when the writer pans or picks a card by hand. */
+  const syncActiveFromCamera = useCallback(() => {
+    const host = canvasHostRef.current;
+    if (!host || graph.nodes.length === 0) {
+      return;
+    }
+    const rect = host.getBoundingClientRect();
+    // Flow coordinate sitting under the middle of the viewport.
+    const focus = screenToFlowPosition({
+      x: rect.left + rect.width / 2,
+      y: rect.top + rect.height / 2,
+    });
+    let best: { id: string; distance: number } | null = null;
+    for (const spec of graph.nodes) {
+      const cx = spec.position.x + spec.width / 2;
+      const cy = spec.position.y + spec.height / 2;
+      const distance = Math.hypot(cx - focus.x, cy - focus.y);
+      if (!best || distance < best.distance) {
+        best = { id: spec.id, distance };
+      }
+    }
+    if (best) {
+      setActiveNodeId(best.id);
+    }
+  }, [graph.nodes, screenToFlowPosition]);
 
   const { nodes, edges } = useMemo(() => {
     const decorated: Node<StudioNodeData>[] = graph.nodes.map((spec) => ({
       id: spec.id,
       type: spec.type,
       position: spec.position,
+      // The layout engine measured this card, so the DOM gets exactly that box.
+      // Nothing can grow past its reserved footprint (cards clip), which is what
+      // keeps the anti-spaghetti guarantee true on screen, not just in theory.
+      width: spec.width,
+      height: spec.height,
       // Dialogue layout is derived from the AST, so beats stay put while the
       // writer drags the canvas itself; only notes are free-floating.
       draggable: spec.type === "sticky_note",
       data: {
         ...spec.data,
+        isHighlighted: flashNodeId === spec.id,
         onOpenScriptSheet,
         onQuickInsert,
         onToggleSection: toggleSection,
@@ -269,6 +481,16 @@ function WhiteboardCanvasInner({
         onRemoveBranch: onRemoveConditionBranch,
         onEditBranchCondition: onEditConditionBranch,
         conditionHints,
+        onEditDialogue,
+        onEditExpression,
+        onAddBeatTag,
+        onRemoveBeatTag,
+        onEditChoiceOption,
+        onEditPortalTarget,
+        onEditComment,
+        onEditFunctionExpr: onReplaceFunction,
+        knownSpeakers,
+        knownExpressions,
         onConfigureFunction: (nodeId: string) => {
           const spec = graph.nodes.find((n) => n.id === nodeId);
           const expr = String(spec?.data.functionExpr ?? "");
@@ -319,6 +541,10 @@ function WhiteboardCanvasInner({
           ...(spec.pillKind ? { pillKind: spec.pillKind } : {}),
           ...(spec.pillText ? { pillText: spec.pillText } : {}),
           ...(spec.isConvergence ? { isConvergence: true } : {}),
+          // Cross-section jumps get an orthogonal corridor route instead of a
+          // bezier that would cut straight through the cards in between.
+          ...(spec.isLongJump ? { isLongJump: true } : {}),
+          ...(spec.channelX !== undefined ? { channelX: spec.channelX } : {}),
           onDropFunction: (
             sourceId: string,
             fnJson: string,
@@ -361,6 +587,16 @@ function WhiteboardCanvasInner({
     conditionHints,
     reflectedFunctions,
     onJumpPortal,
+    flashNodeId,
+    onEditDialogue,
+    onEditExpression,
+    onAddBeatTag,
+    onRemoveBeatTag,
+    onEditChoiceOption,
+    onEditPortalTarget,
+    onEditComment,
+    knownSpeakers,
+    knownExpressions,
     toggleSection,
   ]);
 
@@ -387,8 +623,8 @@ function WhiteboardCanvasInner({
   }, [zoomTo, getZoom]);
 
   const handleFit = useCallback(() => {
-    void fitView({ duration: 420, padding: 0.12 });
-  }, [fitView]);
+    frameGraph(420);
+  }, [frameGraph]);
 
   const isPanning = toolMode === "pan" || spacePressed;
 
@@ -524,11 +760,49 @@ function WhiteboardCanvasInner({
         />
       )}
 
-      <GameFunctionsDock
-        functions={reflectedFunctions}
-        stateSingletons={stateSingletons}
-        onDragStartFunction={() => undefined}
-      />
+      {/*
+        Left rail: the GAME FUNCTIONS tray on top and the scrollable table of
+        contents directly beneath it, sharing one glass card width so the writer
+        always has navigation in the same place. On narrow canvases it collapses
+        to a chip so it never sits on top of the dialogue cards.
+      */}
+      {railNarrow && !railForced ? (
+        <button
+          type="button"
+          data-testid="mss-rail-toggle"
+          aria-label="Show tools and contents"
+          onClick={() => setRailForced(true)}
+          className="mss-pill absolute left-4 top-4 z-20 px-2.5 py-1 text-xs font-medium"
+        >
+          ☰ Tools & Contents
+        </button>
+      ) : (
+        <div className="pointer-events-none absolute left-4 top-4 z-20 flex w-[300px] max-w-[calc(100vw-3rem)] flex-col gap-2 [&>*]:pointer-events-auto">
+          {railNarrow && (
+            <button
+              type="button"
+              data-testid="mss-rail-close"
+              aria-label="Hide tools and contents"
+              onClick={() => setRailForced(false)}
+              className="mss-pill self-start px-2 py-0.5 text-[11px]"
+            >
+              ✕ Hide panels
+            </button>
+          )}
+          <GameFunctionsDock
+            inline
+            functions={reflectedFunctions}
+            stateSingletons={stateSingletons}
+            onDragStartFunction={() => undefined}
+          />
+          <TableOfContentsPanel
+            sections={tocSections}
+            activeNodeId={activeNodeId}
+            isSectionExpanded={(sectionUid) => !collapsedSections.has(sectionUid)}
+            onSelect={handleTocSelect}
+          />
+        </div>
+      )}
 
       <ReactFlow
         nodes={nodes}
@@ -552,6 +826,11 @@ function WhiteboardCanvasInner({
         panOnScroll={!isPanning}
         panActivationKeyCode="Space"
         selectionOnDrag={false}
+        // Beat cards are AST-derived and hold inline text editors: Backspace must
+        // never delete a block while the writer is typing.
+        deleteKeyCode={null}
+        onMoveEnd={syncActiveFromCamera}
+        onNodeClick={(_event, node) => setActiveNodeId(node.id)}
         minZoom={ZOOM_MIN}
         maxZoom={ZOOM_MAX}
         defaultEdgeOptions={{ type: "transition" }}
@@ -559,7 +838,7 @@ function WhiteboardCanvasInner({
         nodesConnectable={false}
         elementsSelectable
         fitView
-        fitViewOptions={{ padding: 0.12, includeHiddenNodes: false }}
+        fitViewOptions={{ ...AUTO_FIT_OPTIONS, duration: 320 }}
         proOptions={{ hideAttribution: true }}
       >
         {zoom >= 0.45 && (
@@ -632,6 +911,21 @@ function WhiteboardCanvasInner({
           className="mss-pill px-2.5 py-1 text-xs font-medium"
         >
           ⤢ Fit View
+        </button>
+        <button
+          type="button"
+          aria-label="Tidy dialogue tree layout"
+          title="Re-apply the deterministic tree layout and frame it"
+          data-testid="mss-tidy-layout"
+          onClick={() => {
+            setCollapsedSections(new Set());
+            requestAnimationFrame(() =>
+              requestAnimationFrame(() => frameGraph())
+            );
+          }}
+          className="mss-pill px-2.5 py-1 text-xs font-medium"
+        >
+          ✦ Tidy Layout
         </button>
         <button
           type="button"

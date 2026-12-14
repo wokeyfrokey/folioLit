@@ -4,12 +4,14 @@ import type {
   ChoiceOptionModel,
   ConditionBranch,
   ConditionNode,
+  DialogueLineNode,
   NarrativeProjectAST,
   ScriptFileAST,
   TitleSectionNode,
 } from "@core/ast/narrative-ast";
 import { createSyntheticSpan, markSpanDirty } from "@core/ast/source-span";
 import { driverRegistry } from "@core/registry/driver-registry";
+import { deriveDialogueIdentity, findExpressionTag } from "./canvas-graph";
 
 /**
  * Pure, index-safe CST mutations used by the whiteboard's `+` affordances.
@@ -395,6 +397,290 @@ export function updateFunctionCall(
         rawExpression,
         span: { ...node.span, rawText: rawExpression, dirty: true },
       };
+    })
+  );
+  return changed ? commit(file, sections) : file;
+}
+
+/**
+ * Inline dialogue-block editing (whiteboard-first authoring).
+ *
+ * `updateBeatText` already rewrites prose, but a writer editing a card needs the
+ * *whole* beat: who speaks, which expression/tag, which option label. Every
+ * helper here marks the beat's span dirty so the lossless emitter re-compiles
+ * just that line, keeping untouched lines byte-for-byte identical, and returns a
+ * new `ScriptFileAST` so Split View, Debug Diff and the Script Sheet drawer all
+ * re-derive the local `.dialogue` draft immediately — still nothing to GitHub.
+ */
+
+/** `Jas [#Smirk]: hi` parses as an empty speaker with the name stuck in the prose. */
+function adoptDerivedSpeaker(
+  node: DialogueLineNode,
+  patch: { speaker?: string; text?: string }
+): { speaker: string; text: string } {
+  const identity = deriveDialogueIdentity(node);
+  return {
+    speaker: patch.speaker !== undefined ? patch.speaker : identity.speaker,
+    text: patch.text !== undefined ? collapseProse(patch.text) : identity.text,
+  };
+}
+
+/** Prose lives on one physical line, so soft breaks become single spaces. */
+function collapseProse(text: string): string {
+  return text.replace(/[\r\n]+/g, " ").replace(/[ \t]{2,}/g, " ").trim();
+}
+
+/**
+ * Writes a derived `Jas [#Smirk]: line` speaker back into the AST fields.
+ *
+ * The parser leaves such a line speaker-less (the name sits inside the prose, in
+ * front of the tag), and the lossless emitter rebuilds a dirty line from
+ * `speaker` + `text`. Materialising the identity first is what stops an
+ * expression or tag edit from silently dropping the speaker when the line is
+ * re-emitted; untouched lines keep their original bytes either way.
+ */
+function resolveIdentity(node: DialogueLineNode): DialogueLineNode {
+  const identity = deriveDialogueIdentity(node);
+  if (!identity.derived) {
+    return node;
+  }
+  return { ...node, speaker: identity.speaker, text: identity.text };
+}
+
+/**
+ * Patches a dialogue line's speaker and/or prose in one commit. An empty speaker
+ * is meaningful: it renders as narration (`Just prose.`), not a missing value.
+ */
+export function editDialogueBeat(
+  file: ScriptFileAST,
+  beatUid: string,
+  patch: { speaker?: string; text?: string }
+): ScriptFileAST {
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, beatUid, (node) => {
+      if (node.kind !== "dialogue_line") {
+        return node;
+      }
+      const next = adoptDerivedSpeaker(node, patch);
+      const speaker = next.speaker.trim();
+      if (speaker === node.speaker && next.text === node.text) {
+        return node;
+      }
+      changed = true;
+      return {
+        ...node,
+        speaker,
+        text: next.text,
+        // A derived `Name : prose` line becomes a real speaker field, so the
+        // prose no longer carries the name it was read out of.
+        span: markSpanDirty(node.span),
+      };
+    })
+  );
+  return changed ? commit(file, sections) : file;
+}
+
+/**
+ * Writes the expression tag (`[#Smirk]`) of a dialogue line, creating, replacing
+ * or removing whichever valueless tag the canvas presents as the expression.
+ */
+export function setBeatExpression(
+  file: ScriptFileAST,
+  beatUid: string,
+  expression: string
+): ScriptFileAST {
+  const wanted = expression.replace(/^[#\[\]]+|[#\[\]]+$/g, "").trim();
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, beatUid, (node) => {
+      if (node.kind !== "dialogue_line") {
+        return node;
+      }
+      const current = findExpressionTag(node.tags);
+      const currentName = current
+        ? current.value.length > 0
+          ? current.value
+          : current.key
+        : "";
+      if (currentName === wanted) {
+        return node;
+      }
+      changed = true;
+      const base = resolveIdentity(node);
+      if (wanted.length === 0) {
+        return {
+          ...base,
+          tags: current ? base.tags.filter((tag) => tag !== current) : base.tags,
+          span: markSpanDirty(base.span),
+        };
+      }
+      if (current) {
+        return {
+          ...base,
+          tags: base.tags.map((tag) =>
+            tag === current ? { key: wanted, value: "", raw: "" } : tag
+          ),
+          span: markSpanDirty(base.span),
+        };
+      }
+      return {
+        ...base,
+        tags: [{ key: wanted, value: "", raw: "" }, ...base.tags],
+        span: markSpanDirty(base.span),
+      };
+    })
+  );
+  return changed ? commit(file, sections) : file;
+}
+
+/** Appends a `[#key:value]` tag to a dialogue line (`+ Tag` on the card). */
+export function addBeatTag(
+  file: ScriptFileAST,
+  beatUid: string,
+  key: string,
+  value = ""
+): ScriptFileAST {
+  const tagKey = key.replace(/^[#\[\]:]+|[#\[\]]+$/g, "").trim();
+  if (tagKey.length === 0) {
+    return file;
+  }
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, beatUid, (node) => {
+      if (node.kind !== "dialogue_line") {
+        return node;
+      }
+      if (node.tags.some((tag) => tag.key === tagKey)) {
+        return node;
+      }
+      changed = true;
+      const base = resolveIdentity(node);
+      return {
+        ...base,
+        tags: [...base.tags, { key: tagKey, value: value.trim(), raw: "" }],
+        span: markSpanDirty(base.span),
+      };
+    })
+  );
+  return changed ? commit(file, sections) : file;
+}
+
+/** Drops one tag from a dialogue line by key. */
+export function removeBeatTag(
+  file: ScriptFileAST,
+  beatUid: string,
+  key: string
+): ScriptFileAST {
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, beatUid, (node) => {
+      if (node.kind !== "dialogue_line") {
+        return node;
+      }
+      const kept = node.tags.filter((tag) => tag.key !== key);
+      if (kept.length === node.tags.length) {
+        return node;
+      }
+      changed = true;
+      const base = resolveIdentity(node);
+      return { ...base, tags: kept, span: markSpanDirty(base.span) };
+    })
+  );
+  return changed ? commit(file, sections) : file;
+}
+
+/** Renames a choice option's player-facing label, addressed by option uid. */
+export function editChoiceOptionText(
+  file: ScriptFileAST,
+  hubUid: string,
+  optionUid: string,
+  text: string
+): ScriptFileAST {
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, hubUid, (node) => {
+      if (node.kind !== "choice_hub") {
+        return node;
+      }
+      const index = node.options.findIndex((option) => option.uid === optionUid);
+      if (index < 0) {
+        return node;
+      }
+      const option = node.options[index]!;
+      const nextText = collapseProse(text);
+      if (option.text === nextText) {
+        return node;
+      }
+      changed = true;
+      const options = node.options.map((entry, entryIndex) =>
+        entryIndex === index
+          ? { ...entry, text: nextText, span: markSpanDirty(entry.span) }
+          : entry
+      );
+      return { ...node, options, span: markSpanDirty(node.span) };
+    })
+  );
+  return changed ? commit(file, sections) : file;
+}
+
+/** Retargets a `=> section` / `=> file/section` portal beat and rewires it. */
+export function editPortalTarget(
+  file: ScriptFileAST,
+  beatUid: string,
+  targetRaw: string
+): ScriptFileAST {
+  // Writers paste the whole arrow, with stray spaces: normalise before compare so
+  // re-typing the current target stays a no-op instead of marking the file dirty.
+  const target = targetRaw.trim().replace(/^=>+\s*/, "").trim();
+  if (target.length === 0) {
+    return file;
+  }
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, beatUid, (node) => {
+      if (node.kind !== "portal_jump") {
+        return node;
+      }
+      if (node.targetRaw === target) {
+        return node;
+      }
+      changed = true;
+      const slash = target.indexOf("/");
+      const title = slash >= 0 ? target.slice(slash + 1) : target;
+      return {
+        ...node,
+        targetRaw: target,
+        ...(slash >= 0 ? { targetFile: target.slice(0, slash) } : {}),
+        ...(title.length > 0 ? { targetTitle: title } : {}),
+        span: markSpanDirty(node.span),
+      };
+    })
+  );
+  return changed ? commit(file, sections) : file;
+}
+
+/** Edits a `# comment` beat's text. */
+export function editCommentText(
+  file: ScriptFileAST,
+  beatUid: string,
+  text: string
+): ScriptFileAST {
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, beatUid, (node) => {
+      if (node.kind !== "comment_trivia" || node.isBlankLine) {
+        return node;
+      }
+      const stripped = collapseProse(text).replace(/^#+\s*/, "").trim();
+      // The AST keeps a comment's text verbatim after the `#` and the emitter
+      // writes `#${text}`, so the space the dialect parsed is part of the value.
+      const next = stripped.length > 0 ? ` ${stripped}` : "";
+      if (next === node.text) {
+        return node;
+      }
+      changed = true;
+      return { ...node, text: next, span: markSpanDirty(node.span) };
     })
   );
   return changed ? commit(file, sections) : file;
