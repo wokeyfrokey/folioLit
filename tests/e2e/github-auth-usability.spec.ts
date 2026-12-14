@@ -242,4 +242,45 @@ test.describe("GitHub Authentication & Repository Sync Usability", () => {
     await page.getByRole("button", { name: /Disconnect/i }).click();
     await expect(page.locator("#mss-pat-input")).toBeVisible();
   });
+
+  test("AUTH-06: Continue with GitHub button renders when /api/github/config returns oauthEnabled: true", async ({
+    page,
+  }) => {
+    await page.route("**/api/github/config", async (route) => {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ oauthEnabled: true }),
+      });
+    });
+
+    await page.goto("/");
+    const oauthBtn = page.getByRole("button", { name: "Continue with GitHub" });
+    await expect(oauthBtn).toBeVisible();
+    await expect(page.getByText("Or use a Fine-Grained PAT")).toBeVisible();
+  });
+
+  test("AUTH-07: Returning with /#github_token=... scrubs URL hash, advances to Step 2, and leaks 0 bytes to storage", async ({
+    page,
+  }) => {
+    const oauthToken = "gho_mockOAuthToken987";
+    await page.goto(`/#github_token=${oauthToken}`);
+
+    // Automatically advances to Step 2
+    await expect(page.locator("#mss-repo-input")).toBeVisible();
+
+    // URL hash is immediately scrubbed
+    const currentHash = await page.evaluate(() => window.location.hash);
+    expect(currentHash).toBe("");
+
+    // Zero token bytes in localStorage, sessionStorage, or cookies
+    const leaked = await page.evaluate((tok) => {
+      return (
+        JSON.stringify(window.localStorage).includes(tok) ||
+        JSON.stringify(window.sessionStorage).includes(tok) ||
+        document.cookie.includes(tok)
+      );
+    }, oauthToken);
+    expect(leaked).toBe(false);
+  });
 });

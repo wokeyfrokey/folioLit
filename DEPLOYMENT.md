@@ -25,3 +25,14 @@ Writers authenticate in-browser via `ConnectRepoModal` (stored in `sessionStorag
 - **Contents:** Read & Write
 - **Pull requests:** Read & Write
 - **Metadata:** Read-only
+
+## 5. 1-Click GitHub OAuth App Setup (Cloudflare Worker)
+To enable **"Continue with GitHub"** in Step 1 of Onboarding:
+1. In GitHub → **Settings** → **Developer settings** → **OAuth Apps** → **New OAuth App**:
+   - **Application name:** `Master Script Studio`
+   - **Homepage URL:** `https://<your-worker-url>`
+   - **Authorization callback URL:** `https://<your-worker-url>/api/github/callback`
+2. In Cloudflare Dashboard → **Workers & Pages** → your Worker → **Settings** → **Variables and Secrets**, add:
+   - `GITHUB_CLIENT_ID` (Text / Secret)
+   - `GITHUB_CLIENT_SECRET` (Encrypted Secret)
+3. Redeploy. `/api/github/config` will automatically return `{ oauthEnabled: true }` and surface the **"Continue with GitHub"** button.

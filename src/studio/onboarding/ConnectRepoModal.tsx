@@ -70,6 +70,7 @@ export function ConnectRepoModal({
   const [step, setStep] = useState<1 | 2>(1);
   const [token, setToken] = useState("");
   const [showToken, setShowToken] = useState(false);
+  const [oauthEnabled, setOauthEnabled] = useState(false);
   const [repoSlug, setRepoSlug] = useState("wokeyfrokey/folioLit");
   const [branch, setBranch] = useState("main");
   const [targetDir, setTargetDir] = useState("Resources/Dialogue Scripts");
@@ -77,12 +78,58 @@ export function ConnectRepoModal({
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (isOpen) {
-      setStep(1);
-      setToken("");
-      setShowToken(false);
-      setErrorInfo(null);
+    if (!isOpen) return;
+
+    const hash = window.location.hash;
+    if (hash.includes("github_token=") || hash.includes("github_oauth_error=")) {
+      const params = new URLSearchParams(hash.replace(/^#/, ""));
+      const oauthToken = params.get("github_token");
+      const oauthError = params.get("github_oauth_error");
+      window.history.replaceState(
+        null,
+        "",
+        window.location.pathname + window.location.search
+      );
+      if (oauthToken) {
+        setToken(oauthToken);
+        setShowToken(false);
+        setErrorInfo(null);
+        setStep(2);
+        return;
+      }
+      if (oauthError) {
+        setStep(1);
+        setToken("");
+        setErrorInfo({
+          kind: "other",
+          message: `GitHub OAuth failed: ${oauthError}`,
+        });
+        return;
+      }
     }
+
+    setStep(1);
+    setToken("");
+    setShowToken(false);
+    setErrorInfo(null);
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    fetch("/api/github/config")
+      .then((r) => (r.ok ? r.json() : { oauthEnabled: false }))
+      .then((data: { oauthEnabled?: boolean }) => {
+        if (active) {
+          setOauthEnabled(Boolean(data.oauthEnabled));
+        }
+      })
+      .catch(() => {
+        if (active) setOauthEnabled(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [isOpen]);
 
   if (!isOpen) {
@@ -212,9 +259,30 @@ export function ConnectRepoModal({
         {step === 1 ? (
           <div className="space-y-3.5">
             <p className="text-xs sm:text-sm" style={{ color: "var(--mss-ink-muted)" }}>
-              Connect a Godot Dialogue Manager repository with a Fine-Grained PAT
-              (stored strictly in memory), or explore the Offline Sandbox.
+              Connect a Godot Dialogue Manager repository (tokens stay strictly
+              in memory), or explore the Offline Sandbox.
             </p>
+            {oauthEnabled && (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => window.location.assign("/api/github/login")}
+                  className="min-h-[42px] w-full rounded-lg px-4 py-2 text-sm font-semibold shadow-sm"
+                  style={{
+                    background: "var(--mss-cta)",
+                    color: "var(--mss-cta-ink)",
+                  }}
+                >
+                  Continue with GitHub
+                </button>
+                <div
+                  className="text-center text-[11px]"
+                  style={{ color: "var(--mss-ink-muted)" }}
+                >
+                  Or use a Fine-Grained PAT
+                </div>
+              </div>
+            )}
             <div
               className="rounded-lg border p-2.5 text-[11px] leading-relaxed"
               style={{
