@@ -32,7 +32,12 @@ export default {
 
     if (url.pathname === "/api/github/config" && request.method === "GET") {
       return new Response(
-        JSON.stringify({ oauthEnabled, hasClientId, hasClientSecret }),
+        JSON.stringify({
+          oauthEnabled,
+          hasClientId,
+          hasClientSecret,
+          expectedCallbackUrl: `${url.origin}/api/github/callback`,
+        }),
         {
           status: 200,
           headers: {
