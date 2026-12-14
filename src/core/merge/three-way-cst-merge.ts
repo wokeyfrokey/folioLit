@@ -25,10 +25,10 @@ export interface ThreeWayProjectMergeResult {
 }
 
 function serializeSection(section: TitleSectionNode): string {
-  return [
+  return JSON.stringify([
     section.span.rawText,
     ...section.body.map((b) => b.span.rawText),
-  ].join("\n");
+  ]);
 }
 
 function mergeBeats(
@@ -198,27 +198,47 @@ export function mergeProjectThreeWay(
   remoteProject: NarrativeProjectAST,
   localProject: NarrativeProjectAST
 ): ThreeWayProjectMergeResult {
-  const allFileIds = new Set([
-    ...Object.keys(baseProject.files),
-    ...Object.keys(remoteProject.files),
-    ...Object.keys(localProject.files),
+  const indexByPath = (files: Record<string, ScriptFileAST>) => {
+    const map = new Map<string, { id: string; file: ScriptFileAST }>();
+    for (const [id, file] of Object.entries(files)) {
+      map.set(file.repoPath || id, { id, file });
+    }
+    return map;
+  };
+
+  const baseByPath = indexByPath(baseProject.files);
+  const remoteByPath = indexByPath(remoteProject.files);
+  const localByPath = indexByPath(localProject.files);
+
+  const allPaths = new Set([
+    ...baseByPath.keys(),
+    ...remoteByPath.keys(),
+    ...localByPath.keys(),
   ]);
 
   const mergedFiles: Record<string, ScriptFileAST> = {};
   const conflicts: MergeConflict[] = [];
   const autoRebasedPaths: string[] = [];
 
-  for (const fileId of allFileIds) {
-    const baseFile = baseProject.files[fileId];
-    const remoteFile = remoteProject.files[fileId];
-    const localFile = localProject.files[fileId];
-    const result = mergeScriptFileThreeWay(baseFile, remoteFile, localFile);
+  for (const path of allPaths) {
+    const baseEntry = baseByPath.get(path);
+    const remoteEntry = remoteByPath.get(path);
+    const localEntry = localByPath.get(path);
+    const result = mergeScriptFileThreeWay(
+      baseEntry?.file,
+      remoteEntry?.file,
+      localEntry?.file
+    );
     if (result) {
-      mergedFiles[fileId] = result.mergedFile;
+      const outId = localEntry?.id ?? remoteEntry?.id ?? baseEntry?.id ?? path;
+      mergedFiles[outId] = result.mergedFile;
       conflicts.push(...result.conflicts);
       const hasUpstreamDrift =
-        Boolean(remoteFile && baseFile && remoteFile.baseBlobSha !== baseFile.baseBlobSha) &&
-        result.conflicts.length === 0;
+        Boolean(
+          remoteEntry?.file &&
+            baseEntry?.file &&
+            remoteEntry.file.baseBlobSha !== baseEntry.file.baseBlobSha
+        ) && result.conflicts.length === 0;
       if (result.autoRebased || hasUpstreamDrift) {
         autoRebasedPaths.push(result.mergedFile.repoPath);
       }
