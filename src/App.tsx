@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+﻿import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   DEFAULT_FOLDER_ID,
   createCustomFolder,
@@ -7,11 +7,10 @@ import {
   renameCustomFolder,
 } from "@core/ast/folder-model";
 import type {
-  BeatNode,
   NarrativeProjectAST,
   ScriptFileAST,
 } from "@core/ast/narrative-ast";
-import type { ProjectSchema, ReflectedFunction } from "@core/ast/schema-contract";
+import type { ProjectSchema } from "@core/ast/schema-contract";
 import type { RepositorySession } from "@core/ports/repository-driver.port";
 import { driverRegistry } from "@core/registry/driver-registry";
 import { ThemeProvider } from "./studio/theme/ThemeProvider";
@@ -20,27 +19,8 @@ import { TopBar } from "./studio/topbar/TopBar";
 import { FolderSidebar } from "./studio/sidebar/FolderSidebar";
 import { WhiteboardCanvas } from "./studio/whiteboard/WhiteboardCanvas";
 import { ScriptSheetDrawer } from "./studio/screenplay/ScriptSheetDrawer";
-import type { QuickInsertKind } from "./studio/whiteboard/nodes/CustomNodes";
-import {
-  addBeatTag,
-  appendChoiceOption,
-  appendConditionBranch,
-  editChoiceOptionText,
-  editCommentText,
-  editDialogueBeat,
-  editPortalTarget,
-  findBeatInFile,
-  insertBeatAfter,
-  removeBeatTag,
-  removeConditionBranch,
-  revertBeat,
-  setBeatExpression,
-  updateBeatText,
-  updateBranchCondition,
-  updateFunctionCall,
-} from "./studio/whiteboard/beat-mutations";
+import { useBeatMutations } from "./studio/whiteboard/useBeatMutations";
 import { buildConditionHints } from "@core/reflection/condition-hints";
-import { parseCallExpression, splitTopLevelArgs } from "@core/reflection/typed-params";
 import {
   applyPublishedBaseline,
   collectDraftTexts,
@@ -103,100 +83,31 @@ export function App() {
     [handleOpenScriptSheet]
   );
 
-  /** Counts existing beats of a kind (nested included) for deterministic uids. */
-  const countBeatsOfKind = (file: ScriptFileAST, kind: string): number => {
-    let total = 0;
-    const walk = (nodes: readonly BeatNode[]): void => {
-      for (const node of nodes) {
-        if (node.kind === kind) total += 1;
-        if (node.kind === "choice_hub") {
-          for (const option of node.options) walk(option.body);
-        } else if (node.kind === "condition") {
-          for (const branch of node.branches) walk(branch.body);
-        }
-      }
-    };
-    walk(file.preamble);
-    for (const section of file.sections) walk(section.body);
-    return total;
-  };
-
-  const handleUpdateLineText = useCallback(
-    (beatUid: string, newText: string) => {
-      if (!project || !activeFileId) return;
-      const file = project.files[activeFileId];
-      if (!file) return;
-
-      setProject({
-        ...project,
-        files: {
-          ...project.files,
-          [activeFileId]: updateBeatText(file, beatUid, newText),
-        },
-      });
-    },
-    [project, activeFileId]
-  );
-
   /**
-   * Runs one pure beat mutation against the open file. Returning the same object
-   * when nothing changed keeps React from re-rendering the whole canvas, and the
-   * new AST immediately re-emits the local `.dialogue` draft (Split / Diff /
-   * Script Sheet) without any GitHub write.
+   * The single project-state gatekeeper. Every beat edit from the whiteboard or
+   * the script sheet arrives here as a pure file updater and is applied through
+   * `setProject((prev) => ...)`, so no callback ever closes over a stale project.
+   * An updater that returns the same file keeps React from re-rendering the
+   * canvas at all, and the new AST immediately re-emits the local `.dialogue`
+   * draft (Split / Diff / Script Sheet) without any GitHub write.
    */
-  const patchActiveFile = useCallback(
-    (mutate: (file: ScriptFileAST) => ScriptFileAST) => {
-      if (!project || !activeFileId) return;
-      const file = project.files[activeFileId];
-      if (!file) return;
-      const next = mutate(file);
-      if (next === file) return;
-      setProject({
-        ...project,
-        files: { ...project.files, [activeFileId]: next },
+  const mutateActiveFile = useCallback(
+    (updater: (file: ScriptFileAST) => ScriptFileAST) => {
+      if (!activeFileId) return;
+      setProject((prev) => {
+        if (!prev) return prev;
+        const file = prev.files[activeFileId];
+        if (!file) return prev;
+        const next = updater(file);
+        if (next === file) return prev;
+        return { ...prev, files: { ...prev.files, [activeFileId]: next } };
       });
     },
-    [project, activeFileId]
+    [activeFileId]
   );
 
-  const handleEditDialogue = useCallback(
-    (beatUid: string, patch: { speaker?: string; text?: string }) =>
-      patchActiveFile((file) => editDialogueBeat(file, beatUid, patch)),
-    [patchActiveFile]
-  );
-  const handleEditExpression = useCallback(
-    (beatUid: string, expression: string) =>
-      patchActiveFile((file) => setBeatExpression(file, beatUid, expression)),
-    [patchActiveFile]
-  );
-  const handleAddBeatTag = useCallback(
-    (beatUid: string, key: string, value: string) =>
-      patchActiveFile((file) => addBeatTag(file, beatUid, key, value)),
-    [patchActiveFile]
-  );
-  const handleRemoveBeatTag = useCallback(
-    (beatUid: string, tagKey: string) =>
-      patchActiveFile((file) => removeBeatTag(file, beatUid, tagKey)),
-    [patchActiveFile]
-  );
-  const handleEditChoiceOption = useCallback(
-    (hubUid: string, optionUid: string, text: string) =>
-      patchActiveFile((file) =>
-        editChoiceOptionText(file, hubUid, optionUid, text)
-      ),
-    [patchActiveFile]
-  );
-  const handleEditPortalTarget = useCallback(
-    (beatUid: string, targetRaw: string) =>
-      patchActiveFile((file) => editPortalTarget(file, beatUid, targetRaw)),
-    [patchActiveFile]
-  );
-  const handleEditComment = useCallback(
-    (beatUid: string, text: string) =>
-      patchActiveFile((file) => editCommentText(file, beatUid, text)),
-    [patchActiveFile]
-  );
-
+  /** One memoized action object replaces the old wall of handle* callbacks. */
+  const beatActions = useBeatMutations(mutateActiveFile, schema);
   /** Combobox sources for the inline speaker + expression editors. */
   const knownSpeakers = useMemo(
     () => (schema ? schema.characters.map((c) => c.speaker) : []),
@@ -207,329 +118,9 @@ export function App() {
     return [...new Set(schema.characters.flatMap((c) => c.allowedExpressions))];
   }, [schema]);
 
-  const handleQuickInsert = useCallback(
-    (sourceNodeId: string, kind: QuickInsertKind) => {
-      if (!project || !activeFileId || !schema) return;
-      const file = project.files[activeFileId];
-      if (!file) return;
-
-      const speakers = schema.characters.map((c) => c.speaker);
-      const firstVar = schema.apiContract?.variables[0];
-      const firstFn = schema.apiContract?.functions[0];
-
-      const makeSpan = (rawText: string) => ({
-        startLine: 0,
-        endLine: 0,
-        rawText,
-        dirty: true,
-        indentUnit: file.indentUnit,
-        lineEnding: file.lineEnding,
-      });
-
-      const sourceBeat = findBeatInFile(file, sourceNodeId);
-      const prevSpeaker =
-        sourceBeat?.kind === "dialogue_line" ? sourceBeat.speaker : undefined;
-      const nextSpeaker =
-        speakers.find((s) => s !== prevSpeaker) ?? prevSpeaker ?? "Narrator";
-
-      const uid = `${file.fileId}::${kind}::${countBeatsOfKind(file, kind)}`;
-      let newBeat: BeatNode;
-
-      if (kind === "dialogue_line") {
-        newBeat = {
-          uid,
-          kind: "dialogue_line",
-          speaker: nextSpeaker,
-          text: "New line...",
-          continuationLines: [],
-          tags: [],
-          span: makeSpan(`${nextSpeaker}: New line...`),
-        };
-      } else if (kind === "choice_hub") {
-        newBeat = {
-          uid,
-          kind: "choice_hub",
-          options: [0, 1].map((index) => ({
-            uid: `${uid}::option::${index}`,
-            text: `Option ${index + 1}`,
-            tags: [],
-            guardExpr: "",
-            inlineJumpTarget: null,
-            body: [],
-            span: makeSpan(`- Option ${index + 1}`),
-          })),
-          span: makeSpan("- Option 1\n- Option 2"),
-        };
-      } else if (kind === "condition") {
-        const expr = firstVar
-          ? `${firstVar.singleton}.${firstVar.name} >= 1`
-          : "true";
-        newBeat = {
-          uid,
-          kind: "condition",
-          mode: "conditional",
-          branches: [
-            {
-              branchKind: "if",
-              conditionExpr: expr,
-              body: [],
-              span: makeSpan(`if ${expr}`),
-            },
-            {
-              branchKind: "else",
-              conditionExpr: "",
-              body: [],
-              span: makeSpan("else"),
-            },
-          ],
-          span: makeSpan(`if ${expr}\n\tNarrator: ...\nelse\n\tNarrator: ...`),
-        };
-      } else if (kind === "function_call") {
-        const args = firstFn
-          ? firstFn.params.map(
-              (p) => p.defaultValue ?? (p.type === "String" ? '""' : "0")
-            )
-          : [];
-        const callee = firstFn
-          ? `${firstFn.singleton}.${firstFn.name}`
-          : "do_action";
-        const rawExpression = `${callee}(${args.join(", ")})`;
-        newBeat = {
-          uid,
-          kind: "function_call",
-          callee,
-          args,
-          rawExpression,
-          isSetMutation: true,
-          span: makeSpan(`do ${rawExpression}`),
-        };
-      } else if (kind === "portal_jump") {
-        const targetTitle =
-          file.sections[1]?.title ?? file.sections[0]?.title ?? "start";
-        newBeat = {
-          uid,
-          kind: "portal_jump",
-          targetRaw: targetTitle,
-          targetTitle,
-          span: makeSpan(`=> ${targetTitle}`),
-        };
-      } else {
-        newBeat = {
-          uid,
-          kind: "end_terminal",
-          hardStop: false,
-          span: makeSpan("=> END"),
-        };
-      }
-
-      setProject({
-        ...project,
-        files: {
-          ...project.files,
-          [activeFileId]: insertBeatAfter(file, sourceNodeId, newBeat),
-        },
-      });
-    },
-    [project, activeFileId, schema]
-  );
-
-  /** `+` on a choice row: appends a 3rd/4th option with its own `option-<n>` handle. */
-  const handleAddChoiceOption = useCallback(
-    (hubNodeId: string) => {
-      if (!project || !activeFileId) return;
-      const file = project.files[activeFileId];
-      if (!file) return;
-      setProject({
-        ...project,
-        files: {
-          ...project.files,
-          [activeFileId]: appendChoiceOption(file, hubNodeId),
-        },
-      });
-    },
-    [project, activeFileId]
-  );
-
-  /** `+` on a condition gate: appends an `elif` branch with its own `branch-<n>` handle. */
-  const handleAddConditionBranch = useCallback(
-    (conditionNodeId: string) => {
-      if (!project || !activeFileId) return;
-      const file = project.files[activeFileId];
-      if (!file) return;
-      setProject({
-        ...project,
-        files: {
-          ...project.files,
-          [activeFileId]: appendConditionBranch(file, conditionNodeId),
-        },
-      });
-    },
-    [project, activeFileId]
-  );
-
-  /** `+ Elif` / `+ Else` on a condition card. */
-  const handleAddConditionBranchOfType = useCallback(
-    (conditionNodeId: string, keyword: "elif" | "else") => {
-      if (!project || !activeFileId) return;
-      const file = project.files[activeFileId];
-      if (!file) return;
-      setProject({
-        ...project,
-        files: {
-          ...project.files,
-          [activeFileId]: appendConditionBranch(file, conditionNodeId, keyword),
-        },
-      });
-    },
-    [project, activeFileId]
-  );
-
-  /** `×` on a branch row: drops the branch and its body, renumbering handles. */
-  const handleRemoveConditionBranch = useCallback(
-    (conditionNodeId: string, branchIndex: number) => {
-      if (!project || !activeFileId) return;
-      const file = project.files[activeFileId];
-      if (!file) return;
-      setProject({
-        ...project,
-        files: {
-          ...project.files,
-          [activeFileId]: removeConditionBranch(file, conditionNodeId, branchIndex),
-        },
-      });
-    },
-    [project, activeFileId]
-  );
-
-  /** Inline edit of a branch's GDScript condition expression. */
-  const handleEditConditionBranch = useCallback(
-    (conditionNodeId: string, branchIndex: number, expr: string) => {
-      if (!project || !activeFileId) return;
-      const file = project.files[activeFileId];
-      if (!file) return;
-      setProject({
-        ...project,
-        files: {
-          ...project.files,
-          [activeFileId]: updateBranchCondition(
-            file,
-            conditionNodeId,
-            branchIndex,
-            expr
-          ),
-        },
-      });
-    },
-    [project, activeFileId]
-  );
-
   const conditionHints = useMemo(
     () => buildConditionHints(schema),
     [schema]
-  );
-
-  const handleSpliceFunction = useCallback(
-    (
-      sourceNodeId: string,
-      fn: ReflectedFunction,
-      callExpression?: string,
-      position: "before" | "after" = "after"
-    ) => {
-      if (!project || !activeFileId) return;
-      const file = project.files[activeFileId];
-      if (!file) return;
-
-      const callee = `${fn.singleton}.${fn.name}`;
-      // The configurator supplies a fully-typed call; a bare drop falls back to
-      // reflected defaults. Either way the argument list is split on top-level
-      // commas only, so `"a, b"` and `[1, 2]` survive as single arguments.
-      const callExpr = callExpression?.trim() || `${callee}()`;
-      const inner = callExpr.slice(callExpr.indexOf("(") + 1, callExpr.lastIndexOf(")"));
-      const args = inner.trim() === "" ? [] : splitTopLevelArgs(inner);
-
-      const newBeat: BeatNode = {
-        uid: `${file.fileId}::function_call::${countBeatsOfKind(file, "function_call")}`,
-        kind: "function_call",
-        callee,
-        args,
-        rawExpression: `do ${callee}(${args.join(", ")})`,
-        isSetMutation: false,
-        span: {
-          startLine: 0,
-          endLine: 0,
-          rawText: `do ${callee}(${args.join(", ")})`,
-          dirty: true,
-          indentUnit: file.indentUnit,
-          lineEnding: file.lineEnding,
-        },
-      };
-
-      setProject({
-        ...project,
-        files: {
-          ...project.files,
-          [activeFileId]: insertBeatAfter(file, sourceNodeId, newBeat, position),
-        },
-      });
-    },
-    [project, activeFileId]
-  );
-
-  /** Re-applies a configured call expression to an existing function beat. */
-  const handleReplaceFunctionCall = useCallback(
-    (beatUid: string, callExpression: string) => {
-      if (!project || !activeFileId) return;
-      const file = project.files[activeFileId];
-      if (!file) return;
-      const parsed = parseCallExpression(callExpression);
-      if (!parsed) return;
-      const callee = parsed.owner ? `${parsed.owner}.${parsed.name}` : parsed.name;
-      setProject({
-        ...project,
-        files: {
-          ...project.files,
-          [activeFileId]: updateFunctionCall(file, beatUid, callee, parsed.args),
-        },
-      });
-    },
-    [project, activeFileId]
-  );
-
-  const handleInsertSlashBeat = useCallback(
-    (sectionTitle: string, cmd: "/line" | "/choice" | "/if" | "/effect" | "/jump") => {
-      if (!project || !activeFileId) return;
-      const file = project.files[activeFileId];
-      if (!file) return;
-      const sec = file.sections.find((s) => s.title === sectionTitle);
-      const lastBeat = sec?.body[sec.body.length - 1];
-      if (!lastBeat) return;
-
-      const map: Record<typeof cmd, QuickInsertKind> = {
-        "/line": "dialogue_line",
-        "/choice": "choice_hub",
-        "/if": "condition",
-        "/effect": "function_call",
-        "/jump": "portal_jump",
-      };
-      handleQuickInsert(lastBeat.uid, map[cmd]);
-    },
-    [project, activeFileId, handleQuickInsert]
-  );
-
-  const handleRevertBeat = useCallback(
-    (beatUid: string) => {
-      if (!project || !activeFileId) return;
-      const file = project.files[activeFileId];
-      if (!file) return;
-      setProject({
-        ...project,
-        files: {
-          ...project.files,
-          [activeFileId]: revertBeat(file, beatUid),
-        },
-      });
-    },
-    [project, activeFileId]
   );
 
   const activeFile =
@@ -682,26 +273,12 @@ export function App() {
                     activeFile={activeFile}
                     reflectedFunctions={schema.apiContract?.functions ?? []}
                     stateSingletons={schema.apiContract?.singletons ?? []}
-                    onOpenScriptSheet={handleOpenScriptSheet}
-                    onQuickInsert={handleQuickInsert}
-                    onSpliceFunction={handleSpliceFunction}
-                    onAddChoiceOption={handleAddChoiceOption}
-                    onAddConditionBranch={handleAddConditionBranch}
-                    onAddConditionBranchOfType={handleAddConditionBranchOfType}
-                    onRemoveConditionBranch={handleRemoveConditionBranch}
-                    onEditConditionBranch={handleEditConditionBranch}
+                    beatActions={beatActions}
                     conditionHints={conditionHints}
-                    onReplaceFunction={handleReplaceFunctionCall}
-                    onJumpPortal={handleJumpPortal}
-                    onEditDialogue={handleEditDialogue}
-                    onEditExpression={handleEditExpression}
-                    onAddBeatTag={handleAddBeatTag}
-                    onRemoveBeatTag={handleRemoveBeatTag}
-                    onEditChoiceOption={handleEditChoiceOption}
-                    onEditPortalTarget={handleEditPortalTarget}
-                    onEditComment={handleEditComment}
                     knownSpeakers={knownSpeakers}
                     knownExpressions={knownExpressions}
+                    onOpenScriptSheet={handleOpenScriptSheet}
+                    onJumpPortal={handleJumpPortal}
                     onTestStoryLogic={() => setSimulatorOpen((p) => !p)}
                   />
                 )}
@@ -758,9 +335,9 @@ export function App() {
                   sectionTitle={sheetSectionTitle}
                   schema={schema}
                   onClose={() => setSheetOpen(false)}
-                  onUpdateLineText={handleUpdateLineText}
-                  onInsertSlashBeat={handleInsertSlashBeat}
-                  onRevertBeat={handleRevertBeat}
+                  onUpdateLineText={beatActions.updateLineText}
+                  onInsertSlashBeat={beatActions.insertSlashBeat}
+                  onRevertBeat={beatActions.revertBeat}
                 />
               </div>
 

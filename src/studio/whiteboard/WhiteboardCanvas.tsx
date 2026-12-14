@@ -18,7 +18,6 @@ import { buildTableOfContents, buildCanvasGraph, type CanvasEdgeSpec } from "./c
 import { TableOfContentsPanel } from "./TableOfContentsPanel";
 import {
   studioNodeTypes,
-  type QuickInsertKind,
   type StudioNodeData,
 } from "./nodes/CustomNodes";
 import { studioEdgeTypes, type TransitionEdgeData } from "./edges/TransitionEdge";
@@ -26,55 +25,30 @@ import { GameFunctionsDock } from "./function-dock/GameFunctionsDock";
 import { FunctionParamConfigurator } from "./function-dock/FunctionParamConfigurator";
 import { FIT_ZOOM_MAX, fitZoomForBounds } from "./tree-layout";
 import { parseCallExpression } from "@core/reflection/typed-params";
+import {
+  WhiteboardActionsProvider,
+  type WhiteboardActions,
+} from "./WhiteboardActionsContext";
+import type { BeatMutationActions } from "./useBeatMutations";
 
 export interface WhiteboardCanvasProps {
   activeFile: ScriptFileAST | null;
   reflectedFunctions: readonly ReflectedFunction[];
   stateSingletons?: readonly string[];
-  onOpenScriptSheet: (title: string) => void;
-  onQuickInsert: (sourceNodeId: string, kind: QuickInsertKind) => void;
-  onSpliceFunction?: (
-    sourceNodeId: string,
-    fn: ReflectedFunction,
-    callExpression?: string,
-    position?: "before" | "after"
-  ) => void;
-  /** Re-applies the configurator's call expression to an existing `do` beat. */
-  onReplaceFunction?: (beatUid: string, callExpression: string) => void;
-  onAddChoiceOption?: (hubNodeId: string) => void;
-  onAddConditionBranch?: (conditionNodeId: string) => void;
-  onAddConditionBranchOfType?: (
-    conditionNodeId: string,
-    keyword: "elif" | "else"
-  ) => void;
-  onRemoveConditionBranch?: (conditionNodeId: string, branchIndex: number) => void;
-  onEditConditionBranch?: (
-    conditionNodeId: string,
-    branchIndex: number,
-    expr: string
-  ) => void;
+  /**
+   * The single beat-mutation surface (built by App's `useBeatMutations`).
+   * Cards receive it through `WhiteboardActionsContext`, never as props.
+   */
+  beatActions: BeatMutationActions;
   /** Autocomplete hints for condition expressions (reflected state/flags). */
   conditionHints?: readonly string[];
-  onJumpPortal?: (targetRaw: string) => void;
-  onTestStoryLogic: () => void;
-
-  /* ----------------------- inline dialogue block editing ------------------- */
-
-  /** Speaker and/or prose of a dialogue/narration card. */
-  onEditDialogue?: (
-    beatUid: string,
-    patch: { speaker?: string; text?: string }
-  ) => void;
-  onEditExpression?: (beatUid: string, expression: string) => void;
-  onAddBeatTag?: (beatUid: string, key: string, value: string) => void;
-  onRemoveBeatTag?: (beatUid: string, tagKey: string) => void;
-  onEditChoiceOption?: (hubUid: string, optionUid: string, text: string) => void;
-  onEditPortalTarget?: (beatUid: string, targetRaw: string) => void;
-  onEditComment?: (beatUid: string, text: string) => void;
   /** `Name:` values to suggest in the speaker combobox. */
   knownSpeakers?: readonly string[];
   /** Portrait expressions to suggest in the expression pill. */
   knownExpressions?: readonly string[];
+  onOpenScriptSheet: (title: string) => void;
+  onJumpPortal?: (targetRaw: string) => void;
+  onTestStoryLogic: () => void;
 }
 
 /** Deep enough that `Fit View` can show a whole multi-section tree at once. */
@@ -190,27 +164,13 @@ function WhiteboardCanvasInner({
   activeFile,
   reflectedFunctions,
   stateSingletons,
-  onOpenScriptSheet,
-  onQuickInsert,
-  onSpliceFunction,
-  onReplaceFunction,
-  onAddChoiceOption,
-  onAddConditionBranch,
-  onAddConditionBranchOfType,
-  onRemoveConditionBranch,
-  onEditConditionBranch,
+  beatActions,
   conditionHints,
-  onJumpPortal,
-  onTestStoryLogic,
-  onEditDialogue,
-  onEditExpression,
-  onAddBeatTag,
-  onRemoveBeatTag,
-  onEditChoiceOption,
-  onEditPortalTarget,
-  onEditComment,
   knownSpeakers,
   knownExpressions,
+  onOpenScriptSheet,
+  onJumpPortal,
+  onTestStoryLogic,
 }: WhiteboardCanvasProps) {
   const { screenToFlowPosition, zoomTo, getZoom, setCenter, setViewport } =
     useReactFlow();
@@ -456,6 +416,97 @@ function WhiteboardCanvasInner({
     }
   }, [graph.nodes, screenToFlowPosition]);
 
+  /** ⚙ on a function card: re-open the typed configurator with the recorded call. */
+  const configureFunction = useCallback(
+    (nodeId: string) => {
+      const spec = graph.nodes.find((n) => n.id === nodeId);
+      const expr = String(spec?.data.functionExpr ?? "");
+      const parsed = parseCallExpression(expr);
+      if (!parsed) return;
+      const reflected =
+        reflectedFunctions.find(
+          (f) => f.singleton === parsed.owner && f.name === parsed.name
+        ) ??
+        ({
+          name: parsed.name,
+          singleton: parsed.owner,
+          role: "event-action",
+          // Unknown to the reflection: expose the recorded literals as raw
+          // parameters so every existing argument stays editable.
+          params: parsed.args.map((_, i) => ({
+            name: `arg${i}`,
+            type: "Variant",
+            defaultValue: parsed.args[i],
+          })),
+          returnType: "void",
+          docComment: expr,
+          isStatic: false,
+        }) satisfies ReflectedFunction;
+      setPendingDrop({
+        fn: reflected,
+        nodeId,
+        args: parsed.args,
+        x: 200,
+        y: 120,
+        mode: "replace",
+        position: "after",
+      });
+    },
+    [graph.nodes, reflectedFunctions]
+  );
+
+  /** A GAME FUNCTIONS pill dropped on a wire: queue the configurator there. */
+  const requestFunctionDrop = useCallback(
+    (sourceId: string, fnJson: string, point: { x: number; y: number }) => {
+      try {
+        const parsed = JSON.parse(fnJson) as ReflectedFunction;
+        const host = canvasHostRef.current;
+        const hostRect = host?.getBoundingClientRect();
+        // Route wire drops through the same typed configurator as block drops.
+        setPendingDrop({
+          fn: parsed,
+          nodeId: sourceId,
+          x: hostRect ? point.x - hostRect.left : point.x,
+          y: hostRect ? point.y - hostRect.top : point.y,
+          mode: "insert",
+          position: "after",
+        });
+      } catch {
+        // Ignore malformed drag payload
+      }
+    },
+    []
+  );
+
+  /**
+   * One stable action surface for every card and wire. `node.data` stays pure
+   * serializable display data, so handler churn no longer rebuilds node objects.
+   */
+  const actionsValue = useMemo<WhiteboardActions>(
+    () => ({
+      mutations: beatActions,
+      conditionHints: conditionHints ?? [],
+      knownSpeakers: knownSpeakers ?? [],
+      knownExpressions: knownExpressions ?? [],
+      openScriptSheet: onOpenScriptSheet,
+      jumpPortal: onJumpPortal ?? (() => undefined),
+      toggleSection,
+      configureFunction,
+      requestFunctionDrop,
+    }),
+    [
+      beatActions,
+      conditionHints,
+      knownSpeakers,
+      knownExpressions,
+      onOpenScriptSheet,
+      onJumpPortal,
+      toggleSection,
+      configureFunction,
+      requestFunctionDrop,
+    ]
+  );
+
   const { nodes, edges } = useMemo(() => {
     const decorated: Node<StudioNodeData>[] = graph.nodes.map((spec) => ({
       id: spec.id,
@@ -469,63 +520,12 @@ function WhiteboardCanvasInner({
       // Dialogue layout is derived from the AST, so beats stay put while the
       // writer drags the canvas itself; only notes are free-floating.
       draggable: spec.type === "sticky_note",
+      // Pure display data. Editing/view callbacks arrive through
+      // WhiteboardActionsContext, so a handler identity change no longer
+      // churns every node object.
       data: {
         ...spec.data,
         isHighlighted: flashNodeId === spec.id,
-        onOpenScriptSheet,
-        onQuickInsert,
-        onToggleSection: toggleSection,
-        onAddOption: onAddChoiceOption,
-        onAddBranch: onAddConditionBranch,
-        onAddBranchOfType: onAddConditionBranchOfType,
-        onRemoveBranch: onRemoveConditionBranch,
-        onEditBranchCondition: onEditConditionBranch,
-        conditionHints,
-        onEditDialogue,
-        onEditExpression,
-        onAddBeatTag,
-        onRemoveBeatTag,
-        onEditChoiceOption,
-        onEditPortalTarget,
-        onEditComment,
-        onEditFunctionExpr: onReplaceFunction,
-        knownSpeakers,
-        knownExpressions,
-        onConfigureFunction: (nodeId: string) => {
-          const spec = graph.nodes.find((n) => n.id === nodeId);
-          const expr = String(spec?.data.functionExpr ?? "");
-          const parsed = parseCallExpression(expr);
-          if (!parsed) return;
-          const reflected =
-            reflectedFunctions.find(
-              (f) => f.singleton === parsed.owner && f.name === parsed.name
-            ) ??
-            ({
-              name: parsed.name,
-              singleton: parsed.owner,
-              role: "event-action",
-              // Unknown to the reflection: expose the recorded literals as raw
-              // parameters so every existing argument stays editable.
-              params: parsed.args.map((_, i) => ({
-                name: `arg${i}`,
-                type: "Variant",
-                defaultValue: parsed.args[i],
-              })),
-              returnType: "void",
-              docComment: expr,
-              isStatic: false,
-            }) satisfies ReflectedFunction;
-          setPendingDrop({
-            fn: reflected,
-            nodeId,
-            args: parsed.args,
-            x: 200,
-            y: 120,
-            mode: "replace",
-            position: "after",
-          });
-        },
-        onJumpPortal,
       },
     }));
 
@@ -545,60 +545,12 @@ function WhiteboardCanvasInner({
           // bezier that would cut straight through the cards in between.
           ...(spec.isLongJump ? { isLongJump: true } : {}),
           ...(spec.channelX !== undefined ? { channelX: spec.channelX } : {}),
-          onDropFunction: (
-            sourceId: string,
-            fnJson: string,
-            point: { x: number; y: number }
-          ) => {
-            try {
-              const parsed = JSON.parse(fnJson) as ReflectedFunction;
-              const host = canvasHostRef.current;
-              const hostRect = host?.getBoundingClientRect();
-              // Route wire drops through the same typed configurator as block drops.
-              setPendingDrop({
-                fn: parsed,
-                nodeId: sourceId,
-                x: hostRect ? point.x - hostRect.left : point.x,
-                y: hostRect ? point.y - hostRect.top : point.y,
-                mode: "insert",
-                position: "after",
-              });
-            } catch {
-              // Ignore malformed drag payload
-            }
-          },
         },
       })
     );
 
     return { nodes: [...decorated, ...stickyNotes], edges: mappedEdges };
-  }, [
-    graph,
-    stickyNotes,
-    onOpenScriptSheet,
-    onQuickInsert,
-    onSpliceFunction,
-    onReplaceFunction,
-    onAddChoiceOption,
-    onAddConditionBranch,
-    onAddConditionBranchOfType,
-    onRemoveConditionBranch,
-    onEditConditionBranch,
-    conditionHints,
-    reflectedFunctions,
-    onJumpPortal,
-    flashNodeId,
-    onEditDialogue,
-    onEditExpression,
-    onAddBeatTag,
-    onRemoveBeatTag,
-    onEditChoiceOption,
-    onEditPortalTarget,
-    onEditComment,
-    knownSpeakers,
-    knownExpressions,
-    toggleSection,
-  ]);
+  }, [graph, stickyNotes, flashNodeId]);
 
   const handleAddSticky = useCallback(() => {
     const pos = screenToFlowPosition({ x: 400, y: 260 });
@@ -710,16 +662,17 @@ function WhiteboardCanvasInner({
   };
 
   return (
-    <div
-      ref={canvasHostRef}
-      onDragOver={handleCanvasDragOver}
-      onDragLeave={() => setDropHint(null)}
-      onDrop={handleCanvasDrop}
-      className={`relative h-full w-full flex-1 ${
-        isPanning ? "mss-canvas-pan" : "mss-canvas-select"
-      }`}
-      style={{ background: "var(--mss-canvas-bg)" }}
-    >
+    <WhiteboardActionsProvider value={actionsValue}>
+      <div
+        ref={canvasHostRef}
+        onDragOver={handleCanvasDragOver}
+        onDragLeave={() => setDropHint(null)}
+        onDrop={handleCanvasDrop}
+        className={`relative h-full w-full flex-1 ${
+          isPanning ? "mss-canvas-pan" : "mss-canvas-select"
+        }`}
+        style={{ background: "var(--mss-canvas-bg)" }}
+      >
       {dropHint && (
         <div
           aria-hidden
@@ -746,9 +699,9 @@ function WhiteboardCanvasInner({
           onCancel={() => setPendingDrop(null)}
           onConfirm={(callExpression) => {
             if (pendingDrop.mode === "replace") {
-              onReplaceFunction?.(pendingDrop.nodeId, callExpression);
+              beatActions.replaceFunction(pendingDrop.nodeId, callExpression);
             } else {
-              onSpliceFunction?.(
+              beatActions.spliceFunction(
                 pendingDrop.nodeId,
                 pendingDrop.fn,
                 callExpression,
@@ -956,6 +909,7 @@ function WhiteboardCanvasInner({
         </button>
       </div>
     </div>
+    </WhiteboardActionsProvider>
   );
 }
 

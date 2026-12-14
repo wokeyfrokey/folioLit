@@ -1,0 +1,70 @@
+/**
+ * Single action surface for everything rendered inside the whiteboard.
+ *
+ * React Flow node/edge components used to receive every callback by having
+ * `WhiteboardCanvas` stamp them onto each `node.data` object, which turned the
+ * display payload into a prop tunnel and forced the whole canvas to re-render
+ * whenever any handler identity changed. The provider replaces that with one
+ * memoized context: `node.data` stays pure serializable display data and cards
+ * pull exactly the actions (and autocomplete suggestion lists) they need.
+ */
+import { createContext, useContext, type ReactNode } from "react";
+import type { BeatMutationActions } from "./useBeatMutations";
+
+export interface WhiteboardActions {
+  /** Every beat mutation, owned by App through the mutateActiveFile gatekeeper. */
+  mutations: BeatMutationActions;
+
+  /** Autocomplete hints for condition expressions (reflected state/flags). */
+  conditionHints: readonly string[];
+  /** `Name:` values to suggest in the speaker combobox. */
+  knownSpeakers: readonly string[];
+  /** Portrait expressions to suggest in the expression pill. */
+  knownExpressions: readonly string[];
+
+  /* ------------------------------ view actions ------------------------------ */
+
+  openScriptSheet: (title: string) => void;
+  /** Follow a `=> section` portal card. */
+  jumpPortal: (targetRaw: string) => void;
+  /** Collapse/expand one section's subtree on the canvas. */
+  toggleSection: (sectionUid: string) => void;
+  /** Re-open the typed parameter configurator for an existing `do` beat. */
+  configureFunction: (nodeId: string) => void;
+  /**
+   * A GAME FUNCTIONS pill was dropped on a wire: parses the drag payload and
+   * queues the typed configurator at the drop point, exactly like a block drop.
+   */
+  requestFunctionDrop: (
+    sourceId: string,
+    fnJson: string,
+    point: { x: number; y: number }
+  ) => void;
+}
+
+const WhiteboardActionsContext = createContext<WhiteboardActions | null>(null);
+
+export function WhiteboardActionsProvider({
+  value,
+  children,
+}: {
+  value: WhiteboardActions;
+  children: ReactNode;
+}) {
+  return (
+    <WhiteboardActionsContext.Provider value={value}>
+      {children}
+    </WhiteboardActionsContext.Provider>
+  );
+}
+
+/** Inside the provider this never fails; outside it is a wiring bug. */
+export function useWhiteboardActions(): WhiteboardActions {
+  const actions = useContext(WhiteboardActionsContext);
+  if (!actions) {
+    throw new Error(
+      "useWhiteboardActions() must be used inside <WhiteboardActionsProvider>"
+    );
+  }
+  return actions;
+}

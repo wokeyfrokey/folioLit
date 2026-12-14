@@ -7,6 +7,7 @@ import {
   type Edge,
   type EdgeProps,
 } from "@xyflow/react";
+import { useWhiteboardActions } from "../WhiteboardActionsContext";
 
 export type TransitionPillKind =
   | "CHOICE"
@@ -29,11 +30,6 @@ export interface TransitionEdgeData extends Record<string, unknown> {
    */
   isLongJump?: boolean;
   channelX?: number;
-  onDropFunction?: (
-    sourceId: string,
-    fnJson: string,
-    point: { x: number; y: number }
-  ) => void;
 }
 
 export type StudioEdge = Edge<TransitionEdgeData>;
@@ -74,6 +70,7 @@ export const TransitionEdge = React.memo(function TransitionEdge({
   targetPosition,
   data,
 }: EdgeProps<StudioEdge>) {
+  const { requestFunctionDrop } = useWhiteboardActions();
   const { zoom } = useViewport();
   const [dragHover, setDragHover] = React.useState(false);
   const channelX = data?.channelX;
@@ -139,7 +136,7 @@ export const TransitionEdge = React.memo(function TransitionEdge({
           setDragHover(false);
           if (fnJson) {
             e.preventDefault();
-            data?.onDropFunction?.(source, fnJson, {
+            requestFunctionDrop(source, fnJson, {
               x: e.clientX,
               y: e.clientY,
             });

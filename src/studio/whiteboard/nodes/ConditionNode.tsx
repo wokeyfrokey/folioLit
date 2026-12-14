@@ -1,0 +1,171 @@
+/**
+ * The `◇ CONDITION GATE` card: one row per if/elif/else/random branch with an
+ * inline GDScript expression editor (reflected state hints via datalist),
+ * `+ Elif` / `+ Else` appenders and a `×` remover, each branch owning its
+ * `branch-<n>` source handle.
+ */
+import React from "react";
+import { Handle, Position, type NodeProps } from "@xyflow/react";
+import { useWhiteboardActions } from "../WhiteboardActionsContext";
+import type { StudioNode } from "./node-types";
+import {
+  EDIT_CLASS,
+  OPTION_ROW_STYLE,
+  baseCardStyle,
+  isolateKey,
+} from "./inline-editors";
+
+export const ConditionNode = React.memo(function ConditionNode({
+  id,
+  data,
+}: NodeProps<StudioNode>) {
+  const { mutations, conditionHints } = useWhiteboardActions();
+  const rows = data.branches ?? [];
+  const hints = conditionHints;
+  const canRemove = rows.length > 1;
+  const hintsId = `mss-condition-hints-${(data.beatUid ?? id).replace(/[^a-zA-Z0-9]/g, "")}`;
+
+  return (
+    <div
+      data-beat-uid={data.beatUid ?? id}
+      className={`h-full w-full overflow-hidden rounded-xl border p-3 shadow-sm ${
+        data.isHighlighted ? "ring-2 ring-indigo-500" : ""
+      }`}
+      style={baseCardStyle}
+      data-testid="mss-condition-gate"
+    >
+      <Handle type="target" position={Position.Left} />
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <span
+          className="mss-pill inline-block px-2 py-0.5 text-[10px] font-semibold"
+          style={{
+            background: "var(--mss-pill-condition-bg)",
+            color: "var(--mss-pill-condition-ink)",
+          }}
+        >
+          ◇ CONDITION GATE
+        </span>
+        <span className="flex items-center gap-1">
+          <button
+            type="button"
+            aria-label="Add condition branch"
+            title="Add another - elif branch (inserted before else)"
+            onClick={(e) => {
+              e.stopPropagation();
+              mutations.addConditionBranchOfType(id, "elif");
+            }}
+            className="mss-pill min-h-[22px] rounded-full border px-2 text-[10px] font-bold"
+            style={{
+              background: "var(--mss-cta)",
+              color: "var(--mss-cta-ink)",
+              borderColor: "var(--mss-card-bg)",
+            }}
+          >
+            + Elif
+          </button>
+          <button
+            type="button"
+            aria-label="Add else branch"
+            title="Add the else fallthrough branch"
+            onClick={(e) => {
+              e.stopPropagation();
+              mutations.addConditionBranchOfType(id, "else");
+            }}
+            className="mss-pill min-h-[22px] rounded-full border px-2 text-[10px] font-bold"
+            style={{ borderColor: "var(--mss-border)" }}
+          >
+            + Else
+          </button>
+        </span>
+      </div>
+      <ul className="space-y-1.5 text-xs">
+        {rows.length === 0 && (
+          <li className="rounded border px-2 py-1 font-mono opacity-60" style={OPTION_ROW_STYLE}>
+            {data.conditionExpr || "if ..."}
+          </li>
+        )}
+        {rows.map((branch) => {
+          const editable = branch.keyword !== "else" && branch.keyword !== "random_weight";
+          return (
+            <li
+              key={branch.handleId}
+              className="relative space-y-1 rounded border px-2 py-1.5 font-mono text-[11px]"
+              style={OPTION_ROW_STYLE}
+              data-testid={`mss-branch-row-${branch.handleId}`}
+            >
+              <div className="flex items-center gap-1">
+                <span
+                  className="shrink-0 font-semibold uppercase"
+                  style={{ color: "var(--mss-ink-muted)" }}
+                >
+                  {branch.keyword === "random_weight" ? "%" : branch.keyword}
+                </span>
+                {editable ? (
+                  <input
+                    type="text"
+                    list={hintsId}
+                    value={branch.expr}
+                    onChange={(e) => {
+                      e.stopPropagation();
+                      mutations.editConditionBranch(id, branch.index, e.target.value);
+                    }}
+                    onBlur={(e) => {
+                      // Final value lands in the AST once, on leave.
+                      mutations.editConditionBranch(id, branch.index, e.target.value);
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onKeyDown={isolateKey}
+                    spellCheck={false}
+                    aria-label={`Edit ${branch.keyword} condition expression`}
+                    placeholder='StoryState.get_flag("read_diary") == true'
+                    className={`${EDIT_CLASS} mss-condition-input min-w-0 flex-1 rounded border bg-transparent px-1 py-0.5 text-[11px]`}
+                    style={{ borderColor: "var(--mss-border)" }}
+                  />
+                ) : branch.keyword === "random_weight" ? (
+                  <span className="truncate">{branch.weightPercent ?? 100}%</span>
+                ) : (
+                  <span className="truncate opacity-70">fallthrough</span>
+                )}
+                {canRemove && (
+                  <button
+                    type="button"
+                    aria-label={`Remove ${branch.keyword} branch`}
+                    title="Remove this branch and its beats"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      mutations.removeConditionBranch(id, branch.index);
+                    }}
+                    className="shrink-0 rounded px-1 text-[11px] font-bold opacity-60 hover:opacity-100"
+                    style={{ color: "var(--mss-danger, #E11D48)" }}
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+              {!branch.isWired && branch.keyword !== "else" && (
+                <span className="block text-[9px] uppercase tracking-wide opacity-50">
+                  empty · drag or + to fill
+                </span>
+              )}
+              {/* One dedicated source handle per branch index (branch-0, branch-1, ...) */}
+              <Handle
+                id={branch.handleId}
+                type="source"
+                position={Position.Right}
+                style={{ top: "50%", right: -9 }}
+              />
+            </li>
+          );
+        })}
+      </ul>
+      {hints.length > 0 && (
+        <datalist id={hintsId}>
+          {hints.map((h) => (
+            <option key={h} value={h} />
+          ))}
+        </datalist>
+      )}
+    </div>
+  );
+});
