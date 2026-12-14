@@ -3,13 +3,17 @@ import type {
   LintDiagnostic,
   ProjectSchema,
   ReflectedApiContract,
+  ReflectedFunction,
 } from "@core/ast/schema-contract";
 import type { DialectDriver, ParseFileInput } from "@core/ports/dialect-driver.port";
 import { DriverRegistry, driverRegistry } from "@core/registry/driver-registry";
 import { parseDialogueFile, buildEdges } from "./cst-parser";
 import { emitDialogueFile } from "./cst-emitter";
 import { collectReflectedApi, lintWorkspace as lintDialectWorkspace } from "./dm-linter";
-import { reflectGodotRepository } from "./gdscript-reflector";
+import {
+  filterGameFunctionPills,
+  reflectGodotRepository,
+} from "./gdscript-reflector";
 
 export * from "./dialogue-syntax";
 export * from "./cst-parser";
@@ -68,6 +72,13 @@ export function createGodotNathanHoadDriver(): DialectDriver {
       return Promise.resolve(
         collectReflectedApi(repoFiles, schema.excludedMethods)
       );
+    },
+
+    filterFunctionPills(
+      functions: readonly ReflectedFunction[],
+      options
+    ): ReflectedFunction[] {
+      return filterGameFunctionPills(functions, options);
     },
   };
 }

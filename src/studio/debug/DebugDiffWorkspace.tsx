@@ -220,15 +220,23 @@ export function DebugDiffWorkspace({
                   {hunk.lines.map((l, idx) => (
                     <div
                       key={idx}
+                      data-diff-kind={l.kind}
+                      data-testid={
+                        l.kind === "add"
+                          ? "mss-diff-line-add"
+                          : l.kind === "remove"
+                            ? "mss-diff-line-remove"
+                            : undefined
+                      }
                       onDoubleClick={() =>
                         onJumpToLine?.(l.newLineNumber ?? l.oldLineNumber ?? 1)
                       }
-                      className={`flex gap-3 px-3 py-0.5 ${
+                      className={`flex gap-3 border-l-2 px-3 py-0.5 ${
                         l.kind === "add"
-                          ? "bg-emerald-500/15"
+                          ? "border-emerald-500 bg-emerald-500/15 text-emerald-950 dark:text-emerald-200"
                           : l.kind === "remove"
-                            ? "bg-rose-500/15"
-                            : ""
+                            ? "line-through border-rose-500 bg-rose-500/15 text-rose-900 dark:text-rose-200"
+                            : "border-transparent"
                       }`}
                     >
                       <span className="w-6 select-none text-right opacity-50">
@@ -237,7 +245,16 @@ export function DebugDiffWorkspace({
                       <span className="w-6 select-none text-right opacity-50">
                         {l.newLineNumber ?? ""}
                       </span>
-                      <span className="w-4 select-none font-bold">
+                      <span
+                        className="w-4 select-none font-bold"
+                        data-testid={
+                          l.kind === "add"
+                            ? "mss-diff-gutter-add"
+                            : l.kind === "remove"
+                              ? "mss-diff-gutter-remove"
+                              : undefined
+                        }
+                      >
                         {l.kind === "add" ? "+" : l.kind === "remove" ? "-" : " "}
                       </span>
                       <span className="flex-1 whitespace-pre">{l.content}</span>

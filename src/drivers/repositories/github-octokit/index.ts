@@ -1,6 +1,13 @@
 import { Octokit } from "@octokit/rest";
 import type {
+  BranchInfo,
+  CreatePullRequestRequest,
+  MergeBranchRequest,
+  MergeMethod,
+  MergeResult,
   PulledWorkspace,
+  PullRequestResult,
+  PullRequestSummary,
   PushBatchRequest,
   PushBatchResult,
   RepositoryConnectionConfig,
@@ -21,10 +28,19 @@ import {
   pullGitHubWorkspace,
 } from "./pull";
 import { pushGitHubBatch, type PushBatchOptions } from "./push";
+import {
+  createGitHubBranch,
+  createGitHubPullRequest,
+  listGitHubBranches,
+  listGitHubPullRequests,
+  mergeGitHubBranch,
+  mergeGitHubPullRequest,
+} from "./branches";
 
 export * from "./auth";
 export * from "./pull";
 export * from "./push";
+export * from "./branches";
 
 export const GITHUB_OCTOKIT_DRIVER_ID = "github-octokit" as const;
 
@@ -133,6 +149,61 @@ export function createGitHubOctokitDriver(
       request: PushBatchRequest
     ): Promise<PushBatchResult> {
       return pushGitHubBatch(requireClient(), session, request, pushOptions);
+    },
+
+    listBranches(session: RepositorySession): Promise<BranchInfo[]> {
+      return listGitHubBranches(requireClient(), session);
+    },
+
+    createBranch(
+      session: RepositorySession,
+      newBranch: string,
+      fromBranch: string
+    ): Promise<BranchInfo> {
+      return createGitHubBranch(requireClient(), session, newBranch, fromBranch);
+    },
+
+    async pushToBranch(
+      session: RepositorySession,
+      branch: string,
+      request: Omit<PushBatchRequest, "mode" | "prTitle" | "prBody">
+    ): Promise<PushBatchResult> {
+      const result = await pushGitHubBatch(
+        requireClient(),
+        { ...session, branch },
+        { ...request, mode: "direct" },
+        pushOptions
+      );
+      return { ...result, branch };
+    },
+
+    createPullRequest(
+      session: RepositorySession,
+      request: CreatePullRequestRequest
+    ): Promise<PullRequestResult> {
+      return createGitHubPullRequest(requireClient(), session, request);
+    },
+
+    listPullRequests(
+      session: RepositorySession,
+      options?: { state?: "open" | "closed" | "all"; baseBranch?: string }
+    ): Promise<PullRequestSummary[]> {
+      return listGitHubPullRequests(requireClient(), session, options);
+    },
+
+    mergePullRequest(
+      session: RepositorySession,
+      pullNumber: number,
+      options: { mergeMethod: MergeMethod; commitMessage?: string }
+    ): Promise<MergeResult> {
+      return mergeGitHubPullRequest(requireClient(), session, pullNumber, options);
+    },
+
+    mergeBranch(
+      session: RepositorySession,
+      request: MergeBranchRequest
+    ): Promise<MergeResult> {
+      return mergeGitHubBranch(requireClient(), session, request);
     },
   };
 }

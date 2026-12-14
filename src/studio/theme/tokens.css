@@ -79,6 +79,37 @@
   animation: mss-halo-pulse 420ms var(--mss-ease) forwards;
 }
 
+/* ---- Drag-and-drop insertion indicator ---- */
+
+/* Glowing hairline that appears between beat blocks while a function pill hovers. */
+@keyframes mss-drop-glow {
+  0%,
+  100% {
+    opacity: 0.65;
+    box-shadow: 0 0 8px 1px var(--mss-cta);
+  }
+  50% {
+    opacity: 1;
+    box-shadow: 0 0 16px 4px var(--mss-cta);
+  }
+}
+
+.mss-drop-indicator {
+  animation: mss-drop-glow 900ms ease-in-out infinite;
+}
+
+/* Condition expressions are edited inline, so keep the input invisible until focused. */
+.mss-condition-input::placeholder {
+  color: var(--mss-ink-muted);
+  opacity: 0.7;
+}
+
+.mss-condition-input:focus {
+  outline: none;
+  border-color: var(--mss-cta);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mss-cta) 25%, transparent);
+}
+
 /* ---- Whiteboard canvas cursor + chrome ---- */
 
 /* Select mode: default arrow, but middle-mouse / Space / trackpad pan grabs. */

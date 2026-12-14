@@ -115,14 +115,15 @@ function mapAllSections(
 export function insertBeatAfter(
   file: ScriptFileAST,
   sourceUid: string,
-  beat: BeatNode
+  beat: BeatNode,
+  where: "before" | "after" = "after"
 ): ScriptFileAST {
   let changed = false;
   const walk = (nodes: readonly BeatNode[]): BeatNode[] => {
     const next: BeatNode[] = [];
     for (const node of nodes) {
       if (node.uid === sourceUid) {
-        next.push(node, beat);
+        next.push(...(where === "before" ? [beat, node] : [node, beat]));
         changed = true;
         continue;
       }
@@ -330,6 +331,70 @@ export function updateBranchCondition(
           : entry
       );
       return { ...node, branches };
+    })
+  );
+  return changed ? commit(file, sections) : file;
+}
+
+/**
+ * Removes one branch from a condition gate.
+ *
+ * The branch's own body is dropped with it (those beats would otherwise be
+ * orphaned), and a gate must keep at least one branch, so the last remaining
+ * branch is left untouched. Because handles are index-derived (`branch-<n>`), the
+ * surviving branches renumber and `rebuildEdges` reattaches their wires.
+ */
+export function removeConditionBranch(
+  file: ScriptFileAST,
+  conditionUid: string,
+  branchIndex: number
+): ScriptFileAST {
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, conditionUid, (node) => {
+      if (node.kind !== "condition") {
+        return node;
+      }
+      if (node.branches.length <= 1 || !node.branches[branchIndex]) {
+        return node;
+      }
+      changed = true;
+      const branches = node.branches.filter((_, index) => index !== branchIndex);
+      return { ...node, branches, span: markSpanDirty(node.span) };
+    })
+  );
+  return changed ? commit(file, sections) : file;
+}
+
+/**
+ * Rewrites an existing `do Owner.func(...)` mutation in place — used when the
+ * writer re-opens the typed parameter configurator on a function card. Only the
+ * targeted beat changes; its span is marked dirty so the emitter recompiles it.
+ */
+export function updateFunctionCall(
+  file: ScriptFileAST,
+  beatUid: string,
+  callee: string,
+  args: readonly string[]
+): ScriptFileAST {
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, beatUid, (node) => {
+      if (node.kind !== "function_call") {
+        return node;
+      }
+      changed = true;
+      // Keep whatever DM3 keyword the line already used (`set` would change the
+      // statement's meaning, so only call-style keywords are preserved).
+      const keyword = /^(do|call|wait|speed)\b/.exec(node.rawExpression)?.[1] ?? "do";
+      const rawExpression = `${keyword} ${callee}(${args.join(", ")})`;
+      return {
+        ...node,
+        callee,
+        args: [...args],
+        rawExpression,
+        span: { ...node.span, rawText: rawExpression, dirty: true },
+      };
     })
   );
   return changed ? commit(file, sections) : file;

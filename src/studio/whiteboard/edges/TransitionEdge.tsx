@@ -22,7 +22,11 @@ export interface TransitionEdgeData extends Record<string, unknown> {
   pillText?: string;
   isDropHighlighted?: boolean;
   isConvergence?: boolean;
-  onDropFunction?: (sourceId: string, fnJson: string) => void;
+  onDropFunction?: (
+    sourceId: string,
+    fnJson: string,
+    point: { x: number; y: number }
+  ) => void;
 }
 
 export type StudioEdge = Edge<TransitionEdgeData>;
@@ -95,17 +99,22 @@ export const TransitionEdge = React.memo(function TransitionEdge({
           setDragHover(false);
           if (fnJson) {
             e.preventDefault();
-            data?.onDropFunction?.(source, fnJson);
+            data?.onDropFunction?.(source, fnJson, {
+              x: e.clientX,
+              y: e.clientY,
+            });
           }
         }}
       />
       <BaseEdge
         id={id}
         path={edgePath}
+        data-testid={dragHover ? "mss-edge-drop-glow" : undefined}
         style={{
           stroke: highlighted ? "#0D9488" : "var(--mss-border)",
           strokeWidth: highlighted ? 3 : 2,
           strokeDasharray: isJump ? "7 5" : undefined,
+          filter: dragHover ? "drop-shadow(0 0 6px #0D9488)" : undefined,
         }}
       />
       {showPill && (

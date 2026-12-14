@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import type { ScriptFileAST } from "@core/ast/narrative-ast";
 import type { ProjectSchema } from "@core/ast/schema-contract";
 import { driverRegistry } from "@core/registry/driver-registry";
+import { DiffCodeLines, DiffStatBadges } from "../debug/DiffCodeLines";
 
 export interface ScriptSheetDrawerProps {
   isOpen: boolean;
@@ -29,6 +30,8 @@ export function ScriptSheetDrawer({
 }: ScriptSheetDrawerProps) {
   const [peekCode, setPeekCode] = useState(false);
   const [slashOpen, setSlashOpen] = useState(false);
+  /** Git-style colored draft-vs-baseline rows by default; Clean Source is opt-out. */
+  const [diffView, setDiffView] = useState(true);
 
   const section = useMemo(() => {
     if (!file) return null;
@@ -94,21 +97,41 @@ export function ScriptSheetDrawer({
       {peekCode ? (
         <div className="flex min-h-0 flex-1 flex-col">
           <div
-            className="border-b px-5 py-1.5 text-[10px] uppercase tracking-wider"
+            className="flex items-center justify-between gap-2 border-b px-5 py-1.5 text-[10px] uppercase tracking-wider"
             style={{
               borderColor: "var(--mss-border)",
               background: "var(--mss-card-bg)",
               color: "var(--mss-ink-muted)",
             }}
           >
-            Local draft · unsaved to GitHub (publish is explicit)
+            <span>Local draft · unsaved to GitHub (publish is explicit)</span>
+            <span className="flex items-center gap-2 normal-case">
+              <DiffStatBadges
+                baselineText={file.baselineText ?? ""}
+                currentText={emittedCode}
+              />
+              <button
+                type="button"
+                onClick={() => setDiffView((d) => !d)}
+                data-testid="mss-diff-toggle"
+                className="rounded border px-2 py-0.5 font-medium"
+                style={{ borderColor: "var(--mss-border)" }}
+              >
+                {diffView ? "Diff View" : "Clean Source"}
+              </button>
+            </span>
           </div>
-          <pre
-            className="flex-1 overflow-auto p-5 font-mono text-xs leading-relaxed"
-            style={{ background: "var(--mss-canvas-bg)" }}
-          >
-            {emittedCode}
-          </pre>
+          <div className="flex-1 overflow-auto p-5" style={{ background: "var(--mss-canvas-bg)" }}>
+            {diffView ? (
+              <DiffCodeLines
+                baselineText={file.baselineText ?? ""}
+                currentText={emittedCode}
+                mode="diff"
+              />
+            ) : (
+              <pre className="font-mono text-xs leading-relaxed">{emittedCode}</pre>
+            )}
+          </div>
         </div>
       ) : (
         <div className="flex-1 overflow-y-auto p-6 space-y-4">

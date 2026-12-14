@@ -24,13 +24,32 @@ export interface OctokitLike {
           push?: boolean;
           admin?: boolean;
         };
+        default_branch?: string;
       };
     }>;
     getBranch(params: { owner: string; repo: string; branch: string }): Promise<{
       data: {
         protected: boolean;
+        commit?: { sha?: string };
       };
     }>;
+    /** `GET /repos/{owner}/{repo}/branches` */
+    listBranches(params: {
+      owner: string;
+      repo: string;
+      per_page?: number;
+      page?: number;
+    }): Promise<{
+      data: Array<{ name: string; commit: { sha: string } }>;
+    }>;
+    /** `POST /repos/{owner}/{repo}/merges` — branch-to-branch merge. */
+    mergeBranch?(params: {
+      owner: string;
+      repo: string;
+      base: string;
+      head: string;
+      commit_message?: string;
+    }): Promise<{ data: { sha: string } | null }>;
     listForAuthenticatedUser?(params: {
       sort?: "created" | "updated" | "pushed" | "full_name";
       per_page?: number;
@@ -115,10 +134,24 @@ export interface OctokitLike {
     list(params: {
       owner: string;
       repo: string;
-      head: string;
-      base: string;
+      head?: string;
+      base?: string;
       state: "open" | "closed" | "all";
-    }): Promise<{ data: Array<{ number: number; html_url: string }> }>;
+      per_page?: number;
+      sort?: "created" | "updated" | "popularity";
+      direction?: "asc" | "desc";
+    }): Promise<{
+      data: Array<{
+        number: number;
+        html_url: string;
+        title?: string;
+        state?: string;
+        head?: { ref?: string };
+        base?: { ref?: string };
+        mergeable?: boolean | null;
+        mergeable_state?: string | null;
+      }>;
+    }>;
     create(params: {
       owner: string;
       repo: string;
@@ -126,7 +159,44 @@ export interface OctokitLike {
       head: string;
       base: string;
       body?: string;
-    }): Promise<{ data: { number: number; html_url: string } }>;
+      draft?: boolean;
+    }): Promise<{
+      data: {
+        number: number;
+        html_url: string;
+        title?: string;
+        state?: string;
+        head?: { ref?: string };
+        base?: { ref?: string };
+      };
+    }>;
+    get(params: {
+      owner: string;
+      repo: string;
+      pull_number: number;
+    }): Promise<{
+      data: {
+        number: number;
+        html_url: string;
+        title?: string;
+        state?: string;
+        head?: { ref?: string };
+        base?: { ref?: string };
+        mergeable?: boolean | null;
+        mergeable_state?: string | null;
+      };
+    }>;
+    /** `PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge` */
+    merge(params: {
+      owner: string;
+      repo: string;
+      pull_number: number;
+      merge_method: "merge" | "squash" | "rebase";
+      commit_title?: string;
+      commit_message?: string;
+    }): Promise<{
+      data: { merged?: boolean; sha?: string; message?: string };
+    }>;
   };
 }
 

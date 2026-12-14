@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import type { ReflectedFunction } from "@core/ast/schema-contract";
-import { filterGameFunctionPills } from "@drivers/dialects/godot-nathan-hoad/gdscript-reflector";
+import { driverRegistry } from "@core/registry/driver-registry";
 
 export interface GameFunctionsDockProps {
   functions: readonly ReflectedFunction[];
@@ -17,17 +17,18 @@ export function GameFunctionsDock({
   onDragStartFunction,
 }: GameFunctionsDockProps) {
   /**
-   * Second defensive pass: `addons/` plugin internals, Dialogue Manager
-   * plumbing and duplicate pills never reach the writer-facing tray.
+   * Second defensive pass, requested through the dialect port so the studio never
+   * depends on a concrete driver: `addons/` plugin internals, Dialogue Manager
+   * plumbing and duplicate pills must not reach the writer-facing tray.
    */
-  const pills = useMemo(
-    () =>
-      filterGameFunctionPills(functions, {
-        stateSingletons,
-        excludedMethods,
-      }),
-    [functions, stateSingletons, excludedMethods]
-  );
+  const pills = useMemo(() => {
+    const dialect = driverRegistry.getActiveDialect();
+    if (!dialect.filterFunctionPills) return [...functions];
+    return dialect.filterFunctionPills(functions, {
+      stateSingletons,
+      excludedMethods,
+    });
+  }, [functions, stateSingletons, excludedMethods]);
 
   if (pills.length === 0) {
     return null;

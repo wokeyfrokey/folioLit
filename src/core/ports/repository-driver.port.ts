@@ -92,6 +92,77 @@ export interface AccessibleRepoSummary {
   updatedAt: string;
 }
 
+/** A Git ref in the connected repository. */
+export interface BranchInfo {
+  name: string;
+  /** HEAD commit sha of the branch. */
+  sha: string;
+  isDefault: boolean;
+}
+
+export type MergeMethod = "merge" | "squash" | "rebase";
+
+/** Result of opening a pull request; `url` is clickable for the writer. */
+export interface PullRequestResult {
+  number: number;
+  url: string;
+  state: string;
+  headBranch: string;
+  baseBranch: string;
+  title: string;
+}
+
+/** Lightweight PR row for the merge picker. */
+export interface PullRequestSummary {
+  number: number;
+  title: string;
+  url: string;
+  state: string;
+  headBranch: string;
+  baseBranch: string;
+  /** null while GitHub is still computing mergeability. */
+  mergeable: boolean | null;
+  mergeableState?: string;
+}
+
+export interface CreatePullRequestRequest {
+  headBranch: string;
+  baseBranch: string;
+  title: string;
+  body?: string;
+  /** Delete the head branch after merge; purely advisory metadata for the body. */
+  draft?: boolean;
+}
+
+export interface MergeBranchRequest {
+  headBranch: string;
+  baseBranch: string;
+  mergeMethod: MergeMethod;
+  commitMessage?: string;
+}
+
+export interface MergeResult {
+  /** SHA of the merge/squash/rebase commit now on the base branch. */
+  mergeCommitSha: string;
+  baseBranch: string;
+  headBranch: string;
+  method: MergeMethod;
+  /** True when the branches were already identical and no commit was created. */
+  alreadyUpToDate: boolean;
+}
+
+/**
+ * True when an error from {@link RepositoryDriver.mergeBranch} or
+ * `.mergePullRequest` means the refs conflict and the writer must re-sync.
+ * Kept as a duck-typed guard so `src/studio/` can classify failures without
+ * importing anything from the concrete driver implementation.
+ */
+export function isMergeConflictError(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const e = err as { name?: string; status?: number };
+  return e.name === "MergeConflictError" || e.status === 409;
+}
+
 export interface RepositoryDriver {
   readonly id: string;
   readonly displayName: string;
@@ -118,4 +189,61 @@ export interface RepositoryDriver {
     session: RepositorySession,
     request: PushBatchRequest
   ): Promise<PushBatchResult>;
+
+  /**
+   * All branches (`GET /repos/{owner}/{repo}/branches`) so writers can choose an
+   * existing target or the base for a new branch.
+   */
+  listBranches(session: RepositorySession): Promise<BranchInfo[]>;
+
+  /**
+   * Creates a new Git ref (`POST /repos/{owner}/{repo}/git/refs`) pointing at
+   * `fromBranch`'s HEAD.
+   */
+  createBranch(
+    session: RepositorySession,
+    newBranch: string,
+    fromBranch: string
+  ): Promise<BranchInfo>;
+
+  /**
+   * Commits the given files directly onto `branch` (which may be a branch other
+   * than the session's working branch), returning the new commit sha.
+   */
+  pushToBranch(
+    session: RepositorySession,
+    branch: string,
+    request: Omit<PushBatchRequest, "mode" | "prTitle" | "prBody">
+  ): Promise<PushBatchResult>;
+
+  /** Opens a PR (`POST /repos/{owner}/{repo}/pulls`) and returns its number + URL. */
+  createPullRequest(
+    session: RepositorySession,
+    request: CreatePullRequestRequest
+  ): Promise<PullRequestResult>;
+
+  /** Open pull requests, newest first, for the merge picker. */
+  listPullRequests(
+    session: RepositorySession,
+    options?: { state?: "open" | "closed" | "all"; baseBranch?: string }
+  ): Promise<PullRequestSummary[]>;
+
+  /**
+   * Merges an open PR (`PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge`).
+   * Throws `MergeConflictError` on 409/dirty.
+   */
+  mergePullRequest(
+    session: RepositorySession,
+    pullNumber: number,
+    options: { mergeMethod: MergeMethod; commitMessage?: string }
+  ): Promise<MergeResult>;
+
+  /**
+   * Merges a branch into another (`POST /repos/{owner}/{repo}/merges`, falling
+   * back to the PR API when the direct merge is rejected).
+   */
+  mergeBranch(
+    session: RepositorySession,
+    request: MergeBranchRequest
+  ): Promise<MergeResult>;
 }

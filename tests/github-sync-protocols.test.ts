@@ -18,6 +18,10 @@ import {
   type OctokitLike,
 } from "@drivers/repositories/github-octokit/index";
 import { createRepoPortraitAssetDriver } from "@drivers/assets/repo-portrait-resolver/index";
+import {
+  isMergeConflictError,
+  type RepoMutation,
+} from "@core/ports/repository-driver.port";
 
 function encodeBase64Utf8(text: string): string {
   const bytes = new TextEncoder().encode(text);
@@ -40,9 +44,39 @@ interface MockGitHubState {
   >;
   blobs: Record<string, string>;
   refs: Record<string, string>;
-  prs: Array<{ number: number; title: string; head: string; base: string; html_url: string }>;
+  prs: Array<{
+    number: number;
+    title: string;
+    head: string;
+    base: string;
+    html_url: string;
+    state?: string;
+    mergeable?: boolean | null;
+    mergeableState?: string;
+    merged?: boolean;
+  }>;
   createBlobCalls: number;
   lastUpdateRefForce: boolean | null;
+  /** Extra branch names beyond `refs`, so `listBranches` has something to show. */
+  branchNames?: string[];
+  /** When set, `repos.mergeBranch` fails with this status (conflict simulation). */
+  mergeStatus?: number | null;
+  /** Last merge method used by either merge route. */
+  lastMergeMethod?: string | null;
+}
+
+/** GitHub nests head/base as objects; the mock mirrors the real response shape. */
+function asPullApiResponse(pr: MockGitHubState["prs"][number]) {
+  return {
+    number: pr.number,
+    title: pr.title,
+    state: pr.state ?? "open",
+    html_url: pr.html_url,
+    head: { ref: pr.head, sha: "commit_head" },
+    base: { ref: pr.base, sha: "commit_base" },
+    mergeable: pr.mergeable ?? null,
+    mergeable_state: pr.mergeableState ?? "clean",
+  };
 }
 
 function createMockOctokit(state: MockGitHubState): OctokitLike {
@@ -50,10 +84,60 @@ function createMockOctokit(state: MockGitHubState): OctokitLike {
   return {
     repos: {
       async get() {
-        return { data: { permissions: { pull: true, push: true, admin: false } } };
+        return {
+          data: {
+            permissions: { pull: true, push: true, admin: false },
+            default_branch: "main",
+          },
+        };
       },
-      async getBranch() {
-        return { data: { protected: false } };
+      async getBranch({ branch }) {
+        const sha = state.refs[`heads/${branch}`];
+        if (!sha) {
+          throw Object.assign(new Error(`Not Found: ${branch}`), { status: 404 });
+        }
+        return { data: { protected: false, commit: { sha } } };
+      },
+      async listBranches() {
+        const names = [
+          ...new Set([
+            ...Object.keys(state.refs)
+              .filter((k) => k.startsWith("heads/"))
+              .map((k) => k.replace(/^heads\//, "")),
+            ...(state.branchNames ?? []),
+          ]),
+        ];
+        return {
+          data: names.map((name) => ({
+            name,
+            commit: { sha: state.refs[`heads/${name}`] ?? "commit_0" },
+          })),
+        };
+      },
+      async mergeBranch({ base, head }) {
+        state.lastMergeMethod = "merge";
+        if (state.mergeStatus) {
+          throw Object.assign(
+            new Error("Conflict: Merge conflict between refs"),
+            { status: state.mergeStatus }
+          );
+        }
+        const sha = state.refs[`heads/${head}`] ?? "";
+        state.refs[`heads/${base}`] = sha;
+        state.headSha = sha;
+        return { data: { sha } };
+      },
+      async listForAuthenticatedUser() {
+        return {
+          data: [
+            {
+              full_name: "wokeyfrokey/folioLit",
+              default_branch: "main",
+              updated_at: "2026-01-01T00:00:00Z",
+              owner: { avatar_url: "https://avatars/1" },
+            },
+          ],
+        };
       },
     },
     git: {
@@ -67,6 +151,13 @@ function createMockOctokit(state: MockGitHubState): OctokitLike {
       },
       async createRef({ ref, sha }) {
         const key = ref.replace(/^refs\//, "");
+        if (state.refs[key]) {
+          // GitHub refuses to create a ref that already exists.
+          throw Object.assign(
+            new Error(`Reference already exists: refs already exists: ${ref}`),
+            { status: 422 }
+          );
+        }
         state.refs[key] = sha;
         return { data: { ref, object: { sha } } };
       },
@@ -140,11 +231,23 @@ function createMockOctokit(state: MockGitHubState): OctokitLike {
     },
     pulls: {
       async list({ head, base }) {
-        const branchName = head.includes(":") ? head.split(":")[1] : head;
+        const branchName = head && head.includes(":") ? head.split(":")[1] : head;
         const matches = state.prs.filter(
-          (p) => p.head === branchName && p.base === base
+          (p) =>
+            (branchName === undefined || branchName === "" || p.head === branchName) &&
+            (base === undefined || p.base === base) &&
+            (p.state ?? "open") === "open"
         );
-        return { data: matches };
+        return { data: matches.map(asPullApiResponse) };
+      },
+      async get({ pull_number }) {
+        const pr = state.prs.find((p) => p.number === pull_number);
+        if (!pr) {
+          throw Object.assign(new Error(`Not Found: PR ${pull_number}`), {
+            status: 404,
+          });
+        }
+        return { data: asPullApiResponse(pr) };
       },
       async create({ title, head, base }) {
         const pr = {
@@ -155,7 +258,28 @@ function createMockOctokit(state: MockGitHubState): OctokitLike {
           html_url: `https://github.com/wokeyfrokey/folioLit/pull/${state.prs.length + 1}`,
         };
         state.prs.push(pr);
-        return { data: pr };
+        return { data: asPullApiResponse(pr) };
+      },
+      async merge({ pull_number, merge_method }) {
+        state.lastMergeMethod = merge_method;
+        const pr = state.prs.find((p) => p.number === pull_number);
+        if (!pr) {
+          throw Object.assign(new Error(`Not Found: PR ${pull_number}`), {
+            status: 404,
+          });
+        }
+        if (pr.mergeable === false || state.mergeStatus === 409) {
+          throw Object.assign(
+            new Error("Pull Request is not mergeable and cannot be merged"),
+            { status: 409 }
+          );
+        }
+        pr.state = "closed";
+        pr.merged = true;
+        const sha = state.refs[`heads/${pr.head}`] ?? `commit_${counter++}`;
+        state.refs[`heads/${pr.base}`] = sha;
+        state.headSha = sha;
+        return { data: { merged: true, sha } };
       },
     },
   };
@@ -526,5 +650,170 @@ describe("GitHub Sync Protocols (T-GIT-01..12)", () => {
     const resolved = await assetDriver.resolvePortrait("Parent", "Base");
     expect(resolved?.url).toBe("repo://Assets/Portraits/Parent/Base/parent_base.png");
     expect(assetDriver.validateExpressionExists("Parent", "Happy", schema)).toBe(false);
+  });
+});
+
+describe("GitHub Branch / PR / Merge Workflows (T-GIT-13..20)", () => {
+  async function connect(state: MockGitHubState) {
+    const driver = createGitHubOctokitDriver(() => createMockOctokit(state));
+    const session = await driver.connect({
+      owner: "wokeyfrokey",
+      repo: "folioLit",
+      branch: "main",
+      token: "ghp_test",
+    });
+    return { driver, session };
+  }
+
+  const upsert = (content: string): RepoMutation => ({
+    kind: "upsert",
+    repoPath: "Resources/Dialogue Scripts/Intro.dialogue",
+    content,
+  });
+
+  it("T-GIT-13: lists branches and flags the repository default", async () => {
+    const state = makeBaseState();
+    state.branchNames = ["feature/writing-pass"];
+    const { driver, session } = await connect(state);
+
+    const branches = await driver.listBranches(session);
+    expect(branches.map((b) => b.name)).toEqual(
+      expect.arrayContaining(["main", "feature/writing-pass"])
+    );
+    expect(branches.find((b) => b.name === "main")?.isDefault).toBe(true);
+  });
+
+  it("T-GIT-14: creates a branch off a chosen base ref", async () => {
+    const state = makeBaseState();
+    state.refs["heads/main"] = "commit_base";
+    state.commits.commit_base = {
+      treeSha: "tree_0",
+      message: "base",
+      parents: [],
+    };
+    const { driver, session } = await connect(state);
+
+    const branch = await driver.createBranch(
+      session,
+      "feature/narrative-pass",
+      "main"
+    );
+    expect(branch.name).toBe("feature/narrative-pass");
+    expect(branch.sha).toBe("commit_base");
+    expect(state.refs["heads/feature/narrative-pass"]).toBe("commit_base");
+  });
+
+  it("T-GIT-15: surfaces a typed error when the branch already exists", async () => {
+    const state = makeBaseState();
+    const { driver, session } = await connect(state);
+
+    await expect(
+      driver.createBranch(session, "main", "main")
+    ).rejects.toMatchObject({ name: "BranchAlreadyExistsError" });
+  });
+
+  it("T-GIT-16: pushes drafts onto a non-default branch without touching main", async () => {
+    const state = makeBaseState();
+    const { driver, session } = await connect(state);
+    await driver.createBranch(session, "drafts/intro", "main");
+    const mainSha = state.refs["heads/main"];
+
+    const result = await driver.pushToBranch(session, "drafts/intro", {
+      baseCommitSha: mainSha ?? "",
+      targetDialogueDir: "Resources/Dialogue Scripts",
+      commitMessage: "feat(dialogue): draft intro",
+      mutations: [upsert("~ start\nNarrator: Drafted.\n=> END\n")],
+    });
+
+    expect(result.committedPaths).toEqual([
+      "Resources/Dialogue Scripts/Intro.dialogue",
+    ]);
+    expect(state.refs["heads/drafts/intro"]).toBe(result.newCommitSha);
+    expect(state.refs["heads/main"]).toBe(mainSha);
+  });
+
+  it("T-GIT-17: opens a pull request and returns a clickable URL + number", async () => {
+    const state = makeBaseState();
+    const { driver, session } = await connect(state);
+    await driver.createBranch(session, "drafts/intro", "main");
+
+    const pr = await driver.createPullRequest(session, {
+      headBranch: "drafts/intro",
+      baseBranch: "main",
+      title: "Draft intro beats",
+      body: "Two new lines.",
+    });
+
+    expect(pr.number).toBe(1);
+    expect(pr.url).toBe("https://github.com/wokeyfrokey/folioLit/pull/1");
+    expect(pr.headBranch).toBe("drafts/intro");
+    expect(state.prs[0]?.title).toBe("Draft intro beats");
+  });
+
+  it("T-GIT-18: lists open PRs for the merge picker", async () => {
+    const state = makeBaseState();
+    state.prs.push({
+      number: 7,
+      title: "Week 1 polish",
+      head: "drafts/week1",
+      base: "main",
+      html_url: "https://github.com/wokeyfrokey/folioLit/pull/7",
+    });
+    const { driver, session } = await connect(state);
+
+    const open = await driver.listPullRequests(session, { state: "open" });
+    expect(open).toHaveLength(1);
+    expect(open[0]).toMatchObject({ number: 7, headBranch: "drafts/week1", baseBranch: "main" });
+  });
+
+  it("T-GIT-19: squash-merges a PR and advances the base ref", async () => {
+    const state = makeBaseState();
+    state.refs["heads/drafts/intro"] = "commit_draft";
+    state.commits.commit_draft = {
+      treeSha: "tree_1",
+      message: "draft",
+      parents: ["commit_0"],
+    };
+    const { driver, session } = await connect(state);
+    const pr = await driver.createPullRequest(session, {
+      headBranch: "drafts/intro",
+      baseBranch: "main",
+      title: "Ship intro",
+    });
+
+    const merged = await driver.mergePullRequest(session, pr.number, {
+      mergeMethod: "squash",
+    });
+
+    expect(state.lastMergeMethod).toBe("squash");
+    expect(merged.alreadyUpToDate).toBe(false);
+    expect(merged.baseBranch).toBe("main");
+    expect(merged.headBranch).toBe("drafts/intro");
+    expect(state.refs["heads/main"]).toBe("commit_draft");
+  });
+
+  it("T-GIT-20: reports 409 as a merge conflict instead of a generic failure", async () => {
+    const state = makeBaseState();
+    state.refs["heads/conflicting"] = "commit_other";
+    state.commits.commit_other = {
+      treeSha: "tree_9",
+      message: "diverged",
+      parents: ["commit_0"],
+    };
+    state.mergeStatus = 409;
+    const { driver, session } = await connect(state);
+
+    const err = await driver
+      .mergeBranch(session, {
+        headBranch: "conflicting",
+        baseBranch: "main",
+        mergeMethod: "merge",
+      })
+      .then(() => null)
+      .catch((e: unknown) => e);
+
+    expect(err).toMatchObject({ name: "MergeConflictError", status: 409 });
+    expect(isMergeConflictError(err)).toBe(true);
+    expect(isMergeConflictError(new Error("boom"))).toBe(false);
   });
 });

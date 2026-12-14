@@ -3,6 +3,7 @@ import type {
   LintDiagnostic,
   ProjectSchema,
   ReflectedApiContract,
+  ReflectedFunction,
 } from "../ast/schema-contract";
 
 export interface ParseFileInput {
@@ -62,4 +63,28 @@ export interface DialectDriver {
     repoFiles: ReadonlyMap<string, string>,
     schema: ProjectSchema
   ): Promise<ReflectedApiContract>;
+
+  /**
+   * Final writer-facing pass over reflected functions before they reach the
+   * GAME FUNCTIONS tray. Dialects own this because "noise" is dialect-specific
+   * (e.g. a Godot Dialogue Manager project must hide `addons/` plugin internals
+   * and autoload singletons the script never calls). The studio may only ask for
+   * it through this port, never import a driver implementation.
+   */
+  filterFunctionPills?(
+    functions: readonly ReflectedFunction[],
+    options: FunctionPillFilterOptions
+  ): ReflectedFunction[];
+}
+
+/** Engine-agnostic knobs for {@link DialectDriver.filterFunctionPills}. */
+export interface FunctionPillFilterOptions {
+  /** Lifecycle/destructive methods that must never be offered as pills. */
+  excludedMethods?: readonly string[];
+  /** Autoload singletons holding dialogue state (e.g. `StoryState`). */
+  stateSingletons?: readonly string[];
+  /** Repository sources, used to keep only dialogue-referenced symbols. */
+  repoFiles?: ReadonlyMap<string, string>;
+  /** Upper bound on returned pills. */
+  limit?: number;
 }

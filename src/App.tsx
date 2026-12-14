@@ -27,9 +27,14 @@ import {
   appendConditionBranch,
   findBeatInFile,
   insertBeatAfter,
+  removeConditionBranch,
   revertBeat,
   updateBeatText,
+  updateBranchCondition,
+  updateFunctionCall,
 } from "./studio/whiteboard/beat-mutations";
+import { buildConditionHints } from "@core/reflection/condition-hints";
+import { parseCallExpression, splitTopLevelArgs } from "@core/reflection/typed-params";
 import {
   applyPublishedBaseline,
   collectDraftTexts,
@@ -287,29 +292,97 @@ export function App() {
     [project, activeFileId]
   );
 
+  /** `+ Elif` / `+ Else` on a condition card. */
+  const handleAddConditionBranchOfType = useCallback(
+    (conditionNodeId: string, keyword: "elif" | "else") => {
+      if (!project || !activeFileId) return;
+      const file = project.files[activeFileId];
+      if (!file) return;
+      setProject({
+        ...project,
+        files: {
+          ...project.files,
+          [activeFileId]: appendConditionBranch(file, conditionNodeId, keyword),
+        },
+      });
+    },
+    [project, activeFileId]
+  );
+
+  /** `×` on a branch row: drops the branch and its body, renumbering handles. */
+  const handleRemoveConditionBranch = useCallback(
+    (conditionNodeId: string, branchIndex: number) => {
+      if (!project || !activeFileId) return;
+      const file = project.files[activeFileId];
+      if (!file) return;
+      setProject({
+        ...project,
+        files: {
+          ...project.files,
+          [activeFileId]: removeConditionBranch(file, conditionNodeId, branchIndex),
+        },
+      });
+    },
+    [project, activeFileId]
+  );
+
+  /** Inline edit of a branch's GDScript condition expression. */
+  const handleEditConditionBranch = useCallback(
+    (conditionNodeId: string, branchIndex: number, expr: string) => {
+      if (!project || !activeFileId) return;
+      const file = project.files[activeFileId];
+      if (!file) return;
+      setProject({
+        ...project,
+        files: {
+          ...project.files,
+          [activeFileId]: updateBranchCondition(
+            file,
+            conditionNodeId,
+            branchIndex,
+            expr
+          ),
+        },
+      });
+    },
+    [project, activeFileId]
+  );
+
+  const conditionHints = useMemo(
+    () => buildConditionHints(schema),
+    [schema]
+  );
+
   const handleSpliceFunction = useCallback(
-    (sourceNodeId: string, fn: ReflectedFunction) => {
+    (
+      sourceNodeId: string,
+      fn: ReflectedFunction,
+      callExpression?: string,
+      position: "before" | "after" = "after"
+    ) => {
       if (!project || !activeFileId) return;
       const file = project.files[activeFileId];
       if (!file) return;
 
-      const args = fn.params.map(
-        (p) => p.defaultValue ?? (p.type === "String" ? '""' : "0")
-      );
       const callee = `${fn.singleton}.${fn.name}`;
-      const callExpr = `${callee}(${args.join(", ")})`;
+      // The configurator supplies a fully-typed call; a bare drop falls back to
+      // reflected defaults. Either way the argument list is split on top-level
+      // commas only, so `"a, b"` and `[1, 2]` survive as single arguments.
+      const callExpr = callExpression?.trim() || `${callee}()`;
+      const inner = callExpr.slice(callExpr.indexOf("(") + 1, callExpr.lastIndexOf(")"));
+      const args = inner.trim() === "" ? [] : splitTopLevelArgs(inner);
 
       const newBeat: BeatNode = {
         uid: `${file.fileId}::function_call::${countBeatsOfKind(file, "function_call")}`,
         kind: "function_call",
         callee,
         args,
-        rawExpression: callExpr,
-        isSetMutation: true,
+        rawExpression: `do ${callee}(${args.join(", ")})`,
+        isSetMutation: false,
         span: {
           startLine: 0,
           endLine: 0,
-          rawText: `do ${callExpr}`,
+          rawText: `do ${callee}(${args.join(", ")})`,
           dirty: true,
           indentUnit: file.indentUnit,
           lineEnding: file.lineEnding,
@@ -320,7 +393,27 @@ export function App() {
         ...project,
         files: {
           ...project.files,
-          [activeFileId]: insertBeatAfter(file, sourceNodeId, newBeat),
+          [activeFileId]: insertBeatAfter(file, sourceNodeId, newBeat, position),
+        },
+      });
+    },
+    [project, activeFileId]
+  );
+
+  /** Re-applies a configured call expression to an existing function beat. */
+  const handleReplaceFunctionCall = useCallback(
+    (beatUid: string, callExpression: string) => {
+      if (!project || !activeFileId) return;
+      const file = project.files[activeFileId];
+      if (!file) return;
+      const parsed = parseCallExpression(callExpression);
+      if (!parsed) return;
+      const callee = parsed.owner ? `${parsed.owner}.${parsed.name}` : parsed.name;
+      setProject({
+        ...project,
+        files: {
+          ...project.files,
+          [activeFileId]: updateFunctionCall(file, beatUid, callee, parsed.args),
         },
       });
     },
@@ -515,6 +608,11 @@ export function App() {
                     onSpliceFunction={handleSpliceFunction}
                     onAddChoiceOption={handleAddChoiceOption}
                     onAddConditionBranch={handleAddConditionBranch}
+                    onAddConditionBranchOfType={handleAddConditionBranchOfType}
+                    onRemoveConditionBranch={handleRemoveConditionBranch}
+                    onEditConditionBranch={handleEditConditionBranch}
+                    conditionHints={conditionHints}
+                    onReplaceFunction={handleReplaceFunctionCall}
                     onJumpPortal={handleJumpPortal}
                     onTestStoryLogic={() => setSimulatorOpen((p) => !p)}
                   />
@@ -594,6 +692,15 @@ export function App() {
                       driverRegistry.getActiveDialect(),
                       result
                     );
+                  })
+                }
+                onMergeCompleted={(result) =>
+                  setProject((prev) => {
+                    // Only advance the recorded base when the merge landed on the
+                    // branch the studio is actually tracking.
+                    if (!prev || result.baseBranch !== prev.branch) return prev;
+                    if (!result.mergeCommitSha) return prev;
+                    return { ...prev, baseCommitSha: result.mergeCommitSha };
                   })
                 }
               />

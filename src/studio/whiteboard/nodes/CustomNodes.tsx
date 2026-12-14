@@ -20,6 +20,23 @@ export interface StudioNodeData extends CanvasNodeData {
   onToggleSection?: (sectionUid: string) => void;
   onAddOption?: (hubUid: string) => void;
   onAddBranch?: (conditionUid: string) => void;
+  /** `+ Elif` / `+ Else` on a condition card. */
+  onAddBranchOfType?: (
+    conditionUid: string,
+    keyword: "elif" | "else"
+  ) => void;
+  /** Removes one branch (and its body) from a condition gate. */
+  onRemoveBranch?: (conditionUid: string, branchIndex: number) => void;
+  /** Live edit of a branch's GDScript condition expression. */
+  onEditBranchCondition?: (
+    conditionUid: string,
+    branchIndex: number,
+    expr: string
+  ) => void;
+  /** Reflected `StoryState` members/flags offered as autocomplete hints. */
+  conditionHints?: readonly string[];
+  /** Re-opens the typed parameter configurator for an existing `do` line. */
+  onConfigureFunction?: (nodeId: string) => void;
 }
 
 export type StudioNode = Node<StudioNodeData>;
@@ -282,10 +299,14 @@ export const ConditionNode = React.memo(function ConditionNode({
   data,
 }: NodeProps<StudioNode>) {
   const rows = data.branches ?? [];
+  const hints = data.conditionHints ?? [];
+  const canRemove = rows.length > 1;
+
   return (
     <div
-      className="w-[240px] rounded-xl border p-3 shadow-sm"
+      className="w-[280px] rounded-xl border p-3 shadow-sm"
       style={baseCardStyle}
+      data-testid="mss-condition-gate"
     >
       <Handle type="target" position={Position.Left} />
       <div className="mb-2 flex items-center justify-between gap-2">
@@ -298,23 +319,38 @@ export const ConditionNode = React.memo(function ConditionNode({
         >
           ◇ CONDITION GATE
         </span>
-        <button
-          type="button"
-          aria-label="Add condition branch"
-          title="Add another if / elif / else branch"
-          onClick={(e) => {
-            e.stopPropagation();
-            data.onAddBranch?.(id);
-          }}
-          className="flex min-h-[22px] min-w-[22px] items-center justify-center rounded-full border text-[11px] font-bold"
-          style={{
-            background: "var(--mss-cta)",
-            color: "var(--mss-cta-ink)",
-            borderColor: "var(--mss-card-bg)",
-          }}
-        >
-          +
-        </button>
+        <span className="flex items-center gap-1">
+          <button
+            type="button"
+            aria-label="Add condition branch"
+            title="Add another - elif branch (inserted before else)"
+            onClick={(e) => {
+              e.stopPropagation();
+              data.onAddBranchOfType?.(id, "elif");
+            }}
+            className="mss-pill min-h-[22px] rounded-full border px-2 text-[10px] font-bold"
+            style={{
+              background: "var(--mss-cta)",
+              color: "var(--mss-cta-ink)",
+              borderColor: "var(--mss-card-bg)",
+            }}
+          >
+            + Elif
+          </button>
+          <button
+            type="button"
+            aria-label="Add else branch"
+            title="Add the else fallthrough branch"
+            onClick={(e) => {
+              e.stopPropagation();
+              data.onAddBranchOfType?.(id, "else");
+            }}
+            className="mss-pill min-h-[22px] rounded-full border px-2 text-[10px] font-bold"
+            style={{ borderColor: "var(--mss-border)" }}
+          >
+            + Else
+          </button>
+        </span>
       </div>
       <ul className="space-y-1.5 text-xs">
         {rows.length === 0 && (
@@ -322,40 +358,89 @@ export const ConditionNode = React.memo(function ConditionNode({
             {data.conditionExpr || "if ..."}
           </li>
         )}
-        {rows.map((branch) => (
-          <li
-            key={branch.handleId}
-            className="relative flex items-center justify-between gap-1 rounded border px-2 py-1 font-mono text-[11px]"
-            style={OPTION_ROW_STYLE}
-          >
-            <span className="truncate">
-              <span className="font-semibold">
-                {branch.keyword === "random_weight" ? "%" : branch.keyword}
-              </span>{" "}
-              {branch.keyword === "random_weight"
-                ? `${branch.weightPercent ?? 100}%`
-                : branch.expr || ""}
-            </span>
-            {!branch.isWired && branch.keyword !== "else" && (
-              <span className="shrink-0 text-[9px] uppercase tracking-wide opacity-50">
-                empty
-              </span>
-            )}
-            {/* One dedicated source handle per branch index (branch-0, branch-1, ...) */}
-            <Handle
-              id={branch.handleId}
-              type="source"
-              position={Position.Right}
-              style={{ top: "50%", right: -9 }}
-            />
-          </li>
-        ))}
+        {rows.map((branch) => {
+          const editable = branch.keyword !== "else" && branch.keyword !== "random_weight";
+          return (
+            <li
+              key={branch.handleId}
+              className="relative space-y-1 rounded border px-2 py-1.5 font-mono text-[11px]"
+              style={OPTION_ROW_STYLE}
+              data-testid={`mss-branch-row-${branch.handleId}`}
+            >
+              <div className="flex items-center gap-1">
+                <span
+                  className="shrink-0 font-semibold uppercase"
+                  style={{ color: "var(--mss-ink-muted)" }}
+                >
+                  {branch.keyword === "random_weight" ? "%" : branch.keyword}
+                </span>
+                {editable ? (
+                  <input
+                    type="text"
+                    list="mss-condition-hints"
+                    value={branch.expr}
+                    onChange={(e) => {
+                      e.stopPropagation();
+                      data.onEditBranchCondition?.(id, branch.index, e.target.value);
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    spellCheck={false}
+                    aria-label={`Edit ${branch.keyword} condition expression`}
+                    placeholder='StoryState.get_flag("read_diary") == true'
+                    className="mss-condition-input min-w-0 flex-1 rounded border bg-transparent px-1 py-0.5 text-[11px]"
+                    style={{ borderColor: "var(--mss-border)" }}
+                  />
+                ) : branch.keyword === "random_weight" ? (
+                  <span className="truncate">{branch.weightPercent ?? 100}%</span>
+                ) : (
+                  <span className="truncate opacity-70">fallthrough</span>
+                )}
+                {canRemove && (
+                  <button
+                    type="button"
+                    aria-label={`Remove ${branch.keyword} branch`}
+                    title="Remove this branch and its beats"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      data.onRemoveBranch?.(id, branch.index);
+                    }}
+                    className="shrink-0 rounded px-1 text-[11px] font-bold opacity-60 hover:opacity-100"
+                    style={{ color: "var(--mss-danger, #E11D48)" }}
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+              {!branch.isWired && branch.keyword !== "else" && (
+                <span className="block text-[9px] uppercase tracking-wide opacity-50">
+                  empty · drag or + to fill
+                </span>
+              )}
+              {/* One dedicated source handle per branch index (branch-0, branch-1, ...) */}
+              <Handle
+                id={branch.handleId}
+                type="source"
+                position={Position.Right}
+                style={{ top: "50%", right: -9 }}
+              />
+            </li>
+          );
+        })}
       </ul>
+      {hints.length > 0 && (
+        <datalist id="mss-condition-hints">
+          {hints.map((h) => (
+            <option key={h} value={h} />
+          ))}
+        </datalist>
+      )}
     </div>
   );
 });
 
 export const FunctionNode = React.memo(function FunctionNode({
+  id,
   data,
 }: NodeProps<StudioNode>) {
   return (
@@ -364,14 +449,29 @@ export const FunctionNode = React.memo(function FunctionNode({
       style={baseCardStyle}
     >
       <Handle type="target" position={Position.Left} />
-      <div
-        className="mss-pill inline-block max-w-full break-words px-2.5 py-0.5 text-xs font-semibold"
-        style={{
-          background: "var(--mss-pill-pos-bg)",
-          color: "var(--mss-pill-pos-ink)",
-        }}
-      >
-        ƒ {data.functionExpr || data.label}
+      <div className="flex items-center gap-2">
+        <div
+          className="mss-pill inline-block max-w-full break-words px-2.5 py-0.5 text-xs font-semibold"
+          style={{
+            background: "var(--mss-pill-pos-bg)",
+            color: "var(--mss-pill-pos-ink)",
+          }}
+        >
+          ƒ {data.functionExpr || data.label}
+        </div>
+        <button
+          type="button"
+          aria-label="Configure function parameters"
+          title="Re-open the typed parameter configurator"
+          onClick={(e) => {
+            e.stopPropagation();
+            data.onConfigureFunction?.(id);
+          }}
+          className="shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold"
+          style={{ borderColor: "var(--mss-border)" }}
+        >
+          ⚙
+        </button>
       </div>
       <Handle type="source" position={Position.Right} />
     </div>

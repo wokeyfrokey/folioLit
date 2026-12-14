@@ -1,4 +1,5 @@
-import { diffLines, diffWordsWithSpace } from "diff";
+import { diffWordsWithSpace } from "diff";
+import { diffLineTexts } from "@core/diff/line-diff";
 import type { DiffHunk, DiffLine, FileDiffSummary } from "@core/ast/schema-contract";
 
 export interface WordDiffPart {
@@ -16,7 +17,8 @@ export function computeWordDiff(oldLine: string, newLine: string): WordDiffPart[
 }
 
 /**
- * Computes a GitHub-style line diff between `baseRawText` and `compiledRawText`.
+ * Computes a GitHub-style line diff between `baseRawText` and `compiledRawText`
+ * using the engine-agnostic LCS utility in `src/core/diff/line-diff.ts`.
  */
 export function computeDialogueFileDiff(
   repoPath: string,
@@ -33,54 +35,30 @@ export function computeDialogueFileDiff(
     };
   }
 
-  const changes = diffLines(baseRawText, compiledRawText);
-  const diffLinesList: DiffLine[] = [];
-  let oldLine = 1;
-  let newLine = 1;
-  let additions = 0;
-  let deletions = 0;
+  const diff = diffLineTexts(baseRawText, compiledRawText);
+  const diffLinesList: DiffLine[] = diff.rows.map((row) => ({
+    kind: row.kind,
+    oldLineNumber: row.oldLineNumber,
+    newLineNumber: row.newLineNumber,
+    content: row.content,
+  }));
 
-  for (const part of changes) {
-    const rawLines = part.value.split(/\r?\n/);
-    if (rawLines[rawLines.length - 1] === "") {
-      rawLines.pop();
-    }
-
-    for (const line of rawLines) {
-      if (part.added) {
-        additions++;
-        diffLinesList.push({
-          kind: "add",
-          oldLineNumber: null,
-          newLineNumber: newLine++,
-          content: line,
-        });
-      } else if (part.removed) {
-        deletions++;
-        diffLinesList.push({
-          kind: "remove",
-          oldLineNumber: oldLine++,
-          newLineNumber: null,
-          content: line,
-        });
-      } else {
-        diffLinesList.push({
-          kind: "context",
-          oldLineNumber: oldLine++,
-          newLineNumber: newLine++,
-          content: line,
-        });
-      }
-    }
-  }
+  const lastOld = diffLinesList.reduce(
+    (max, l) => Math.max(max, l.oldLineNumber ?? 0),
+    0
+  );
+  const lastNew = diffLinesList.reduce(
+    (max, l) => Math.max(max, l.newLineNumber ?? 0),
+    0
+  );
 
   const hunk: DiffHunk = {
     id: `${repoPath}::hunk_0`,
     oldStart: 1,
-    oldLines: oldLine - 1,
+    oldLines: lastOld,
     newStart: 1,
-    newLines: newLine - 1,
-    header: `@@ -1,${oldLine - 1} +1,${newLine - 1} @@`,
+    newLines: lastNew,
+    header: `@@ -1,${lastOld} +1,${lastNew} @@`,
     lines: diffLinesList,
     affectedNodeUids: [],
   };
@@ -88,8 +66,8 @@ export function computeDialogueFileDiff(
   return {
     repoPath,
     status: baseRawText === "" ? "added" : "modified",
-    additions,
-    deletions,
+    additions: diff.additions,
+    deletions: diff.deletions,
     hunks: [hunk],
   };
 }
