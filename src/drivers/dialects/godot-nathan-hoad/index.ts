@@ -9,11 +9,13 @@ import { DriverRegistry, driverRegistry } from "@core/registry/driver-registry";
 import { parseDialogueFile } from "./cst-parser";
 import { emitDialogueFile } from "./cst-emitter";
 import { collectReflectedApi, lintWorkspace as lintDialectWorkspace } from "./dm-linter";
+import { reflectGodotRepository } from "./gdscript-reflector";
 
 export * from "./dialogue-syntax";
 export * from "./cst-parser";
 export * from "./cst-emitter";
 export * from "./dm-linter";
+export * from "./gdscript-reflector";
 export * from "./visualizer-n-bridge";
 
 export const GODOT_NATHAN_HOAD_DIALECT_ID = "godot-nathan-hoad-dm" as const;
@@ -55,6 +57,10 @@ export function createGodotNathanHoadDriver(): DialectDriver {
       repoFiles: ReadonlyMap<string, string>,
       schema: ProjectSchema
     ): Promise<ReflectedApiContract> {
+      const reflected = reflectGodotRepository(repoFiles, schema);
+      if (reflected.functions.length > 0 || reflected.variables.length > 0) {
+        return Promise.resolve(reflected);
+      }
       return Promise.resolve(
         collectReflectedApi(repoFiles, schema.excludedMethods)
       );

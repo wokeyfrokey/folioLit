@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { NarrativeProjectAST, ScriptFileAST } from "./narrative-ast";
 
 export const DEFAULT_FOLDER_ID = "__default__" as const;
 export const DEFAULT_FOLDER_NAME = "Default" as const;
@@ -84,8 +85,22 @@ export function createDefaultFolder(): ScriptFolder {
  */
 export function ensureDefaultFolder(
   folders: readonly ScriptFolder[]
-): ScriptFolder[] {
-  const customFolders = folders
+): ScriptFolder[];
+export function ensureDefaultFolder(
+  project: NarrativeProjectAST
+): NarrativeProjectAST;
+export function ensureDefaultFolder(
+  input: readonly ScriptFolder[] | NarrativeProjectAST
+): ScriptFolder[] | NarrativeProjectAST {
+  if (!Array.isArray(input)) {
+    const project = input as NarrativeProjectAST;
+    return {
+      ...project,
+      folders: ensureDefaultFolder(project.folders),
+    };
+  }
+
+  const customFolders = input
     .filter((f) => f.id !== DEFAULT_FOLDER_ID && !f.isDefault)
     .map((f, idx) => ({
       ...f,
@@ -235,4 +250,198 @@ export function duplicateFolder(
     hasGitkeep: true,
   };
   return ensureDefaultFolder([...folders, copy]);
+}
+
+/**
+ * Creates a new custom folder in the project with an NFC-normalized, OS-safe slug.
+ */
+export function createCustomFolder(
+  project: NarrativeProjectAST,
+  name: string,
+  folderId?: string
+): NarrativeProjectAST {
+  const slug = sanitizeFolderSlug(name);
+  const ensured = ensureDefaultFolder(project);
+  const duplicate = ensured.folders.some(
+    (f) => !f.isDefault && f.slug.toLowerCase() === slug.toLowerCase()
+  );
+  if (duplicate) {
+    throw new FolderValidationError(`Folder "${slug}" already exists.`);
+  }
+
+  const id =
+    folderId ??
+    `folder_${slug.toLowerCase().replace(/[^a-z0-9]+/g, "_")}_${ensured.folders.length}`;
+  const newFolder: ScriptFolder = {
+    id,
+    name: slug,
+    slug,
+    isDefault: false,
+    isImmutable: false,
+    order: ensured.folders.length,
+    hasGitkeep: true,
+  };
+
+  return {
+    ...ensured,
+    folders: ensureDefaultFolder([...ensured.folders, newFolder]),
+  };
+}
+
+/**
+ * Renames a custom folder in the project and updates child file repoPaths.
+ * Throws ImmutableFolderError if targeting the Default folder.
+ */
+export function renameCustomFolder(
+  project: NarrativeProjectAST,
+  folderId: string,
+  newName: string
+): NarrativeProjectAST {
+  const ensured = ensureDefaultFolder(project);
+  const updatedFolders = renameFolder(ensured.folders, folderId, newName);
+  const renamedFolder = updatedFolders.find((f) => f.id === folderId);
+  if (!renamedFolder) {
+    throw new FolderValidationError(`Folder "${folderId}" not found.`);
+  }
+
+  const updatedFiles: Record<string, ScriptFileAST> = {};
+  for (const [fileId, file] of Object.entries(ensured.files)) {
+    if (file.folderId === folderId) {
+      updatedFiles[fileId] = {
+        ...file,
+        repoPath: resolveScriptFileRepoPath(
+          ensured.targetDialogueDir,
+          renamedFolder,
+          file.fileName
+        ),
+      };
+    } else {
+      updatedFiles[fileId] = file;
+    }
+  }
+
+  return {
+    ...ensured,
+    folders: updatedFolders,
+    files: updatedFiles,
+  };
+}
+
+/**
+ * Deletes a custom folder from the project.
+ * Throws ImmutableFolderError if targeting the Default folder.
+ * In "move-to-default" mode, child files are reassigned to __default__ with zero data loss.
+ */
+export function deleteCustomFolder(
+  project: NarrativeProjectAST,
+  folderId: string,
+  mode: "move-to-default" | "delete-files" = "move-to-default"
+): NarrativeProjectAST {
+  const ensured = ensureDefaultFolder(project);
+  const updatedFolders = deleteFolder(ensured.folders, folderId);
+  const defaultFolder = updatedFolders[0] ?? createDefaultFolder();
+
+  const updatedFiles: Record<string, ScriptFileAST> = {};
+  for (const [fileId, file] of Object.entries(ensured.files)) {
+    if (file.folderId === folderId) {
+      if (mode === "move-to-default") {
+        updatedFiles[fileId] = {
+          ...file,
+          folderId: DEFAULT_FOLDER_ID,
+          repoPath: resolveScriptFileRepoPath(
+            ensured.targetDialogueDir,
+            defaultFolder,
+            file.fileName
+          ),
+        };
+      }
+      // In "delete-files" mode, omit child files
+    } else {
+      updatedFiles[fileId] = file;
+    }
+  }
+
+  return {
+    ...ensured,
+    folders: updatedFolders,
+    files: updatedFiles,
+  };
+}
+
+/**
+ * Moves a .dialogue file cleanly between Default and custom folders.
+ */
+export function moveFileToFolder(
+  project: NarrativeProjectAST,
+  fileId: string,
+  targetFolderId: string
+): NarrativeProjectAST {
+  const ensured = ensureDefaultFolder(project);
+  const file = ensured.files[fileId];
+  if (!file) {
+    throw new FolderValidationError(`File "${fileId}" not found.`);
+  }
+  const targetFolder = ensured.folders.find((f) => f.id === targetFolderId);
+  if (!targetFolder) {
+    throw new FolderValidationError(`Folder "${targetFolderId}" not found.`);
+  }
+
+  const updatedFile: ScriptFileAST = {
+    ...file,
+    folderId: targetFolder.id,
+    repoPath: resolveScriptFileRepoPath(
+      ensured.targetDialogueDir,
+      targetFolder,
+      file.fileName
+    ),
+  };
+
+  return {
+    ...ensured,
+    files: {
+      ...ensured.files,
+      [fileId]: updatedFile,
+    },
+  };
+}
+
+/**
+ * Resolves the repository path for a ScriptFileAST within a project.
+ * Default folder files map directly to `<targetDialogueDir>/<fileName>`.
+ */
+export function resolveRepoFilePath(
+  project: NarrativeProjectAST,
+  file: ScriptFileAST,
+  targetDialogueDir: string = project.targetDialogueDir
+): string {
+  const folder =
+    project.folders.find((f) => f.id === file.folderId) ??
+    createDefaultFolder();
+  return resolveScriptFileRepoPath(targetDialogueDir, folder, file.fileName);
+}
+
+/**
+ * Computes `<targetDialogueDir>/<slug>/.gitkeep` paths for empty custom folders.
+ * Omits `.gitkeep` once a folder contains >= 1 script file.
+ */
+export function computeGitKeepPaths(
+  project: NarrativeProjectAST,
+  targetDialogueDir: string = project.targetDialogueDir
+): string[] {
+  const ensured = ensureDefaultFolder(project);
+  const populatedFolderIds = new Set(
+    Object.values(ensured.files).map((f) => f.folderId)
+  );
+
+  const gitKeepPaths: string[] = [];
+  for (const folder of ensured.folders) {
+    if (folder.isDefault || folder.id === DEFAULT_FOLDER_ID) {
+      continue;
+    }
+    if (!populatedFolderIds.has(folder.id)) {
+      const folderPath = resolveFolderRepoPath(targetDialogueDir, folder);
+      gitKeepPaths.push(`${folderPath}/.gitkeep`);
+    }
+  }
+  return gitKeepPaths;
 }
