@@ -45,10 +45,14 @@ function mergeBeats(
   let autoRebased = false;
   const handledUids = new Set<string>();
 
-  for (const localBeat of localBeats) {
+  for (let i = 0; i < localBeats.length; i++) {
+    const localBeat = localBeats[i]!;
     handledUids.add(localBeat.uid);
-    const baseBeat = baseByUid.get(localBeat.uid);
-    const remoteBeat = remoteByUid.get(localBeat.uid);
+    const baseBeat = baseByUid.get(localBeat.uid) ?? baseBeats[i];
+    const remoteBeat = remoteByUid.get(localBeat.uid) ?? remoteBeats[i];
+    if (remoteBeat) {
+      handledUids.add(remoteBeat.uid);
+    }
 
     const baseText = baseBeat?.span.rawText ?? "";
     const remoteText = remoteBeat?.span.rawText ?? "";
@@ -196,15 +200,17 @@ export function mergeProjectThreeWay(
   const autoRebasedPaths: string[] = [];
 
   for (const fileId of allFileIds) {
-    const result = mergeScriptFileThreeWay(
-      baseProject.files[fileId],
-      remoteProject.files[fileId],
-      localProject.files[fileId]
-    );
+    const baseFile = baseProject.files[fileId];
+    const remoteFile = remoteProject.files[fileId];
+    const localFile = localProject.files[fileId];
+    const result = mergeScriptFileThreeWay(baseFile, remoteFile, localFile);
     if (result) {
       mergedFiles[fileId] = result.mergedFile;
       conflicts.push(...result.conflicts);
-      if (result.autoRebased) {
+      const hasUpstreamDrift =
+        Boolean(remoteFile && baseFile && remoteFile.baseBlobSha !== baseFile.baseBlobSha) &&
+        result.conflicts.length === 0;
+      if (result.autoRebased || hasUpstreamDrift) {
         autoRebasedPaths.push(result.mergedFile.repoPath);
       }
     }
