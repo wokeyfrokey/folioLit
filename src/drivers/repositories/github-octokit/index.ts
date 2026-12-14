@@ -74,6 +74,27 @@ export function createGitHubOctokitDriver(
       };
     },
 
+    async listAccessibleRepos(token?: string) {
+      const client = clientFactory ? clientFactory(token) : activeClient;
+      if (!client?.repos.listForAuthenticatedUser) {
+        return [];
+      }
+      try {
+        const res = await client.repos.listForAuthenticatedUser({
+          sort: "updated",
+          per_page: 50,
+        });
+        return res.data.map((r) => ({
+          fullName: r.full_name,
+          defaultBranch: r.default_branch,
+          ownerAvatarUrl: r.owner.avatar_url,
+          updatedAt: r.updated_at ?? "",
+        }));
+      } catch {
+        return [];
+      }
+    },
+
     checkPermissions(
       session: RepositorySession
     ): Promise<RepositoryPermissions> {

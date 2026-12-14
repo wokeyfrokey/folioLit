@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import type { NarrativeProjectAST } from "@core/ast/narrative-ast";
 import type { ProjectSchema } from "@core/ast/schema-contract";
+import type { AccessibleRepoSummary } from "@core/ports/repository-driver.port";
 import { driverRegistry } from "@core/registry/driver-registry";
 import {
   SANDBOX_SCHEMA,
@@ -22,6 +23,17 @@ interface FormattedAuthError {
   kind: "401" | "403" | "404" | "other";
 }
 
+export function normalizeRepoSlug(raw: string): string {
+  const trimmed = raw.trim();
+  const urlMatch = /^https?:\/\/(?:www\.)?github\.com\/([^/\s]+\/[^/\s?#]+)/i.exec(
+    trimmed
+  );
+  if (urlMatch?.[1]) {
+    return urlMatch[1].replace(/\.git$/i, "").replace(/\/+$/, "");
+  }
+  return trimmed.replace(/\.git$/i, "").replace(/^\/+|\/+$/g, "");
+}
+
 function formatGitHubError(err: unknown): FormattedAuthError {
   const status =
     typeof err === "object" && err !== null && "status" in err
@@ -33,7 +45,7 @@ function formatGitHubError(err: unknown): FormattedAuthError {
     return {
       kind: "401",
       message:
-        "Your GitHub token expired or is invalid (401). Please re-enter a valid Fine-Grained PAT.",
+        "Your GitHub token expired or is invalid (401). Please re-enter a valid Fine-Grained PAT or sign in again.",
     };
   }
   if (status === 403 || rawMsg.includes("403")) {
@@ -47,7 +59,7 @@ function formatGitHubError(err: unknown): FormattedAuthError {
     return {
       kind: "403",
       message:
-        "Missing repository permissions (403). Ensure your PAT has Contents: Read & Write and Pull requests: Read & Write.",
+        "Missing repository permissions (403). Ensure your account has Contents: Read & Write and Pull requests: Read & Write.",
     };
   }
   if (status === 404 || rawMsg.includes("404") || rawMsg.toLowerCase().includes("not found")) {
@@ -70,6 +82,7 @@ export function ConnectRepoModal({
   const [step, setStep] = useState<1 | 2>(1);
   const [token, setToken] = useState("");
   const [showToken, setShowToken] = useState(false);
+  const [showPatFallback, setShowPatFallback] = useState(false);
   const [oauthStatus, setOauthStatus] = useState<
     "checking" | "enabled" | "unconfigured"
   >("checking");
@@ -77,11 +90,108 @@ export function ConnectRepoModal({
   const [repoSlug, setRepoSlug] = useState("wokeyfrokey/folioLit");
   const [branch, setBranch] = useState("main");
   const [targetDir, setTargetDir] = useState("Resources/Dialogue Scripts");
+  const [accessibleRepos, setAccessibleRepos] = useState<AccessibleRepoSummary[]>([]);
+  const [repoSearch, setRepoSearch] = useState("");
+  const [candidateDirs, setCandidateDirs] = useState<string[]>([]);
   const [errorInfo, setErrorInfo] = useState<FormattedAuthError | null>(null);
   const [loading, setLoading] = useState(false);
 
+  const connectAndHydrate = useCallback(
+    async (
+      rawRepo: string,
+      rawBranch: string,
+      rawDir: string,
+      authToken: string
+    ) => {
+      setErrorInfo(null);
+      const normalized = normalizeRepoSlug(rawRepo);
+      setRepoSlug(normalized);
+      const [owner, repo] = normalized.split("/");
+      if (!owner || !repo) {
+        setErrorInfo({
+          kind: "other",
+          message: "Enter repository in owner/repo format or paste a GitHub URL.",
+        });
+        return;
+      }
+
+      setLoading(true);
+      try {
+        const repoDriver = driverRegistry.getActiveRepository();
+        const session = await repoDriver.connect({
+          owner: owner.trim(),
+          repo: repo.trim(),
+          branch: rawBranch.trim() || "main",
+          token: authToken.trim(),
+        });
+        const perms = await repoDriver.checkPermissions(session);
+        const pulled = await repoDriver.pullWorkspace(session, rawDir.trim());
+        const dialect = driverRegistry.getActiveDialect();
+
+        if (pulled.files.length === 0) {
+          setErrorInfo({
+            kind: "404",
+            message: `No .dialogue scripts found under Dialogue Folder "${rawDir.trim()}". Check the Dialogue Folder path.`,
+          });
+          setLoading(false);
+          return;
+        }
+
+        const files: NarrativeProjectAST["files"] = {};
+        for (const blob of pulled.files) {
+          const folder = pulled.folders.find((f) => f.slug === blob.folderSlug);
+          const fileId = blob.repoPath;
+          files[fileId] = dialect.parseFile({
+            fileId,
+            folderId: folder?.id ?? "__default__",
+            folderSlug: blob.folderSlug,
+            fileName: blob.fileName,
+            repoPath: blob.repoPath,
+            baseBlobSha: blob.blobSha,
+            rawText: blob.rawText,
+          });
+        }
+
+        const metadataMap = new Map(Object.entries(pulled.metadataFiles));
+        const schema: ProjectSchema = {
+          ...SANDBOX_SCHEMA,
+          targetDialogueDir: pulled.targetDialogueDir,
+        };
+        const apiContract = await dialect.reflectApi(metadataMap, schema);
+
+        onConnected({
+          project: {
+            projectId: `${owner}/${repo}`,
+            repoSlug: `${owner}/${repo}`,
+            branch: rawBranch.trim() || "main",
+            baseCommitSha: pulled.baseCommitSha,
+            targetDialogueDir: pulled.targetDialogueDir,
+            folders: pulled.folders,
+            files,
+          },
+          schema: { ...schema, apiContract },
+          isSandbox: false,
+          branchProtected: perms.isBranchProtected,
+        });
+      } catch (err) {
+        setErrorInfo(formatGitHubError(err));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [onConnected]
+  );
+
   useEffect(() => {
     if (!isOpen) return;
+
+    const searchParams = new URLSearchParams(window.location.search);
+    const inviteRepo = searchParams.get("repo");
+    const inviteBranch = searchParams.get("branch");
+    const inviteDir = searchParams.get("dir");
+    if (inviteRepo) setRepoSlug(normalizeRepoSlug(inviteRepo));
+    if (inviteBranch) setBranch(inviteBranch);
+    if (inviteDir) setTargetDir(inviteDir);
 
     const hash = window.location.hash;
     if (hash.includes("github_token=") || hash.includes("github_oauth_error=")) {
@@ -97,6 +207,15 @@ export function ConnectRepoModal({
         setToken(oauthToken);
         setShowToken(false);
         setErrorInfo(null);
+        if (inviteRepo) {
+          void connectAndHydrate(
+            inviteRepo,
+            inviteBranch ?? "main",
+            inviteDir ?? "Resources/Dialogue Scripts",
+            oauthToken
+          );
+          return;
+        }
         setStep(2);
         return;
       }
@@ -114,9 +233,10 @@ export function ConnectRepoModal({
     setStep(1);
     setToken("");
     setShowToken(false);
+    setShowPatFallback(false);
     setErrorInfo(null);
     setShowOauthGuide(false);
-  }, [isOpen]);
+  }, [isOpen, connectAndHydrate]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -135,6 +255,33 @@ export function ConnectRepoModal({
       active = false;
     };
   }, [isOpen]);
+
+  // Auto-load accessible repositories when entering Step 2
+  useEffect(() => {
+    if (!isOpen || step !== 2 || !token.trim()) return;
+    let active = true;
+    const repoDriver = driverRegistry.getActiveRepository();
+    if (!repoDriver.listAccessibleRepos) return;
+    repoDriver
+      .listAccessibleRepos(token.trim())
+      .then((repos) => {
+        if (active) setAccessibleRepos(repos);
+      })
+      .catch(() => {
+        if (active) setAccessibleRepos([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, step, token]);
+
+  const filteredRepos = useMemo(() => {
+    const q = repoSearch.trim().toLowerCase();
+    if (!q) return accessibleRepos;
+    return accessibleRepos.filter((r) =>
+      r.fullName.toLowerCase().includes(q)
+    );
+  }, [accessibleRepos, repoSearch]);
 
   if (!isOpen) {
     return null;
@@ -163,81 +310,38 @@ export function ConnectRepoModal({
     setStep(2);
   };
 
-  const handleConnect = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSelectRepo = async (repoItem: AccessibleRepoSummary) => {
+    setRepoSlug(repoItem.fullName);
+    setBranch(repoItem.defaultBranch || "main");
     setErrorInfo(null);
-    const [owner, repo] = repoSlug.split("/");
-    if (!owner || !repo) {
-      setErrorInfo({
-        kind: "other",
-        message: "Enter repository in owner/repo format.",
-      });
-      return;
-    }
 
-    setLoading(true);
+    const [owner, repo] = repoItem.fullName.split("/");
+    if (!owner || !repo) return;
     try {
       const repoDriver = driverRegistry.getActiveRepository();
       const session = await repoDriver.connect({
-        owner: owner.trim(),
-        repo: repo.trim(),
-        branch: branch.trim(),
+        owner,
+        repo,
+        branch: repoItem.defaultBranch || "main",
         token: token.trim(),
       });
-      const perms = await repoDriver.checkPermissions(session);
-      const pulled = await repoDriver.pullWorkspace(session, targetDir.trim());
-      const dialect = driverRegistry.getActiveDialect();
-
-      if (pulled.files.length === 0) {
-        setErrorInfo({
-          kind: "404",
-          message: `No .dialogue scripts found under Dialogue Folder "${targetDir.trim()}". Check the Dialogue Folder path.`,
-        });
-        setLoading(false);
-        return;
+      const dirs = await repoDriver.listCandidateFolders(session);
+      setCandidateDirs(dirs);
+      const preferred =
+        dirs.find((d) => d === "Resources/Dialogue Scripts") ??
+        dirs.find((d) => d.toLowerCase().includes("dialogue")) ??
+        dirs[0];
+      if (preferred) {
+        setTargetDir(preferred);
       }
-
-      const files: NarrativeProjectAST["files"] = {};
-      for (const blob of pulled.files) {
-        const folder = pulled.folders.find((f) => f.slug === blob.folderSlug);
-        const fileId = blob.repoPath;
-        files[fileId] = dialect.parseFile({
-          fileId,
-          folderId: folder?.id ?? "__default__",
-          folderSlug: blob.folderSlug,
-          fileName: blob.fileName,
-          repoPath: blob.repoPath,
-          baseBlobSha: blob.blobSha,
-          rawText: blob.rawText,
-        });
-      }
-
-      const metadataMap = new Map(Object.entries(pulled.metadataFiles));
-      const schema: ProjectSchema = {
-        ...SANDBOX_SCHEMA,
-        targetDialogueDir: pulled.targetDialogueDir,
-      };
-      const apiContract = await dialect.reflectApi(metadataMap, schema);
-
-      onConnected({
-        project: {
-          projectId: `${owner}/${repo}`,
-          repoSlug: `${owner}/${repo}`,
-          branch: branch.trim(),
-          baseCommitSha: pulled.baseCommitSha,
-          targetDialogueDir: pulled.targetDialogueDir,
-          folders: pulled.folders,
-          files,
-        },
-        schema: { ...schema, apiContract },
-        isSandbox: false,
-        branchProtected: perms.isBranchProtected,
-      });
-    } catch (err) {
-      setErrorInfo(formatGitHubError(err));
-    } finally {
-      setLoading(false);
+    } catch {
+      // Non-fatal: writer can still adjust folder manually
     }
+  };
+
+  const handleConnect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await connectAndHydrate(repoSlug, branch, targetDir, token);
   };
 
   return (
@@ -263,8 +367,8 @@ export function ConnectRepoModal({
         {step === 1 ? (
           <div className="space-y-3.5">
             <p className="text-xs sm:text-sm" style={{ color: "var(--mss-ink-muted)" }}>
-              Connect a Godot Dialogue Manager repository (tokens stay strictly
-              in memory), or explore the Offline Sandbox.
+              Sign in with GitHub to open your Godot narrative repository, or
+              explore the Offline Sandbox.
             </p>
             <div className="space-y-2">
               <button
@@ -294,67 +398,89 @@ export function ConnectRepoModal({
                   <code>GITHUB_CLIENT_SECRET</code> in Cloudflare Worker →
                   Settings → Variables and Secrets (Callback URL:{" "}
                   <code>{window.location.origin}/api/github/callback</code>), or
-                  paste a Fine-Grained PAT below.
+                  use a personal access token below.
                 </div>
               )}
-              <div
-                className="text-center text-[11px]"
+            </div>
+
+            <div className="text-center">
+              <button
+                type="button"
+                onClick={() => setShowPatFallback((p) => !p)}
+                className="text-xs underline"
                 style={{ color: "var(--mss-ink-muted)" }}
               >
-                Or use a Fine-Grained PAT
-              </div>
+                {showPatFallback
+                  ? "Hide personal access token"
+                  : "Using a personal access token instead?"}
+              </button>
             </div>
-            <div
-              className="rounded-lg border p-2.5 text-[11px] leading-relaxed"
-              style={{
-                background: "var(--mss-canvas-bg)",
-                borderColor: "var(--mss-border)",
-                color: "var(--mss-ink-muted)",
-              }}
-            >
-              <div className="font-semibold" style={{ color: "var(--mss-ink)" }}>
-                Required Fine-Grained PAT Scopes:
-              </div>
-              <div>• Contents: Read &amp; Write</div>
-              <div>• Pull requests: Read &amp; Write</div>
-              <div>• Metadata: Read-only</div>
-            </div>
-            <div>
-              <label
-                htmlFor="mss-pat-input"
-                className="mb-1 block text-xs font-medium"
-              >
-                GitHub Fine-Grained PAT
-              </label>
-              <div className="flex gap-1.5">
-                <input
-                  id="mss-pat-input"
-                  type={showToken ? "text" : "password"}
-                  autoComplete="off"
-                  spellCheck={false}
-                  value={token}
-                  onChange={(e) => {
-                    setToken(e.target.value);
-                    if (errorInfo) setErrorInfo(null);
-                  }}
-                  placeholder="github_pat_..."
-                  className="min-h-[40px] w-full rounded-lg border px-3 py-2 text-sm outline-none"
+
+            {showPatFallback && (
+              <div className="space-y-3 border-t pt-3" style={{ borderColor: "var(--mss-border)" }}>
+                <div
+                  className="rounded-lg border p-2.5 text-[11px] leading-relaxed"
                   style={{
                     background: "var(--mss-canvas-bg)",
                     borderColor: "var(--mss-border)",
+                    color: "var(--mss-ink-muted)",
                   }}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowToken((p) => !p)}
-                  aria-label={showToken ? "Hide PAT" : "Show PAT"}
-                  className="min-h-[40px] shrink-0 rounded-lg border px-2.5 text-xs font-medium"
-                  style={{ borderColor: "var(--mss-border)" }}
                 >
-                  {showToken ? "Hide" : "Show"}
-                </button>
+                  <div className="font-semibold" style={{ color: "var(--mss-ink)" }}>
+                    Required Fine-Grained PAT Scopes:
+                  </div>
+                  <div>• Contents: Read &amp; Write</div>
+                  <div>• Pull requests: Read &amp; Write</div>
+                  <div>• Metadata: Read-only</div>
+                </div>
+                <div>
+                  <label
+                    htmlFor="mss-pat-input"
+                    className="mb-1 block text-xs font-medium"
+                  >
+                    GitHub Fine-Grained PAT
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      id="mss-pat-input"
+                      type={showToken ? "text" : "password"}
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={token}
+                      onChange={(e) => {
+                        setToken(e.target.value);
+                        if (errorInfo) setErrorInfo(null);
+                      }}
+                      placeholder="github_pat_..."
+                      className="min-h-[40px] w-full rounded-lg border px-3 py-2 text-sm outline-none"
+                      style={{
+                        background: "var(--mss-canvas-bg)",
+                        borderColor: "var(--mss-border)",
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowToken((p) => !p)}
+                      aria-label={showToken ? "Hide PAT" : "Show PAT"}
+                      className="min-h-[40px] shrink-0 rounded-lg border px-2.5 text-xs font-medium"
+                      style={{ borderColor: "var(--mss-border)" }}
+                    >
+                      {showToken ? "Hide" : "Show"}
+                    </button>
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={handleContinueStep2}
+                    className="min-h-[40px] rounded-lg border px-4 py-2 text-xs font-medium sm:text-sm"
+                    style={{ borderColor: "var(--mss-border)" }}
+                  >
+                    Continue →
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
 
             {errorInfo && (
               <p className="text-xs text-rose-600" role="alert">
@@ -362,42 +488,78 @@ export function ConnectRepoModal({
               </p>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex items-center justify-center pt-1">
               <button
                 type="button"
                 onClick={handleSandbox}
-                className="min-h-[40px] rounded-lg border px-3 py-2 text-xs font-medium sm:text-sm"
+                className="min-h-[40px] w-full rounded-lg border px-3 py-2 text-xs font-medium sm:text-sm"
                 style={{ borderColor: "var(--mss-border)" }}
               >
                 Try Offline Sandbox
-              </button>
-              <button
-                type="button"
-                onClick={handleContinueStep2}
-                className="min-h-[40px] rounded-lg px-4 py-2 text-xs font-medium sm:text-sm"
-                style={{
-                  background: "var(--mss-cta)",
-                  color: "var(--mss-cta-ink)",
-                }}
-              >
-                Continue →
               </button>
             </div>
           </div>
         ) : (
           <form onSubmit={handleConnect} className="space-y-3">
+            {accessibleRepos.length > 0 && (
+              <div className="space-y-1.5">
+                <input
+                  type="search"
+                  value={repoSearch}
+                  onChange={(e) => setRepoSearch(e.target.value)}
+                  placeholder="Search your repositories..."
+                  className="min-h-[36px] w-full rounded-lg border px-3 py-1.5 text-xs"
+                  style={{
+                    background: "var(--mss-canvas-bg)",
+                    borderColor: "var(--mss-border)",
+                  }}
+                />
+                <div
+                  className="max-h-36 overflow-y-auto rounded-lg border divide-y"
+                  style={{ borderColor: "var(--mss-border)" }}
+                >
+                  {filteredRepos.map((r) => (
+                    <button
+                      key={r.fullName}
+                      type="button"
+                      onClick={() => void handleSelectRepo(r)}
+                      className="flex w-full items-center justify-between px-2.5 py-2 text-left text-xs hover:opacity-80"
+                    >
+                      <span className="flex items-center gap-2 font-medium truncate">
+                        {r.ownerAvatarUrl && (
+                          <img
+                            src={r.ownerAvatarUrl}
+                            alt=""
+                            className="h-4 w-4 rounded-full"
+                          />
+                        )}
+                        <span className="truncate">{r.fullName}</span>
+                      </span>
+                      <span
+                        className="shrink-0 text-[10px]"
+                        style={{ color: "var(--mss-ink-muted)" }}
+                      >
+                        {r.defaultBranch}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div>
               <label
                 htmlFor="mss-repo-input"
                 className="mb-1 block text-xs font-medium"
               >
-                Repository (owner/repo)
+                Repository (owner/repo or GitHub URL)
               </label>
               <input
                 id="mss-repo-input"
                 type="text"
                 value={repoSlug}
                 onChange={(e) => setRepoSlug(e.target.value)}
+                onBlur={() => setRepoSlug((prev) => normalizeRepoSlug(prev))}
                 className="min-h-[40px] w-full rounded-lg border px-3 py-2 text-sm"
                 style={{
                   background: "var(--mss-canvas-bg)",
@@ -436,6 +598,7 @@ export function ConnectRepoModal({
                 <input
                   id="mss-dir-input"
                   type="text"
+                  list="mss-candidate-dirs"
                   value={targetDir}
                   onChange={(e) => setTargetDir(e.target.value)}
                   className="min-h-[40px] w-full rounded-lg border px-3 py-2 text-sm"
@@ -445,6 +608,13 @@ export function ConnectRepoModal({
                       errorInfo?.kind === "404" ? "#E11D48" : "var(--mss-border)",
                   }}
                 />
+                {candidateDirs.length > 0 && (
+                  <datalist id="mss-candidate-dirs">
+                    {candidateDirs.map((d) => (
+                      <option key={d} value={d} />
+                    ))}
+                  </datalist>
+                )}
               </div>
             </div>
 
@@ -498,7 +668,7 @@ export function ConnectRepoModal({
                   color: "var(--mss-cta-ink)",
                 }}
               >
-                {loading ? "Pulling..." : "Connect & Pull"}
+                {loading ? "Pulling..." : "Open Narrative Workspace"}
               </button>
             </div>
           </form>

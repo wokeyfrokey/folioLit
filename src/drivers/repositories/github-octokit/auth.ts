@@ -31,6 +31,17 @@ export interface OctokitLike {
         protected: boolean;
       };
     }>;
+    listForAuthenticatedUser?(params: {
+      sort?: "created" | "updated" | "pushed" | "full_name";
+      per_page?: number;
+    }): Promise<{
+      data: Array<{
+        full_name: string;
+        default_branch: string;
+        updated_at: string | null;
+        owner: { avatar_url: string };
+      }>;
+    }>;
   };
   git: {
     getRef(params: { owner: string; repo: string; ref: string }): Promise<{

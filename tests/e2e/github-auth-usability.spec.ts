@@ -4,6 +4,10 @@ function b64(text: string): string {
   return Buffer.from(text, "utf-8").toString("base64");
 }
 
+async function openPatFallback(page: Page) {
+  await page.getByRole("button", { name: /Using a personal access token instead\?/i }).click();
+}
+
 async function mockGitHubSuccess(page: Page) {
   const blobs: Record<string, string> = {
     blob_godot: [
@@ -39,6 +43,20 @@ async function mockGitHubSuccess(page: Page) {
 
   await page.route("https://api.github.com/**", async (route) => {
     const url = route.request().url();
+    if (url.includes("/user/repos")) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            full_name: "AlaineMagz/Across-The-Table",
+            default_branch: "main",
+            updated_at: "2026-12-14T00:00:00Z",
+            owner: { avatar_url: "https://avatars.githubusercontent.com/u/1?v=4" },
+          },
+        ]),
+      });
+    }
     if (url.endsWith("/repos/AlaineMagz/Across-The-Table")) {
       return route.fulfill({
         status: 200,
@@ -104,7 +122,7 @@ test.describe("GitHub Authentication & Repository Sync Usability", () => {
     { name: "desktop-1440", width: 1440, height: 900, hasTouch: false },
     { name: "mobile-393", width: 393, height: 852, hasTouch: true },
   ] as const) {
-    test(`AUTH-01 (${vp.name}): PAT masking, scopes hint, and empty-token validation`, async ({
+    test(`AUTH-01 (${vp.name}): OAuth-first CTA, collapsible PAT masking, and empty-token validation`, async ({
       browser,
     }) => {
       const context = await browser.newContext({
@@ -115,43 +133,44 @@ test.describe("GitHub Authentication & Repository Sync Usability", () => {
       const page = await context.newPage();
       await page.goto("/");
 
+      await expect(page.getByRole("button", { name: "Continue with GitHub" })).toBeVisible();
+      await openPatFallback(page);
+
       const patInput = page.locator("#mss-pat-input");
       await expect(patInput).toHaveAttribute("type", "password");
       await expect(patInput).toHaveAttribute("autocomplete", "off");
       await expect(patInput).toHaveAttribute("spellcheck", "false");
 
-      // Scopes hint visible without horizontal overflow
       await expect(page.getByText(/Contents: Read & Write/i)).toBeVisible();
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth > window.innerWidth
       );
       expect(overflow).toBe(false);
 
-      // Show/Hide toggle works
       await page.getByRole("button", { name: "Show PAT" }).click();
       await expect(patInput).toHaveAttribute("type", "text");
       await page.getByRole("button", { name: "Hide PAT" }).click();
       await expect(patInput).toHaveAttribute("type", "password");
 
-      // Empty PAT shows friendly inline error
-      await page.getByRole("button", { name: /Continue/i }).click();
+      await page.getByRole("button", { name: "Continue →" }).click();
       await expect(page.getByRole("alert")).toContainText(/valid GitHub Fine-Grained PAT/i);
 
       await context.close();
     });
   }
 
-  test("AUTH-02: Token memory-only hygiene (0 PAT bytes in localStorage/sessionStorage/cookie/IDB) & reload reset", async ({
+  test("AUTH-02: Token memory-only hygiene (0 PAT bytes in localStorage/sessionStorage/cookie) & reload reset", async ({
     page,
   }) => {
     await mockGitHubSuccess(page);
     await page.goto("/");
+    await openPatFallback(page);
 
     const secretPat = "ghp_mockValidToken123";
     await page.locator("#mss-pat-input").fill(secretPat);
-    await page.getByRole("button", { name: /Continue/i }).click();
+    await page.getByRole("button", { name: "Continue →" }).click();
     await page.locator("#mss-repo-input").fill("AlaineMagz/Across-The-Table");
-    await page.getByRole("button", { name: /Connect & Pull/i }).click();
+    await page.getByRole("button", { name: "Open Narrative Workspace" }).click();
 
     await expect(page.getByText("AlaineMagz/Across-The-Table")).toBeVisible();
 
@@ -163,9 +182,8 @@ test.describe("GitHub Authentication & Repository Sync Usability", () => {
     }, secretPat);
     expect(leaked).toBe(false);
 
-    // Reload prompts cleanly for re-authentication
     await page.reload();
-    await expect(page.locator("#mss-pat-input")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Continue with GitHub" })).toBeVisible();
   });
 
   test("AUTH-03: Human-readable error UX for 401, 403, and 404 without raw stack dumps", async ({
@@ -173,6 +191,9 @@ test.describe("GitHub Authentication & Repository Sync Usability", () => {
   }) => {
     let mode: "401" | "403" | "404" = "401";
     await page.route("https://api.github.com/**", async (route) => {
+      if (route.request().url().includes("/user/repos")) {
+        return route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+      }
       if (mode === "401") {
         return route.fulfill({
           status: 401,
@@ -195,52 +216,51 @@ test.describe("GitHub Authentication & Repository Sync Usability", () => {
     });
 
     await page.goto("/");
+    await openPatFallback(page);
     await page.locator("#mss-pat-input").fill("ghp_mockToken999");
-    await page.getByRole("button", { name: /Continue/i }).click();
+    await page.getByRole("button", { name: "Continue →" }).click();
     await page.locator("#mss-repo-input").fill("AlaineMagz/Across-The-Table");
 
-    // 401 Unauthorized -> Re-enter PAT button
-    await page.getByRole("button", { name: /Connect & Pull/i }).click();
+    await page.getByRole("button", { name: "Open Narrative Workspace" }).click();
     await expect(page.getByRole("alert")).toContainText(/expired or is invalid/i);
     await expect(page.getByRole("button", { name: "Re-enter PAT" })).toBeVisible();
 
-    // 403 Rate Limit -> Switch to Offline Sandbox button
     mode = "403";
-    await page.getByRole("button", { name: /Connect & Pull/i }).click();
+    await page.getByRole("button", { name: "Open Narrative Workspace" }).click();
     await expect(page.getByRole("alert")).toContainText(/403/i);
     await expect(page.getByRole("button", { name: "Switch to Offline Sandbox" })).toBeVisible();
 
-    // 404 Not Found -> preserves inputs
     mode = "404";
-    await page.getByRole("button", { name: /Connect & Pull/i }).click();
+    await page.getByRole("button", { name: "Open Narrative Workspace" }).click();
     await expect(page.getByRole("alert")).toContainText(/404/i);
     await expect(page.locator("#mss-repo-input")).toHaveValue("AlaineMagz/Across-The-Table");
   });
 
-  test("AUTH-04 & AUTH-05: Live hydration, StoryState API reflection, Refresh API, and Disconnect", async ({
+  test("AUTH-04 & AUTH-05: Live hydration, StoryState API reflection, Refresh API, Invite Link, and Disconnect", async ({
     page,
   }) => {
     await mockGitHubSuccess(page);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/");
+    await openPatFallback(page);
 
     await page.locator("#mss-pat-input").fill("ghp_mockValidToken123");
-    await page.getByRole("button", { name: /Continue/i }).click();
-    await page.locator("#mss-repo-input").fill("AlaineMagz/Across-The-Table");
-    await page.getByRole("button", { name: /Connect & Pull/i }).click();
+    await page.getByRole("button", { name: "Continue →" }).click();
+    // Paste full GitHub URL and verify automatic normalization
+    await page.locator("#mss-repo-input").fill("https://github.com/AlaineMagz/Across-The-Table");
+    await page.getByRole("button", { name: "Open Narrative Workspace" }).click();
 
     await expect(page.getByText("AlaineMagz/Across-The-Table")).toBeVisible();
     await expect(page.getByText("Gab's Old Diary (Week1).dialogue")).toBeVisible();
     await expect(page.getByText("ƒ add_tokens")).toBeVisible();
     await expect(page.getByText("ƒ set_flag")).toBeVisible();
+    await expect(page.getByRole("button", { name: /Copy Writer Invite Link/i })).toBeVisible();
 
-    // Refresh API does not crash or clear workspace
     await page.getByRole("button", { name: /Refresh API/i }).click();
     await expect(page.getByText("Gab's Old Diary (Week1).dialogue")).toBeVisible();
 
-    // Disconnect returns cleanly to Onboarding
     await page.getByRole("button", { name: /Disconnect/i }).click();
-    await expect(page.locator("#mss-pat-input")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Continue with GitHub" })).toBeVisible();
   });
 
   test("AUTH-06: Continue with GitHub button renders when /api/github/config returns oauthEnabled: true", async ({
@@ -255,25 +275,20 @@ test.describe("GitHub Authentication & Repository Sync Usability", () => {
     });
 
     await page.goto("/");
-    const oauthBtn = page.getByRole("button", { name: "Continue with GitHub" });
-    await expect(oauthBtn).toBeVisible();
-    await expect(page.getByText("Or use a Fine-Grained PAT")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Continue with GitHub" })).toBeVisible();
   });
 
-  test("AUTH-07: Returning with /#github_token=... scrubs URL hash, advances to Step 2, and leaks 0 bytes to storage", async ({
+  test("AUTH-07: Returning with /#github_token=... scrubs URL hash, loads repo picker, and leaks 0 bytes", async ({
     page,
   }) => {
+    await mockGitHubSuccess(page);
     const oauthToken = "gho_mockOAuthToken987";
     await page.goto(`/#github_token=${oauthToken}`);
 
-    // Automatically advances to Step 2
-    await expect(page.locator("#mss-repo-input")).toBeVisible();
+    // Repo picker appears with AlaineMagz/Across-The-Table
+    await expect(page.getByRole("button", { name: /AlaineMagz\/Across-The-Table/i })).toBeVisible();
+    expect(await page.evaluate(() => window.location.hash)).toBe("");
 
-    // URL hash is immediately scrubbed
-    const currentHash = await page.evaluate(() => window.location.hash);
-    expect(currentHash).toBe("");
-
-    // Zero token bytes in localStorage, sessionStorage, or cookies
     const leaked = await page.evaluate((tok) => {
       return (
         JSON.stringify(window.localStorage).includes(tok) ||
@@ -305,10 +320,20 @@ test.describe("GitHub Authentication & Repository Sync Usability", () => {
     await oauthBtn.click();
     await expect(page.getByRole("status")).toContainText("GITHUB_CLIENT_ID");
 
-    // #github_oauth_error= is scrubbed and surfaced in Step 1
     await page.goto("about:blank");
     await page.goto("/#github_oauth_error=access_denied");
     await expect(page.getByRole("alert")).toContainText("access_denied");
     expect(await page.evaluate(() => window.location.hash)).toBe("");
+  });
+
+  test("AUTH-09: Shareable invite link (?repo=...&branch=main) skips Step 2 after OAuth return", async ({
+    page,
+  }) => {
+    await mockGitHubSuccess(page);
+    await page.goto(
+      "/?repo=AlaineMagz/Across-The-Table&branch=main&dir=Resources/Dialogue+Scripts#github_token=gho_inviteTok1"
+    );
+    await expect(page.getByText("AlaineMagz/Across-The-Table")).toBeVisible();
+    await expect(page.getByText("Gab's Old Diary (Week1).dialogue")).toBeVisible();
   });
 });

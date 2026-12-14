@@ -85,11 +85,20 @@ export interface PushBatchResult {
   deletedPaths: string[];
 }
 
+export interface AccessibleRepoSummary {
+  fullName: string;
+  defaultBranch: string;
+  ownerAvatarUrl: string;
+  updatedAt: string;
+}
+
 export interface RepositoryDriver {
   readonly id: string;
   readonly displayName: string;
 
   connect(config: RepositoryConnectionConfig): Promise<RepositorySession>;
+
+  listAccessibleRepos?(token?: string): Promise<AccessibleRepoSummary[]>;
 
   checkPermissions(session: RepositorySession): Promise<RepositoryPermissions>;
 

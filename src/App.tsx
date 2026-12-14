@@ -339,6 +339,17 @@ export function App() {
               setSchema(payload.schema);
               setIsSandbox(payload.isSandbox);
               setBranchProtected(payload.branchProtected);
+              if (!payload.isSandbox) {
+                const params = new URLSearchParams(window.location.search);
+                params.set("repo", payload.project.repoSlug);
+                params.set("branch", payload.project.branch);
+                params.set("dir", payload.project.targetDialogueDir);
+                window.history.replaceState(
+                  null,
+                  "",
+                  `${window.location.pathname}?${params.toString()}`
+                );
+              }
               const firstId = Object.keys(payload.project.files)[0] ?? null;
               setActiveFileId(firstId);
             }}

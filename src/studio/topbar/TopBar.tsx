@@ -144,6 +144,20 @@ export function TopBar({
           ))}
         </select>
 
+        {!isSandbox && (
+          <button
+            type="button"
+            onClick={() => {
+              void globalThis.navigator?.clipboard?.writeText(window.location.href);
+            }}
+            aria-label="Copy Writer Invite Link"
+            className="hidden min-h-[40px] rounded-lg border px-2.5 py-1 text-xs font-medium lg:inline-flex lg:min-h-[28px] lg:items-center"
+            style={{ borderColor: "var(--mss-border)" }}
+          >
+            🔗 Copy Writer Invite Link
+          </button>
+        )}
+
         {onDisconnect && (
           <button
             type="button"
