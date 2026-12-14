@@ -1,0 +1,16 @@
+master-script-studio/
+├── src/
+│   ├── config/
+│   │   └── project-schema.ts       # Game-agnostic config (characters, tags, stats, flags, GitHub target)
+│   ├── core/
+│   │   ├── types.ts                # Shared Dialogue Tree AST (BatchFile -> TitleSection -> Beat)
+│   │   ├── parser.ts               # Inbound: `.dialogue` text -> Dialogue Tree AST
+│   │   ├── compiler.ts             # Outbound: Dialogue Tree AST -> clean `.dialogue` text
+│   │   └── linter.ts               # Pre-push validator (broken jumps, invalid expressions, line length)
+│   ├── modules/
+│   │   ├── github-sync/            # Two-way Octokit adapter (Init/Pull folder & Atomic Push commit/PR)
+│   │   ├── collab-engine/          # CRDT sync provider (Yjs + WebSocket/WebRTC) & live writer cursors
+│   │   ├── tree-editor/            # Interactive Dialogue Tree + Screenplay beat editor UI
+│   │   └── storage/                # Local IndexedDB snapshot cache (offline resilience)
+│   └── App.tsx
+└── package.json

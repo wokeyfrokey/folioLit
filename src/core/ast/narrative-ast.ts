@@ -1,0 +1,183 @@
+import type { ScriptFolder } from "./folder-model";
+import type { IndentStyle, LineEnding, SourceSpan } from "./source-span";
+
+/**
+ * Position-invariant semantic identifier:
+ * `<folderSlug>/<fileName>::<titleScope>::<nodeKind>::<occurrenceIndex>`
+ */
+export type SemanticUid = string;
+
+export function buildSemanticUid(
+  folderSlug: string,
+  fileName: string,
+  titleScope: string,
+  nodeKind: string,
+  occurrenceIndex: number
+): SemanticUid {
+  const scopePrefix = folderSlug ? `${folderSlug}/${fileName}` : fileName;
+  return `${scopePrefix}::${titleScope}::${nodeKind}::${occurrenceIndex}`;
+}
+
+export interface TagEntry {
+  key: string;
+  value: string;
+  raw: string;
+}
+
+export interface ChoiceOptionModel {
+  uid: SemanticUid;
+  text: string;
+  tags: TagEntry[];
+  guardExpr: string;
+  inlineJumpTarget: string | null;
+  body: BeatNode[];
+  span: SourceSpan;
+}
+
+export interface DialogueLineNode {
+  kind: "dialogue_line";
+  uid: SemanticUid;
+  speaker: string;
+  text: string;
+  continuationLines: string[];
+  tags: TagEntry[];
+  span: SourceSpan;
+}
+
+export interface ChoiceHubNode {
+  kind: "choice_hub";
+  uid: SemanticUid;
+  options: ChoiceOptionModel[];
+  span: SourceSpan;
+}
+
+export interface ConditionBranch {
+  branchKind: "if" | "elif" | "else" | "random_weight";
+  conditionExpr: string;
+  weightPercent?: number;
+  body: BeatNode[];
+  span: SourceSpan;
+}
+
+export interface ConditionNode {
+  kind: "condition";
+  uid: SemanticUid;
+  mode: "conditional" | "random_weight";
+  branches: ConditionBranch[];
+  span: SourceSpan;
+}
+
+export interface FunctionCallNode {
+  kind: "function_call";
+  uid: SemanticUid;
+  callee: string;
+  rawExpression: string;
+  args: string[];
+  isSetMutation?: boolean;
+  span: SourceSpan;
+}
+
+export interface PortalJumpNode {
+  kind: "portal_jump";
+  uid: SemanticUid;
+  targetRaw: string;
+  targetFile?: string;
+  targetTitle?: string;
+  isSnippet?: boolean;
+  span: SourceSpan;
+}
+
+export interface EndTerminalNode {
+  kind: "end_terminal";
+  uid: SemanticUid;
+  hardStop: boolean;
+  span: SourceSpan;
+}
+
+export interface CommentTriviaNode {
+  kind: "comment_trivia";
+  uid: SemanticUid;
+  text: string;
+  isBlankLine: boolean;
+  span: SourceSpan;
+}
+
+export interface RawBlockNode {
+  kind: "raw_block";
+  uid: SemanticUid;
+  reason: string;
+  span: SourceSpan;
+}
+
+export interface TitleSectionNode {
+  kind: "title_section";
+  uid: SemanticUid;
+  title: string;
+  body: BeatNode[];
+  span: SourceSpan;
+}
+
+export type BeatNode =
+  | DialogueLineNode
+  | ChoiceHubNode
+  | ConditionNode
+  | FunctionCallNode
+  | PortalJumpNode
+  | EndTerminalNode
+  | CommentTriviaNode
+  | RawBlockNode;
+
+export interface ImportDirective {
+  path: string;
+  alias: string;
+  span: SourceSpan;
+}
+
+export type EdgeKind =
+  | "sequential"
+  | "choice"
+  | "condition_true"
+  | "condition_elif"
+  | "condition_else"
+  | "condition_fallthrough"
+  | "random_weight"
+  | "jump"
+  | "return";
+
+export interface EdgeModel {
+  id: string;
+  sourceUid: SemanticUid;
+  targetUid: SemanticUid;
+  kind: EdgeKind;
+  label?: string;
+  guardExpr?: string;
+  weightPercent?: number;
+  isBackEdge: boolean;
+}
+
+export interface ScriptFileAST {
+  fileId: string;
+  folderId: string;
+  fileName: string;
+  repoPath: string;
+  baseBlobSha: string | null;
+  lineEnding: LineEnding;
+  indentStyle: IndentStyle;
+  indentUnit: string;
+  imports: ImportDirective[];
+  preamble: BeatNode[];
+  sections: TitleSectionNode[];
+  edges: EdgeModel[];
+  dirty: boolean;
+  pendingDelete?: boolean;
+}
+
+export interface NarrativeProjectAST {
+  projectId: string;
+  repoSlug: string;
+  branch: string;
+  baseCommitSha: string | null;
+  targetDialogueDir: string;
+  folders: ScriptFolder[];
+  files: Record<string, ScriptFileAST>;
+}
