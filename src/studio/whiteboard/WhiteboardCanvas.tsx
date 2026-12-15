@@ -14,8 +14,9 @@ import {
   type Node,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import type { ScriptFileAST } from "@core/ast/narrative-ast";
+import type { BeatNode, ScriptFileAST } from "@core/ast/narrative-ast";
 import type { ReflectedFunction } from "@core/ast/schema-contract";
+import { isStagedNodeId, type StagedNode } from "@studio/types/staged-nodes";
 import { buildTableOfContents, buildCanvasGraph, type CanvasEdgeSpec } from "./canvas-graph";
 import { TableOfContentsPanel } from "./TableOfContentsPanel";
 import {
@@ -56,6 +57,16 @@ export interface WhiteboardCanvasProps {
   onRedo: () => void;
   canUndo: boolean;
   canRedo: boolean;
+  stagedNodes?: readonly StagedNode[];
+  onDetachNode?: (targetUid: string, position: { x: number; y: number }) => void;
+  onPromoteStagedNode?: (
+    stagedId: string,
+    anchor: { sourceBeatUid: string; sourceHandle?: string | null }
+  ) => void;
+  onUpdateStagedNode?: (stagedId: string, beats: BeatNode[]) => void;
+  onRemoveStagedNode?: (stagedId: string) => void;
+  onClearStagedNodes?: () => void;
+  onMoveStagedNode?: (stagedId: string, position: { x: number; y: number }) => void;
 }
 
 /** Deep enough that `Fit View` can show a whole multi-section tree at once. */
@@ -182,6 +193,13 @@ function WhiteboardCanvasInner({
   onRedo,
   canUndo,
   canRedo,
+  stagedNodes = [],
+  onDetachNode,
+  onPromoteStagedNode,
+  onUpdateStagedNode,
+  onRemoveStagedNode,
+  onClearStagedNodes,
+  onMoveStagedNode,
 }: WhiteboardCanvasProps) {
   const { screenToFlowPosition, zoomTo, getZoom, setCenter, setViewport } =
     useReactFlow();
@@ -536,18 +554,34 @@ function WhiteboardCanvasInner({
     return node?.data.lastBeatUid ?? nodeId;
   };
 
-  /** END terminals never originate a wire; nothing may loop onto itself. */
+  /** END terminals and staged nodes never originate a wire; nothing may loop onto itself. */
   const isSocketValid = (connection: Connection | Edge): boolean => {
     const { source, target } = connection;
     if (!source || !target || source === target) {
       return false;
     }
+    if (isStagedNodeId(source)) {
+      return false;
+    }
     const origin = graph.nodes.find((entry) => entry.id === source);
-    return Boolean(origin) && origin!.type !== "end_terminal";
+    if (!origin || origin.type === "end_terminal") {
+      return false;
+    }
+    return true;
   };
 
   const handleSocketConnect = (connection: Connection) => {
     if (!connection.source || !connection.target) {
+      return;
+    }
+    if (isStagedNodeId(connection.source)) {
+      return;
+    }
+    if (isStagedNodeId(connection.target)) {
+      onPromoteStagedNode?.(connection.target, {
+        sourceBeatUid: beatOriginOf(connection.source, connection.sourceHandle),
+        sourceHandle: connection.sourceHandle ?? null,
+      });
       return;
     }
     beatActions.rewireConnection({
@@ -664,6 +698,22 @@ function WhiteboardCanvasInner({
     [beatActions]
   );
 
+  const detachNode = useCallback(
+    (targetUid: string) => {
+      const match = graph.nodes.find(
+        (n) =>
+          n.id === targetUid ||
+          n.data.beatUid === targetUid ||
+          n.data.beats?.some((b) => b.uid === targetUid)
+      );
+      const pos = match
+        ? { x: match.position.x + 32, y: match.position.y + 24 }
+        : { x: graph.bounds.x + graph.bounds.width + 60, y: graph.bounds.y };
+      onDetachNode?.(targetUid, pos);
+    },
+    [graph.nodes, graph.bounds, onDetachNode]
+  );
+
   /**
    * One stable action surface for every card and wire. `node.data` stays pure
    * serializable display data, so handler churn no longer rebuilds node objects.
@@ -681,6 +731,11 @@ function WhiteboardCanvasInner({
       requestFunctionDrop,
       connectingFrom,
       deleteNode,
+      createMissingSection: beatActions.createMissingSection,
+      detachNode,
+      updateStagedNode: (stagedId, beats) =>
+        onUpdateStagedNode?.(stagedId, beats),
+      removeStagedNode: (stagedId) => onRemoveStagedNode?.(stagedId),
       disconnectWire,
       undo: onUndo,
       redo: onRedo,
@@ -699,6 +754,9 @@ function WhiteboardCanvasInner({
       requestFunctionDrop,
       connectingFrom,
       deleteNode,
+      detachNode,
+      onUpdateStagedNode,
+      onRemoveStagedNode,
       disconnectWire,
       onUndo,
       onRedo,
@@ -728,6 +786,47 @@ function WhiteboardCanvasInner({
         isHighlighted: flashNodeId === spec.id,
       },
     }));
+
+    const STAGED_W = 280;
+    const STAGED_H = 170;
+    const occupied = decorated.map((n) => ({
+      x: n.position.x,
+      y: n.position.y,
+      w: n.width ?? 280,
+      h: n.height ?? 140,
+    }));
+    const collides = (x: number, y: number) =>
+      occupied.some(
+        (b) =>
+          x < b.x + b.w + 16 &&
+          x + STAGED_W + 16 > b.x &&
+          y < b.y + b.h + 16 &&
+          y + STAGED_H + 16 > b.y
+      );
+
+    for (const staged of stagedNodes) {
+      let px = staged.position.x;
+      let py = staged.position.y;
+      let guard = 0;
+      while (collides(px, py) && guard < 20) {
+        px = graph.bounds.x + graph.bounds.width + 64 + (guard % 2) * (STAGED_W + 24);
+        py = graph.bounds.y + Math.floor(guard / 2) * (STAGED_H + 24);
+        guard += 1;
+      }
+      occupied.push({ x: px, y: py, w: STAGED_W, h: STAGED_H });
+      decorated.push({
+        id: staged.id,
+        type: "staged_node",
+        position: { x: px, y: py },
+        width: STAGED_W,
+        height: STAGED_H,
+        draggable: true,
+        data: {
+          label: staged.sourceLabel ?? "Staged",
+          stagedNode: staged,
+        },
+      });
+    }
 
     const nodesById = new Map(graph.nodes.map((spec) => [spec.id, spec]));
 
@@ -765,7 +864,7 @@ function WhiteboardCanvasInner({
     );
 
     return { nodes: [...decorated, ...stickyNotes], edges: mappedEdges };
-  }, [graph, stickyNotes, flashNodeId, selectedWireId]);
+  }, [graph, stagedNodes, stickyNotes, flashNodeId, selectedWireId]);
 
   const handleAddSticky = useCallback(() => {
     const pos = screenToFlowPosition({ x: 400, y: 260 });
@@ -1000,6 +1099,11 @@ function WhiteboardCanvasInner({
           }
           onOpenScriptSheet(String(data.title ?? data.label ?? ""));
         }}
+        onNodeDragStop={(_event, node) => {
+          if (isStagedNodeId(node.id)) {
+            onMoveStagedNode?.(node.id, node.position);
+          }
+        }}
         panOnDrag={isPanning ? true : [1, 2]}
         panOnScroll={!isPanning}
         panActivationKeyCode="Space"
@@ -1168,6 +1272,24 @@ function WhiteboardCanvasInner({
           ▶ Test Story Logic
         </button>
       </div>
+
+      {stagedNodes.length > 0 && (
+        <div
+          data-testid="mss-staged-counter"
+          className="mss-frosted mss-pill absolute right-4 top-4 z-30 flex items-center gap-2 border border-amber-500/70 bg-amber-50/90 px-3 py-1 text-xs font-semibold text-amber-900 shadow-md dark:bg-amber-950/90 dark:text-amber-200"
+        >
+          <span>{stagedNodes.length} staged · not in .dialogue</span>
+          {onClearStagedNodes && (
+            <button
+              type="button"
+              onClick={onClearStagedNodes}
+              className="mss-pill border border-amber-500/60 px-2 py-0.5 text-[10px] font-bold hover:opacity-80"
+            >
+              Clear Staged
+            </button>
+          )}
+        </div>
+      )}
 
       {undoToast && (
         <div

@@ -6,7 +6,10 @@ import type {
   ScriptFileAST,
   TitleSectionNode,
 } from "@core/ast/narrative-ast";
-import { findDanglingPortals } from "@core/beat-mutations";
+import {
+  findDanglingPortals,
+  findUnreachableSections,
+} from "@core/beat-mutations";
 import {
   JUMP_CHANNEL_OFFSET,
   JUMP_CHANNEL_WIDTH,
@@ -202,6 +205,8 @@ export interface CanvasNodeData extends Record<string, unknown> {
   ownerSection?: string;
   /** Set on portal_jump nodes whose target section no longer exists in the file. */
   missingTarget?: string;
+  /** True on non-start sections with 0 incoming intra-file jumps (info-only). */
+  isUnreachable?: boolean;
 }
 
 export interface CanvasNodeSpec {
@@ -653,7 +658,7 @@ function toLayoutNode(
   const baseSize = beatSize(beat);
   const missingTarget = ctx.danglingPortals?.get(beat.uid);
   const width = baseSize.width;
-  const height = missingTarget ? baseSize.height + 22 : baseSize.height;
+  const height = missingTarget ? baseSize.height + 42 : baseSize.height;
   ctx.nodes.push({
     id: beat.uid,
     type,
@@ -866,6 +871,9 @@ export function buildCanvasGraph(
   const danglingPortals = new Map(
     findDanglingPortals(file).map((d) => [d.beatUid, d.targetTitle])
   );
+  const unreachableSectionUids = new Set(
+    findUnreachableSections(file).map((s) => s.uid)
+  );
   const ctx: LayoutCtx & { danglingPortals?: ReadonlyMap<string, string> } = {
     nodes: [],
     edges: [],
@@ -897,6 +905,7 @@ export function buildCanvasGraph(
         beatCount: section.body.filter(isRenderableBeat).length,
         isExpanded,
         isStart: section.title === "start",
+        isUnreachable: unreachableSectionUids.has(section.uid),
         ownerSection: section.uid,
       },
     });

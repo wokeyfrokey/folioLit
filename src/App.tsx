@@ -7,12 +7,15 @@ import {
   renameCustomFolder,
 } from "@core/ast/folder-model";
 import type {
+  BeatNode,
   NarrativeProjectAST,
   ScriptFileAST,
 } from "@core/ast/narrative-ast";
+import { detachNodeSafely, insertBeatsAtAnchor } from "@core/beat-mutations";
 import type { ProjectSchema } from "@core/ast/schema-contract";
 import type { RepositorySession } from "@core/ports/repository-driver.port";
 import { driverRegistry } from "@core/registry/driver-registry";
+import type { StagedNode } from "./studio/types/staged-nodes";
 import { ThemeProvider } from "./studio/theme/ThemeProvider";
 import { ConnectRepoModal } from "./studio/onboarding/ConnectRepoModal";
 import { TopBar } from "./studio/topbar/TopBar";
@@ -95,10 +98,35 @@ export function App() {
    * Script Sheet) without any GitHub write.
    */
   const liveFileRef = useRef<ScriptFileAST | null>(null);
+  const [stagedNodesByFile, setStagedNodesByFile] = useState<
+    Record<string, StagedNode[]>
+  >({});
+  const liveStagedRef = useRef<Record<string, StagedNode[]>>({});
+  liveStagedRef.current = stagedNodesByFile;
+
+  const totalStagedCount = useMemo(
+    () =>
+      Object.values(stagedNodesByFile).reduce(
+        (sum, list) => sum + list.length,
+        0
+      ),
+    [stagedNodesByFile]
+  );
+
+  useEffect(() => {
+    if (totalStagedCount <= 0) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [totalStagedCount]);
+
   const {
-    record: recordHistory,
-    undo: undoStep,
-    redo: redoStep,
+    recordSnapshot,
+    undoSnapshot,
+    redoSnapshot,
     clear: clearFileHistory,
     clearAll: clearAllHistory,
     canUndo,
@@ -114,15 +142,14 @@ export function App() {
       if (!activeFileId || !before) return;
       const next = updater(before);
       if (next === before) return;
-      recordHistory(activeFileId, before, record);
+      const staged = liveStagedRef.current[activeFileId] ?? [];
+      recordSnapshot(activeFileId, { ast: before, stagedNodes: staged }, record);
       setProject((prev) => {
         if (!prev || !prev.files[activeFileId]) return prev;
         return { ...prev, files: { ...prev.files, [activeFileId]: next } };
       });
     },
-    // recordHistory's identity is stable; only file switches reshape the gate.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [activeFileId, recordHistory]
+    [activeFileId, recordSnapshot]
   );
 
   /** One memoized action object replaces the old wall of handle* callbacks. */
@@ -144,31 +171,160 @@ export function App() {
 
   const activeFile =
     project && activeFileId ? (project.files[activeFileId] ?? null) : null;
-  // Render-stamp: every user event runs after commit, so the gatekeeper and
-  // undo/redo handlers always see the freshest AST through this ref.
   liveFileRef.current = activeFile;
+
+  const activeStagedNodes: readonly StagedNode[] = activeFileId
+    ? (stagedNodesByFile[activeFileId] ?? [])
+    : [];
 
   const handleUndo = useCallback(() => {
     const current = liveFileRef.current;
     if (!activeFileId || !current) return;
-    const restored = undoStep(activeFileId, current);
+    const currentStaged = liveStagedRef.current[activeFileId] ?? [];
+    const restored = undoSnapshot(activeFileId, {
+      ast: current,
+      stagedNodes: currentStaged,
+    });
     if (!restored) return;
     setProject((prev) => {
       if (!prev || !prev.files[activeFileId]) return prev;
-      return { ...prev, files: { ...prev.files, [activeFileId]: restored } };
+      return { ...prev, files: { ...prev.files, [activeFileId]: restored.ast } };
     });
-  }, [activeFileId, undoStep]);
+    setStagedNodesByFile((prev) => ({
+      ...prev,
+      [activeFileId]: [...restored.stagedNodes],
+    }));
+  }, [activeFileId, undoSnapshot]);
 
   const handleRedo = useCallback(() => {
     const current = liveFileRef.current;
     if (!activeFileId || !current) return;
-    const reapplied = redoStep(activeFileId, current);
+    const currentStaged = liveStagedRef.current[activeFileId] ?? [];
+    const reapplied = redoSnapshot(activeFileId, {
+      ast: current,
+      stagedNodes: currentStaged,
+    });
     if (!reapplied) return;
     setProject((prev) => {
       if (!prev || !prev.files[activeFileId]) return prev;
-      return { ...prev, files: { ...prev.files, [activeFileId]: reapplied } };
+      return { ...prev, files: { ...prev.files, [activeFileId]: reapplied.ast } };
     });
-  }, [activeFileId, redoStep]);
+    setStagedNodesByFile((prev) => ({
+      ...prev,
+      [activeFileId]: [...reapplied.stagedNodes],
+    }));
+  }, [activeFileId, redoSnapshot]);
+
+  const handleDetachNode = useCallback(
+    (targetUid: string, position: { x: number; y: number }) => {
+      const before = liveFileRef.current;
+      if (!activeFileId || !before) return;
+      const result = detachNodeSafely(before, targetUid);
+      if (!result.detached || result.beats.length === 0) return;
+      const currentStaged = liveStagedRef.current[activeFileId] ?? [];
+      recordSnapshot(activeFileId, { ast: before, stagedNodes: currentStaged });
+      const newStaged: StagedNode = {
+        id: `staged_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        position,
+        beats: result.beats,
+        ...(result.sourceLabel ? { sourceLabel: result.sourceLabel } : {}),
+      };
+      setProject((prev) => {
+        if (!prev || !prev.files[activeFileId]) return prev;
+        return { ...prev, files: { ...prev.files, [activeFileId]: result.file } };
+      });
+      setStagedNodesByFile((prev) => ({
+        ...prev,
+        [activeFileId]: [...(prev[activeFileId] ?? []), newStaged],
+      }));
+    },
+    [activeFileId, recordSnapshot]
+  );
+
+  const handlePromoteStagedNode = useCallback(
+    (
+      stagedId: string,
+      anchor: { sourceBeatUid: string; sourceHandle?: string | null }
+    ) => {
+      const before = liveFileRef.current;
+      if (!activeFileId || !before) return;
+      const currentStaged = liveStagedRef.current[activeFileId] ?? [];
+      const target = currentStaged.find((s) => s.id === stagedId);
+      if (!target) return;
+      const nextAst = insertBeatsAtAnchor(before, {
+        sourceBeatUid: anchor.sourceBeatUid,
+        sourceHandle: anchor.sourceHandle ?? null,
+        beats: target.beats,
+      });
+      if (nextAst === before) return;
+      recordSnapshot(activeFileId, { ast: before, stagedNodes: currentStaged });
+      setProject((prev) => {
+        if (!prev || !prev.files[activeFileId]) return prev;
+        return { ...prev, files: { ...prev.files, [activeFileId]: nextAst } };
+      });
+      setStagedNodesByFile((prev) => ({
+        ...prev,
+        [activeFileId]: (prev[activeFileId] ?? []).filter((s) => s.id !== stagedId),
+      }));
+    },
+    [activeFileId, recordSnapshot]
+  );
+
+  const handleUpdateStagedNode = useCallback(
+    (stagedId: string, beats: BeatNode[]) => {
+      const before = liveFileRef.current;
+      if (!activeFileId || !before) return;
+      const currentStaged = liveStagedRef.current[activeFileId] ?? [];
+      recordSnapshot(
+        activeFileId,
+        { ast: before, stagedNodes: currentStaged },
+        { coalesceKey: `staged:${stagedId}` }
+      );
+      setStagedNodesByFile((prev) => ({
+        ...prev,
+        [activeFileId]: (prev[activeFileId] ?? []).map((s) =>
+          s.id === stagedId ? { ...s, beats } : s
+        ),
+      }));
+    },
+    [activeFileId, recordSnapshot]
+  );
+
+  const handleRemoveStagedNode = useCallback(
+    (stagedId: string) => {
+      const before = liveFileRef.current;
+      if (!activeFileId || !before) return;
+      const currentStaged = liveStagedRef.current[activeFileId] ?? [];
+      recordSnapshot(activeFileId, { ast: before, stagedNodes: currentStaged });
+      setStagedNodesByFile((prev) => ({
+        ...prev,
+        [activeFileId]: (prev[activeFileId] ?? []).filter((s) => s.id !== stagedId),
+      }));
+    },
+    [activeFileId, recordSnapshot]
+  );
+
+  const handleClearStagedNodes = useCallback(() => {
+    const before = liveFileRef.current;
+    if (!activeFileId || !before) return;
+    const currentStaged = liveStagedRef.current[activeFileId] ?? [];
+    if (currentStaged.length === 0) return;
+    recordSnapshot(activeFileId, { ast: before, stagedNodes: currentStaged });
+    setStagedNodesByFile((prev) => ({ ...prev, [activeFileId]: [] }));
+  }, [activeFileId, recordSnapshot]);
+
+  const handleMoveStagedNode = useCallback(
+    (stagedId: string, position: { x: number; y: number }) => {
+      if (!activeFileId) return;
+      setStagedNodesByFile((prev) => ({
+        ...prev,
+        [activeFileId]: (prev[activeFileId] ?? []).map((s) =>
+          s.id === stagedId ? { ...s, position } : s
+        ),
+      }));
+    },
+    [activeFileId]
+  );
 
   /**
    * Global undo chords. The inline editors are React-controlled and bound to
@@ -357,6 +513,13 @@ export function App() {
                     onRedo={handleRedo}
                     canUndo={canUndo}
                     canRedo={canRedo}
+                    stagedNodes={activeStagedNodes}
+                    onDetachNode={handleDetachNode}
+                    onPromoteStagedNode={handlePromoteStagedNode}
+                    onUpdateStagedNode={handleUpdateStagedNode}
+                    onRemoveStagedNode={handleRemoveStagedNode}
+                    onClearStagedNodes={handleClearStagedNodes}
+                    onMoveStagedNode={handleMoveStagedNode}
                   />
                 )}
 
@@ -428,6 +591,7 @@ export function App() {
                 isSandbox={isSandbox}
                 branchProtected={branchProtected}
                 session={session}
+                totalStagedCount={totalStagedCount}
                 onClose={() => setPublishOpen(false)}
                 onPublished={(result) => {
                   // The published AST is the new baseline; old undo steps would

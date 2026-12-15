@@ -18,7 +18,8 @@ export const TitleNode = React.memo(function TitleNode({
   id,
   data,
 }: NodeProps<StudioNode>) {
-  const { openScriptSheet, toggleSection, deleteNode } = useWhiteboardActions();
+  const { openScriptSheet, toggleSection, deleteNode, detachNode } =
+    useWhiteboardActions();
   const isExpanded = data.isExpanded !== false;
   return (
     <div
@@ -52,6 +53,19 @@ export const TitleNode = React.memo(function TitleNode({
               ▶ start
             </span>
           )}
+          {!data.isStart && data.isUnreachable && (
+            <span
+              data-testid="mss-unreachable-pill"
+              className="mss-pill border px-1.5 py-0.5 text-[9px] font-medium"
+              style={{
+                borderColor: "var(--mss-border)",
+                color: "var(--mss-ink-muted)",
+              }}
+              title="No incoming => jumps in this file (still callable from GDScript)"
+            >
+              No incoming jumps
+            </span>
+          )}
           <button
             type="button"
             aria-label={`Open Script Sheet for ${data.label}`}
@@ -83,24 +97,44 @@ export const TitleNode = React.memo(function TitleNode({
             {isExpanded ? "−" : "+"}
           </button>
           {!data.isStart && (
-            <button
-              type="button"
-              aria-label={`Delete section ${data.label}`}
-              title="Delete entire section"
-              data-testid="mss-delete-node"
-              onClick={(e) => {
-                e.stopPropagation();
-                deleteNode(id);
-              }}
-              onMouseDown={(e) => e.stopPropagation()}
-              className="mss-pill border px-1.5 py-0.5 text-[10px] font-bold leading-none opacity-70 hover:opacity-100"
-              style={{
-                borderColor: "var(--mss-border)",
-                color: "var(--mss-danger, #E11D48)",
-              }}
-            >
-              ×
-            </button>
+            <>
+              <button
+                type="button"
+                aria-label={`Detach section ${data.label}`}
+                title="Detach section beats to workbench staging"
+                data-testid="mss-detach-node"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  detachNode(id);
+                }}
+                onMouseDown={(e) => e.stopPropagation()}
+                className="mss-pill border px-1.5 py-0.5 text-[9px] font-semibold leading-none opacity-75 hover:opacity-100"
+                style={{
+                  borderColor: "var(--mss-border)",
+                  color: "var(--mss-ink-muted)",
+                }}
+              >
+                Detach
+              </button>
+              <button
+                type="button"
+                aria-label={`Delete section ${data.label}`}
+                title="Delete entire section"
+                data-testid="mss-delete-node"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  deleteNode(id);
+                }}
+                onMouseDown={(e) => e.stopPropagation()}
+                className="mss-pill border px-1.5 py-0.5 text-[10px] font-bold leading-none opacity-70 hover:opacity-100"
+                style={{
+                  borderColor: "var(--mss-border)",
+                  color: "var(--mss-danger, #E11D48)",
+                }}
+              >
+                ×
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -118,7 +152,8 @@ export const FunctionNode = React.memo(function FunctionNode({
   id,
   data,
 }: NodeProps<StudioNode>) {
-  const { mutations, configureFunction, deleteNode } = useWhiteboardActions();
+  const { mutations, configureFunction, deleteNode, detachNode } =
+    useWhiteboardActions();
   const beatUid = data.beatUid ?? id;
   const field = useCommitOnLeave(data.functionExpr || data.label, (next) =>
     mutations.replaceFunction(beatUid, next.trim())
@@ -126,7 +161,7 @@ export const FunctionNode = React.memo(function FunctionNode({
   return (
     <div
       data-beat-uid={beatUid}
-      className={`flex h-full w-full items-center gap-2 overflow-visible rounded-xl border px-3 py-2 shadow-sm ${
+      className={`flex h-full w-full items-center gap-1.5 overflow-visible rounded-xl border px-3 py-2 shadow-sm ${
         data.isHighlighted ? "ring-2 ring-indigo-500" : ""
       }`}
       style={baseCardStyle}
@@ -163,6 +198,21 @@ export const FunctionNode = React.memo(function FunctionNode({
       </button>
       <button
         type="button"
+        aria-label="Detach function call"
+        title="Detach to staged workbench"
+        data-testid="mss-detach-node"
+        onClick={(e) => {
+          e.stopPropagation();
+          detachNode(beatUid);
+        }}
+        onMouseDown={(e) => e.stopPropagation()}
+        className="shrink-0 rounded border px-1.5 py-0.5 text-[9px] font-semibold opacity-75 hover:opacity-100"
+        style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink-muted)" }}
+      >
+        Detach
+      </button>
+      <button
+        type="button"
         aria-label="Delete function call"
         title="Delete function call"
         data-testid="mss-delete-node"
@@ -188,7 +238,8 @@ export const PortalNode = React.memo(function PortalNode({
   id,
   data,
 }: NodeProps<StudioNode>) {
-  const { mutations, jumpPortal, deleteNode } = useWhiteboardActions();
+  const { mutations, jumpPortal, deleteNode, createMissingSection, detachNode } =
+    useWhiteboardActions();
   const beatUid = data.beatUid ?? id;
   const field = useCommitOnLeave(data.targetRaw || data.label, (next) =>
     mutations.editPortalTarget(beatUid, next)
@@ -239,6 +290,21 @@ export const PortalNode = React.memo(function PortalNode({
         </button>
         <button
           type="button"
+          aria-label="Detach jump portal"
+          title="Detach to staged workbench"
+          data-testid="mss-detach-node"
+          onClick={(e) => {
+            e.stopPropagation();
+            detachNode(beatUid);
+          }}
+          onMouseDown={(e) => e.stopPropagation()}
+          className="shrink-0 rounded border px-1.5 py-0.5 text-[9px] font-semibold opacity-75 hover:opacity-100"
+          style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink-muted)" }}
+        >
+          Detach
+        </button>
+        <button
+          type="button"
           aria-label="Delete jump portal"
           title="Delete jump line only"
           data-testid="mss-delete-node"
@@ -258,14 +324,33 @@ export const PortalNode = React.memo(function PortalNode({
       </div>
       {data.missingTarget && (
         <div
-          data-testid="mss-dangling-portal-warning"
-          className="mss-pill truncate px-1.5 py-0.5 text-[9px] font-semibold"
+          data-testid="mss-dangling-portal-badge"
+          className="flex items-center justify-between gap-1.5 rounded px-1.5 py-0.5 text-[9px] font-semibold"
           style={{
             background: "var(--mss-pill-neg-bg)",
             color: "var(--mss-pill-neg-ink)",
           }}
         >
-          Missing target: ~{data.missingTarget}
+          <span data-testid="mss-dangling-portal-warning" className="truncate">
+            Missing target: ~{data.missingTarget}
+          </span>
+          <button
+            type="button"
+            data-testid="mss-create-missing-section"
+            onClick={(e) => {
+              e.stopPropagation();
+              createMissingSection(data.missingTarget!);
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            className="mss-pill shrink-0 border px-1.5 py-0.5 text-[9px] font-bold hover:opacity-90"
+            style={{
+              background: "var(--mss-card-bg)",
+              borderColor: "var(--mss-pill-neg-ink)",
+              color: "var(--mss-pill-neg-ink)",
+            }}
+          >
+            Create ~{data.missingTarget}
+          </button>
         </div>
       )}
       <Handle type="source" position={Position.Right} />
@@ -277,7 +362,7 @@ export const EndTerminalNode = React.memo(function EndTerminalNode({
   id,
   data,
 }: NodeProps<StudioNode>) {
-  const { deleteNode } = useWhiteboardActions();
+  const { deleteNode, detachNode } = useWhiteboardActions();
   const beatUid = data.beatUid ?? id;
   return (
     <div
@@ -297,6 +382,21 @@ export const EndTerminalNode = React.memo(function EndTerminalNode({
       <span>{data.label || "=> END"}</span>
       <button
         type="button"
+        aria-label="Detach END terminal"
+        title="Detach to staged workbench"
+        data-testid="mss-detach-node"
+        onClick={(e) => {
+          e.stopPropagation();
+          detachNode(beatUid);
+        }}
+        onMouseDown={(e) => e.stopPropagation()}
+        className="ml-1 shrink-0 rounded-full border px-1.5 text-[9px] font-semibold opacity-75 hover:opacity-100"
+        style={{ borderColor: "currentColor" }}
+      >
+        Detach
+      </button>
+      <button
+        type="button"
         aria-label="Delete END terminal"
         title="Delete END terminal"
         data-testid="mss-delete-node"
@@ -305,7 +405,7 @@ export const EndTerminalNode = React.memo(function EndTerminalNode({
           deleteNode(beatUid);
         }}
         onMouseDown={(e) => e.stopPropagation()}
-        className="ml-1 shrink-0 rounded-full px-1 text-[10px] font-bold opacity-70 hover:opacity-100"
+        className="shrink-0 rounded-full px-1 text-[10px] font-bold opacity-70 hover:opacity-100"
       >
         ×
       </button>
@@ -317,7 +417,7 @@ export const CommentNode = React.memo(function CommentNode({
   id,
   data,
 }: NodeProps<StudioNode>) {
-  const { mutations, deleteNode } = useWhiteboardActions();
+  const { mutations, deleteNode, detachNode } = useWhiteboardActions();
   const beatUid = data.beatUid ?? id;
   const field = useCommitOnLeave(data.label, (next) =>
     mutations.editComment(beatUid, next)
@@ -352,6 +452,21 @@ export const CommentNode = React.memo(function CommentNode({
         testId="mss-inline-comment"
         className="flex-1 italic"
       />
+      <button
+        type="button"
+        aria-label="Detach comment"
+        title="Detach to staged workbench"
+        data-testid="mss-detach-node"
+        onClick={(e) => {
+          e.stopPropagation();
+          detachNode(beatUid);
+        }}
+        onMouseDown={(e) => e.stopPropagation()}
+        className="shrink-0 rounded border px-1 text-[9px] font-semibold not-italic opacity-70 hover:opacity-100"
+        style={{ borderColor: "var(--mss-border)" }}
+      >
+        Detach
+      </button>
       <button
         type="button"
         aria-label="Delete comment"
@@ -394,7 +509,7 @@ export const RawBlockNode = React.memo(function RawBlockNode({
   id,
   data,
 }: NodeProps<StudioNode>) {
-  const { deleteNode } = useWhiteboardActions();
+  const { deleteNode, detachNode } = useWhiteboardActions();
   const beatUid = data.beatUid ?? id;
   return (
     <div
@@ -407,21 +522,38 @@ export const RawBlockNode = React.memo(function RawBlockNode({
       <SocketTargetHandle nodeId={id} />
       <div className="mb-1 flex items-center justify-between text-[10px] font-semibold opacity-70">
         <span>RAW BLOCK</span>
-        <button
-          type="button"
-          aria-label="Delete raw block"
-          title="Delete raw block"
-          data-testid="mss-delete-node"
-          onClick={(e) => {
-            e.stopPropagation();
-            deleteNode(beatUid);
-          }}
-          onMouseDown={(e) => e.stopPropagation()}
-          className="rounded px-1 text-[10px] font-bold opacity-75 hover:opacity-100"
-          style={{ color: "var(--mss-danger, #E11D48)" }}
-        >
-          ×
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            aria-label="Detach raw block"
+            title="Detach to staged workbench"
+            data-testid="mss-detach-node"
+            onClick={(e) => {
+              e.stopPropagation();
+              detachNode(beatUid);
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            className="rounded border px-1 text-[9px] font-semibold opacity-75 hover:opacity-100"
+            style={{ borderColor: "var(--mss-border)" }}
+          >
+            Detach
+          </button>
+          <button
+            type="button"
+            aria-label="Delete raw block"
+            title="Delete raw block"
+            data-testid="mss-delete-node"
+            onClick={(e) => {
+              e.stopPropagation();
+              deleteNode(beatUid);
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            className="rounded px-1 text-[10px] font-bold opacity-75 hover:opacity-100"
+            style={{ color: "var(--mss-danger, #E11D48)" }}
+          >
+            ×
+          </button>
+        </div>
       </div>
       <pre className="line-clamp-4 whitespace-pre-wrap">{data.label}</pre>
       <Handle type="source" position={Position.Right} />

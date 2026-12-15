@@ -23,11 +23,17 @@
  */
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { ScriptFileAST } from "@core/ast/narrative-ast";
+import type { StagedNode } from "@studio/types/staged-nodes";
 
 /** Maximum undo (and redo) snapshots retained per file. */
 export const MAX_HISTORY = 20;
 /** Window in which same-key edits coalesce into one history step. */
 export const COALESCE_WINDOW_MS = 600;
+
+export interface HistorySnapshot {
+  ast: ScriptFileAST;
+  stagedNodes: readonly StagedNode[];
+}
 
 export interface HistoryRecordOptions {
   /**
@@ -44,8 +50,8 @@ export interface HistoryRecordOptions {
 export type RecordOutcome = "pushed" | "coalesced";
 
 interface FileStack {
-  past: ScriptFileAST[];
-  future: ScriptFileAST[];
+  past: HistorySnapshot[];
+  future: HistorySnapshot[];
   lastCoalesceKey: string | null;
   lastAt: number;
 }
@@ -63,14 +69,9 @@ export class ScriptHistoryEngine {
     return stack;
   }
 
-  /**
-   * Captures `before` (the file as it stood prior to a mutation) for `fileId`.
-   * Returns whether a snapshot was actually retained, so the hook can skip
-   * re-render churn for coalesced keystrokes.
-   */
-  record(
+  recordSnapshot(
     fileId: string,
-    before: ScriptFileAST,
+    before: HistorySnapshot,
     opts: HistoryRecordOptions = {}
   ): RecordOutcome {
     const now = opts.now ?? Date.now();
@@ -83,8 +84,6 @@ export class ScriptHistoryEngine {
       stack.past.length > 0 &&
       now - stack.lastAt <= COALESCE_WINDOW_MS
     ) {
-      // Same edit stream, still inside the burst window: extend the burst and
-      // keep the ORIGINAL pre-burst snapshot as the single undo target.
       stack.lastAt = now;
       return "coalesced";
     }
@@ -96,25 +95,24 @@ export class ScriptHistoryEngine {
     return "pushed";
   }
 
-  /**
-   * Pops the latest snapshot to restore. `current` is the live AST being
-   * replaced — it goes onto `future` so `redo()` can come back to it.
-   * Returns `null` when nothing is undoable.
-   */
-  undo(fileId: string, current: ScriptFileAST): ScriptFileAST | null {
+  undoSnapshot(
+    fileId: string,
+    current: HistorySnapshot
+  ): HistorySnapshot | null {
     const stack = this.stacks.get(fileId);
     if (!stack || stack.past.length === 0) return null;
     const restored = stack.past.at(-1);
     if (!restored) return null;
     stack.past = stack.past.slice(0, -1);
     stack.future = [...stack.future, current].slice(-MAX_HISTORY);
-    // An undo ends any open typing burst: the next edit must push fresh.
     stack.lastCoalesceKey = null;
     return restored;
   }
 
-  /** Mirror of `undo()`: pops `future`, pushes the replaced state onto `past`. */
-  redo(fileId: string, current: ScriptFileAST): ScriptFileAST | null {
+  redoSnapshot(
+    fileId: string,
+    current: HistorySnapshot
+  ): HistorySnapshot | null {
     const stack = this.stacks.get(fileId);
     if (!stack || stack.future.length === 0) return null;
     const reapplied = stack.future.at(-1);
@@ -123,6 +121,33 @@ export class ScriptHistoryEngine {
     stack.past = [...stack.past, current].slice(-MAX_HISTORY);
     stack.lastCoalesceKey = null;
     return reapplied;
+  }
+
+  /**
+   * Captures `before` (the file as it stood prior to a mutation) for `fileId`.
+   * Returns whether a snapshot was actually retained, so the hook can skip
+   * re-render churn for coalesced keystrokes.
+   */
+  record(
+    fileId: string,
+    before: ScriptFileAST,
+    opts: HistoryRecordOptions = {}
+  ): RecordOutcome {
+    return this.recordSnapshot(fileId, { ast: before, stagedNodes: [] }, opts);
+  }
+
+  /**
+   * Pops the latest snapshot to restore. `current` is the live AST being
+   * replaced — it goes onto `future` so `redo()` can come back to it.
+   * Returns `null` when nothing is undoable.
+   */
+  undo(fileId: string, current: ScriptFileAST): ScriptFileAST | null {
+    return this.undoSnapshot(fileId, { ast: current, stagedNodes: [] })?.ast ?? null;
+  }
+
+  /** Mirror of `undo()`: pops `future`, pushes the replaced state onto `past`. */
+  redo(fileId: string, current: ScriptFileAST): ScriptFileAST | null {
+    return this.redoSnapshot(fileId, { ast: current, stagedNodes: [] })?.ast ?? null;
   }
 
   canUndo(fileId: string): boolean {
@@ -154,8 +179,15 @@ export interface ScriptHistoryApi {
     before: ScriptFileAST,
     opts?: HistoryRecordOptions
   ): void;
+  recordSnapshot(
+    fileId: string,
+    before: HistorySnapshot,
+    opts?: HistoryRecordOptions
+  ): void;
   undo(fileId: string, current: ScriptFileAST): ScriptFileAST | null;
+  undoSnapshot(fileId: string, current: HistorySnapshot): HistorySnapshot | null;
   redo(fileId: string, current: ScriptFileAST): ScriptFileAST | null;
+  redoSnapshot(fileId: string, current: HistorySnapshot): HistorySnapshot | null;
   clear(fileId: string): void;
   clearAll(): void;
   depth(fileId: string): { past: number; future: number };
@@ -184,6 +216,13 @@ export function useScriptHistory(activeFileId: string | null): ScriptHistoryApi 
     [engine, touch]
   );
 
+  const recordSnapshot = useCallback(
+    (fileId: string, before: HistorySnapshot, opts?: HistoryRecordOptions) => {
+      if (engine.recordSnapshot(fileId, before, opts) === "pushed") touch();
+    },
+    [engine, touch]
+  );
+
   const undo = useCallback(
     (fileId: string, current: ScriptFileAST) => {
       const restored = engine.undo(fileId, current);
@@ -193,9 +232,27 @@ export function useScriptHistory(activeFileId: string | null): ScriptHistoryApi 
     [engine, touch]
   );
 
+  const undoSnapshot = useCallback(
+    (fileId: string, current: HistorySnapshot) => {
+      const restored = engine.undoSnapshot(fileId, current);
+      if (restored) touch();
+      return restored;
+    },
+    [engine, touch]
+  );
+
   const redo = useCallback(
     (fileId: string, current: ScriptFileAST) => {
       const reapplied = engine.redo(fileId, current);
+      if (reapplied) touch();
+      return reapplied;
+    },
+    [engine, touch]
+  );
+
+  const redoSnapshot = useCallback(
+    (fileId: string, current: HistorySnapshot) => {
+      const reapplied = engine.redoSnapshot(fileId, current);
       if (reapplied) touch();
       return reapplied;
     },
@@ -220,8 +277,11 @@ export function useScriptHistory(activeFileId: string | null): ScriptHistoryApi 
     // canUndo/canRedo booleans for the toolbar after every real change.
     () => ({
       record,
+      recordSnapshot,
       undo,
+      undoSnapshot,
       redo,
+      redoSnapshot,
       clear,
       clearAll,
       depth: (fileId: string) => engine.depth(fileId),
@@ -229,6 +289,18 @@ export function useScriptHistory(activeFileId: string | null): ScriptHistoryApi 
       canRedo: activeFileId !== null && engine.canRedo(activeFileId),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [activeFileId, version, record, undo, redo, clear, clearAll, engine]
+    [
+      activeFileId,
+      version,
+      record,
+      recordSnapshot,
+      undo,
+      undoSnapshot,
+      redo,
+      redoSnapshot,
+      clear,
+      clearAll,
+      engine,
+    ]
   );
 }

@@ -9,6 +9,7 @@
  * pull exactly the actions (and autocomplete suggestion lists) they need.
  */
 import { createContext, useContext, type ReactNode } from "react";
+import type { BeatNode } from "@core/ast/narrative-ast";
 import type { BeatMutationActions } from "./useBeatMutations";
 
 /** The socket a wire is being dragged from, in canvas-node terms. */
@@ -58,6 +59,14 @@ export interface WhiteboardActions {
   connectingFrom: SocketOrigin | null;
   /** Scope-aware deletion with Undo toast feedback when nested beats are cascade-deleted. */
   deleteNode: (targetUid: string) => void;
+  /** 1-click quick-fix for a dangling `=> missing_section` portal. */
+  createMissingSection: (sectionTitle: string) => void;
+  /** Node-level Detach into ephemeral workbench staging (never on `~ start`). */
+  detachNode: (targetUid: string) => void;
+  /** Inline edit of an ephemeral staged card (never marks `.dialogue` dirty). */
+  updateStagedNode: (stagedId: string, beats: BeatNode[]) => void;
+  /** Discard one ephemeral staged card (undoable). */
+  removeStagedNode: (stagedId: string) => void;
   /** Removes ONLY the jump/terminal link a canvas wire represents. */
   disconnectWire: (edgeId: string) => void;
 

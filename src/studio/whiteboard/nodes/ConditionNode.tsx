@@ -20,7 +20,8 @@ export const ConditionNode = React.memo(function ConditionNode({
   id,
   data,
 }: NodeProps<StudioNode>) {
-  const { mutations, conditionHints, deleteNode } = useWhiteboardActions();
+  const { mutations, conditionHints, deleteNode, detachNode } =
+    useWhiteboardActions();
   const rows = data.branches ?? [];
   const hints = conditionHints;
   const canRemove = rows.length > 1;
@@ -77,6 +78,24 @@ export const ConditionNode = React.memo(function ConditionNode({
             style={{ borderColor: "var(--mss-border)" }}
           >
             + Else
+          </button>
+          <button
+            type="button"
+            aria-label="Detach condition gate"
+            title="Detach to staged workbench"
+            data-testid="mss-detach-node"
+            onClick={(e) => {
+              e.stopPropagation();
+              detachNode(condUid);
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            className="mss-pill min-h-[22px] rounded-full border px-1.5 text-[9px] font-semibold opacity-75 hover:opacity-100"
+            style={{
+              borderColor: "var(--mss-border)",
+              color: "var(--mss-ink-muted)",
+            }}
+          >
+            Detach
           </button>
           <button
             type="button"

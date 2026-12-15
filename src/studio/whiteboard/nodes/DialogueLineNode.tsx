@@ -66,7 +66,8 @@ const DialogueRow = React.memo(function DialogueRow({
   onCommitTag: (raw: string) => void;
   onCancelTag: () => void;
 }) {
-  const { mutations, knownSpeakers, knownExpressions } = useWhiteboardActions();
+  const { mutations, knownSpeakers, knownExpressions, detachNode } =
+    useWhiteboardActions();
   const listSalt = row.uid.replace(/[^a-zA-Z0-9]/g, "");
 
   const speaker = useCommitOnLeave(row.speaker, (next) =>
@@ -108,6 +109,24 @@ const DialogueRow = React.memo(function DialogueRow({
         >
           {row.speaker.length === 0 ? "narration" : "line"}
         </span>
+        <button
+          type="button"
+          aria-label="Detach dialogue line"
+          title="Detach this line to staged workbench"
+          data-testid="mss-detach-node"
+          onClick={(e) => {
+            e.stopPropagation();
+            detachNode(row.uid);
+          }}
+          onMouseDown={(e) => e.stopPropagation()}
+          className="shrink-0 rounded-full border px-1.5 text-[9px] font-semibold leading-4 opacity-75 hover:opacity-100"
+          style={{
+            borderColor: "var(--mss-border)",
+            color: "var(--mss-ink-muted)",
+          }}
+        >
+          Detach
+        </button>
         {showRemove && (
           <button
             type="button"

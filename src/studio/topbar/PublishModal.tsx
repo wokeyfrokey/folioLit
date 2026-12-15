@@ -13,6 +13,7 @@ import {
 import { driverRegistry } from "@core/registry/driver-registry";
 import { collectDraftTexts } from "./publish-baseline";
 
+import { findDanglingPortals } from "@core/beat-mutations";
 import type { MergeConflict } from "@core/merge/three-way-cst-merge";
 
 export interface PublishModalProps {
@@ -23,6 +24,7 @@ export interface PublishModalProps {
   branchProtected: boolean;
   session?: RepositorySession | null;
   pushLockHolder?: string | null;
+  totalStagedCount?: number;
   conflicts?: readonly MergeConflict[];
   onResolveConflict?: (
     conflict: MergeConflict,
@@ -64,6 +66,7 @@ export function PublishModal({
   branchProtected,
   session,
   pushLockHolder,
+  totalStagedCount = 0,
   conflicts = [],
   onResolveConflict,
   onPublished,
@@ -111,6 +114,18 @@ export function PublishModal({
 
   const blockers = diagnostics.filter((d) => d.severity === "error");
   const warnings = diagnostics.filter((d) => d.severity === "warning");
+
+  const danglingPortals = useMemo(() => {
+    if (!isOpen) return [];
+    const list: Array<{ repoPath: string; targetTitle: string }> = [];
+    for (const file of Object.values(project.files)) {
+      if (!file.dirty) continue;
+      for (const info of findDanglingPortals(file)) {
+        list.push({ repoPath: file.repoPath, targetTitle: info.targetTitle });
+      }
+    }
+    return list;
+  }, [isOpen, project.files]);
 
   const refreshBranches = useCallback(async () => {
     if (!session) return;
@@ -438,6 +453,33 @@ export function PublishModal({
                 </li>
               ))}
             </ul>
+          )}
+          {danglingPortals.length > 0 && (
+            <div
+              data-testid="mss-publish-dangling-warning"
+              className="rounded-lg border border-amber-300 bg-amber-50 p-2 text-amber-900"
+            >
+              <div className="font-semibold">
+                Dangling portals ({danglingPortals.length})
+              </div>
+              <ul className="mt-1 space-y-0.5 text-[11px]">
+                {danglingPortals.map((dp, idx) => (
+                  <li key={`${dp.repoPath}::${dp.targetTitle}::${idx}`}>
+                    {dp.repoPath}: <code>=&gt; {dp.targetTitle}</code> (missing <code>~ {dp.targetTitle}</code>)
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {totalStagedCount > 0 && (
+            <div
+              data-testid="mss-publish-staged-notice"
+              className="rounded-lg border border-amber-300 bg-amber-50 p-2 text-amber-900"
+            >
+              <strong>{totalStagedCount}</strong> unattached staged{" "}
+              {totalStagedCount === 1 ? "node" : "nodes"} in workbench memory (not in{" "}
+              <code>.dialogue</code> and will not be published).
+            </div>
           )}
         </div>
 

@@ -1,11 +1,12 @@
-import type {
-  BeatNode,
-  ChoiceOptionModel,
-  ConditionBranch,
-  ScriptFileAST,
-  TitleSectionNode,
+import {
+  buildSemanticUid,
+  type BeatNode,
+  type ChoiceOptionModel,
+  type ConditionBranch,
+  type ScriptFileAST,
+  type TitleSectionNode,
 } from "./ast/narrative-ast";
-import { markSpanDirty } from "./ast/source-span";
+import { createSyntheticSpan, markSpanDirty } from "./ast/source-span";
 import { driverRegistry } from "./registry/driver-registry";
 
 export const TITLE_UID_PREFIX = "title_";
@@ -461,4 +462,311 @@ export function deleteConditionBranchSafely(
     deletedKind: "condition_branch",
     nestedBeatsDeleted,
   };
+}
+
+/**
+ * Info-only diagnostic: returns non-`start` sections that have 0 incoming
+ * intra-file `=>` portals. Never blocks publishing and never auto-deletes,
+ * because Godot GDScript can invoke any `~ title` directly.
+ */
+export function findUnreachableSections(file: ScriptFileAST): TitleSectionNode[] {
+  const referenced = new Set<string>();
+
+  const recordTarget = (raw: string | undefined | null): void => {
+    if (!raw) return;
+    const clean = raw.replace(/^=?>\s*/, "").trim();
+    if (!clean || clean.includes("/")) return;
+    const upper = clean.toUpperCase();
+    if (upper === "END" || upper === "END!") return;
+    referenced.add(clean);
+  };
+
+  const scan = (nodes: readonly BeatNode[]): void => {
+    for (const node of nodes) {
+      if (node.kind === "portal_jump") {
+        if (!node.targetFile) {
+          recordTarget(node.targetTitle ?? node.targetRaw);
+        }
+      } else if (node.kind === "choice_hub") {
+        for (const opt of node.options) {
+          recordTarget(opt.inlineJumpTarget);
+          scan(opt.body);
+        }
+      } else if (node.kind === "condition") {
+        for (const br of node.branches) {
+          scan(br.body);
+        }
+      }
+    }
+  };
+
+  scan(file.preamble);
+  for (const section of file.sections) {
+    scan(section.body);
+  }
+
+  return file.sections.filter((section) => {
+    const title = section.title.trim();
+    if (title.toLowerCase() === "start") return false;
+    return !referenced.has(title);
+  });
+}
+
+/**
+ * 1-click quick-fix for a dangling `=> missing_section` portal: appends a
+ * clean `~ <title>` section to the CST so the warning clears immediately.
+ */
+export function createMissingSection(
+  file: ScriptFileAST,
+  sectionTitle: string
+): ScriptFileAST {
+  const cleanTitle = sectionTitle.replace(/^~\s*/, "").trim();
+  if (!cleanTitle) return file;
+  if (file.sections.some((s) => s.title.trim() === cleanTitle)) {
+    return file;
+  }
+
+  const uid = buildSemanticUid(
+    "",
+    file.fileName,
+    cleanTitle,
+    "title_section",
+    file.sections.length
+  );
+  const newSection: TitleSectionNode = {
+    kind: "title_section",
+    uid,
+    title: cleanTitle,
+    body: [],
+    span: markSpanDirty(createSyntheticSpan(file.indentUnit, file.lineEnding)),
+  };
+
+  return commitCoreMutation(file, [...file.sections, newSection]);
+}
+
+let stagedCloneSeq = 0;
+
+function cloneBeatForStaging(beat: BeatNode): BeatNode {
+  stagedCloneSeq += 1;
+  const uid = `staged_beat_${Date.now()}_${stagedCloneSeq}`;
+  const dirtySpan = markSpanDirty({ ...beat.span });
+  if (beat.kind === "choice_hub") {
+    return {
+      ...beat,
+      uid,
+      span: dirtySpan,
+      options: beat.options.map((opt, idx) => ({
+        ...opt,
+        uid: `${uid}::opt_${idx}`,
+        span: markSpanDirty({ ...opt.span }),
+        body: opt.body.map(cloneBeatForStaging),
+      })),
+    };
+  }
+  if (beat.kind === "condition") {
+    return {
+      ...beat,
+      uid,
+      span: dirtySpan,
+      branches: beat.branches.map((br) => ({
+        ...br,
+        span: markSpanDirty({ ...br.span }),
+        body: br.body.map(cloneBeatForStaging),
+      })),
+    };
+  }
+  return { ...beat, uid, span: dirtySpan };
+}
+
+export interface DetachNodeResult {
+  file: ScriptFileAST;
+  detached: boolean;
+  protectedStart: boolean;
+  beats: BeatNode[];
+  sourceLabel?: string;
+}
+
+/**
+ * Node-level Detach: splices `targetUid` out of the CST (`A -> C` reconnects)
+ * and returns cloned `BeatNode[]` for ephemeral staging. `~ start` is guarded
+ * by `isProtectedStartBeat` and never detaches.
+ */
+export function detachNodeSafely(
+  file: ScriptFileAST,
+  targetUid: string
+): DetachNodeResult {
+  if (isProtectedStartBeat(file, targetUid)) {
+    return { file, detached: false, protectedStart: true, beats: [] };
+  }
+
+  // Locate target beat(s) first before splicing out.
+  let foundBeats: BeatNode[] = [];
+  let sourceLabel: string | undefined;
+
+  const cleanSectionUid = stripTitlePrefix(targetUid);
+  const sec = file.sections.find(
+    (s) => s.uid === cleanSectionUid || `${TITLE_UID_PREFIX}${s.uid}` === targetUid
+  );
+  if (sec) {
+    foundBeats = sec.body.map(cloneBeatForStaging);
+    sourceLabel = `~ ${sec.title}`;
+  } else {
+    const search = (nodes: readonly BeatNode[]): void => {
+      for (const node of nodes) {
+        if (foundBeats.length > 0) return;
+        if (node.uid === targetUid) {
+          foundBeats = [cloneBeatForStaging(node)];
+          sourceLabel =
+            node.kind === "dialogue_line"
+              ? node.speaker || "Narrator"
+              : node.kind;
+          return;
+        }
+        if (node.kind === "choice_hub") {
+          for (const opt of node.options) search(opt.body);
+        } else if (node.kind === "condition") {
+          for (const br of node.branches) search(br.body);
+        }
+      }
+    };
+    search(file.preamble);
+    if (foundBeats.length === 0) {
+      for (const s of file.sections) {
+        search(s.body);
+        if (foundBeats.length > 0) break;
+      }
+    }
+  }
+
+  if (foundBeats.length === 0 && !sec) {
+    return { file, detached: false, protectedStart: false, beats: [] };
+  }
+
+  const del = deleteNodeSafely(file, targetUid);
+  if (!del.deleted) {
+    return {
+      file,
+      detached: false,
+      protectedStart: del.protectedStart,
+      beats: [],
+    };
+  }
+
+  return {
+    file: del.file,
+    detached: true,
+    protectedStart: false,
+    beats: foundBeats,
+    ...(sourceLabel ? { sourceLabel } : {}),
+  };
+}
+
+/**
+ * One-way promotion: inserts cloned `beats` from an ephemeral staged node into
+ * the CST at the specified anchor (`after_beat`, `option-<n>`, `branch-<n>`,
+ * or section header), then rebuilds edges.
+ */
+export function insertBeatsAtAnchor(
+  file: ScriptFileAST,
+  params: {
+    sourceBeatUid: string;
+    sourceHandle?: string | null;
+    beats: readonly BeatNode[];
+  }
+): ScriptFileAST {
+  if (params.beats.length === 0) return file;
+  const freshBeats = params.beats.map(cloneBeatForStaging);
+
+  const optionMatch = params.sourceHandle
+    ? /^option-(\d+)$/.exec(params.sourceHandle)
+    : null;
+  const branchMatch = params.sourceHandle
+    ? /^branch-(\d+)$/.exec(params.sourceHandle)
+    : null;
+
+  // Section header anchor (`title_<uid>` or `section.uid`) -> prepend to section body.
+  const cleanSecUid = stripTitlePrefix(params.sourceBeatUid);
+  const secIdx = file.sections.findIndex(
+    (s) =>
+      s.uid === cleanSecUid ||
+      `${TITLE_UID_PREFIX}${s.uid}` === params.sourceBeatUid
+  );
+  if (secIdx >= 0 && !optionMatch && !branchMatch) {
+    const nextSections = file.sections.map((s, idx) =>
+      idx === secIdx ? { ...s, body: [...freshBeats, ...s.body] } : s
+    );
+    return commitCoreMutation(file, nextSections);
+  }
+
+  let inserted = false;
+  const insertInto = (nodes: readonly BeatNode[]): BeatNode[] => {
+    const out: BeatNode[] = [];
+    for (const node of nodes) {
+      if (node.uid === params.sourceBeatUid) {
+        if (optionMatch && node.kind === "choice_hub") {
+          const optIdx = Number(optionMatch[1]);
+          if (node.options[optIdx]) {
+            inserted = true;
+            out.push({
+              ...node,
+              options: node.options.map((opt, idx) =>
+                idx === optIdx
+                  ? { ...opt, body: [...opt.body, ...freshBeats] }
+                  : opt
+              ),
+            });
+            continue;
+          }
+        }
+        if (branchMatch && node.kind === "condition") {
+          const brIdx = Number(branchMatch[1]);
+          if (node.branches[brIdx]) {
+            inserted = true;
+            out.push({
+              ...node,
+              branches: node.branches.map((br, idx) =>
+                idx === brIdx ? { ...br, body: [...br.body, ...freshBeats] } : br
+              ),
+            });
+            continue;
+          }
+        }
+        inserted = true;
+        out.push(node, ...freshBeats);
+        continue;
+      }
+
+      if (node.kind === "choice_hub") {
+        out.push({
+          ...node,
+          options: node.options.map((opt) => ({
+            ...opt,
+            body: insertInto(opt.body),
+          })),
+        });
+        continue;
+      }
+      if (node.kind === "condition") {
+        out.push({
+          ...node,
+          branches: node.branches.map((br) => ({
+            ...br,
+            body: insertInto(br.body),
+          })),
+        });
+        continue;
+      }
+      out.push(node);
+    }
+    return out;
+  };
+
+  const nextPreamble = insertInto(file.preamble);
+  const nextSections = file.sections.map((s) => ({
+    ...s,
+    body: insertInto(s.body),
+  }));
+
+  if (!inserted) return file;
+  return commitCoreMutation(file, nextSections, nextPreamble);
 }

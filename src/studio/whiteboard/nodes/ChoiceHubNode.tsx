@@ -91,7 +91,7 @@ export const ChoiceHubNode = React.memo(function ChoiceHubNode({
   id,
   data,
 }: NodeProps<StudioNode>) {
-  const { mutations, deleteNode } = useWhiteboardActions();
+  const { mutations, deleteNode, detachNode } = useWhiteboardActions();
   const rows = data.options ?? [];
   const hubUid = data.beatUid ?? id;
   return (
@@ -131,6 +131,24 @@ export const ChoiceHubNode = React.memo(function ChoiceHubNode({
             }}
           >
             +
+          </button>
+          <button
+            type="button"
+            aria-label="Detach choice hub"
+            title="Detach to staged workbench"
+            data-testid="mss-detach-node"
+            onClick={(e) => {
+              e.stopPropagation();
+              detachNode(hubUid);
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            className="mss-pill border px-1.5 py-0.5 text-[9px] font-semibold opacity-75 hover:opacity-100"
+            style={{
+              borderColor: "var(--mss-border)",
+              color: "var(--mss-ink-muted)",
+            }}
+          >
+            Detach
           </button>
           <button
             type="button"

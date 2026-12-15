@@ -9,6 +9,7 @@
 import { DialogueLineNode } from "./DialogueLineNode";
 import { ChoiceHubNode } from "./ChoiceHubNode";
 import { ConditionNode } from "./ConditionNode";
+import { StagedNodeCard } from "./StagedNodeCard";
 import {
   CommentNode,
   EndTerminalNode,
@@ -23,6 +24,7 @@ export {
   DialogueLineNode,
   ChoiceHubNode,
   ConditionNode,
+  StagedNodeCard,
   CommentNode,
   EndTerminalNode,
   FunctionNode,
@@ -53,4 +55,5 @@ export const studioNodeTypes = {
   comment: CommentNode,
   sticky_note: StickyNoteNode,
   raw_block: RawBlockNode,
+  staged_node: StagedNodeCard,
 } as const;

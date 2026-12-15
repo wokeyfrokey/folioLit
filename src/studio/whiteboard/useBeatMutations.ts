@@ -13,6 +13,7 @@ import type { ScriptFileAST } from "@core/ast/narrative-ast";
 import type { ProjectSchema, ReflectedFunction } from "@core/ast/schema-contract";
 import { parseCallExpression } from "@core/reflection/typed-params";
 import {
+  createMissingSection as createMissingSectionCore,
   deleteChoiceOptionSafely,
   deleteNodeSafely,
   type DeleteTargetResult,
@@ -147,6 +148,8 @@ export interface BeatMutationActions {
   ) => void;
   /** Removes a single choice option from a ChoiceHub while preserving siblings. */
   removeChoiceOption: (hubUid: string, optionUidOrIndex: string | number) => void;
+  /** Appends a new `~ <title>` section to resolve a dangling portal. */
+  createMissingSection: (sectionTitle: string) => void;
   /** Clears a beat's dirty span so the committed file text wins again. */
   revertBeat: (beatUid: string) => void;
 
@@ -270,6 +273,8 @@ export function useBeatMutations(
         mutateActiveFile((file) =>
           deleteChoiceOptionSafely(file, hubUid, optionUidOrIndex).file
         ),
+      createMissingSection: (sectionTitle) =>
+        mutateActiveFile((file) => createMissingSectionCore(file, sectionTitle)),
       rewireConnection: (connection) =>
         mutateActiveFile((file) => rewireConnection(file, connection)),
       disconnectConnection: (connection) =>
