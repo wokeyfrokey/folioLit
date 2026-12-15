@@ -378,7 +378,9 @@ test.describe("Studio authoring flow: spawn, inline edit, layout, contents", () 
     await card.getByTestId("mss-dialogue-extend").click();
     await expect(card.locator('[data-testid="mss-dialogue-row"]')).toHaveCount(rowsBefore + 1);
     await card.getByTitle("Quick Insert Next Beat").click();
-    await expect(page.getByRole("button", { name: /Player Choice Branch/i })).toBeVisible();
+    await expect(
+      page.getByTestId("mss-quick-create-option-choice_hub")
+    ).toBeVisible();
   });
 
   test("LAYOUT-01: the sandbox tree renders with zero card overlap", async ({
