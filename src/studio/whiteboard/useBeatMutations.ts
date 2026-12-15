@@ -18,6 +18,7 @@ import {
   deleteNodeSafely,
   type DeleteTargetResult,
   type QuickCreateTarget,
+  splitDialogueLineAtCursor,
 } from "@core/beat-mutations";
 import {
   addBeatTag,
@@ -149,6 +150,18 @@ export interface BeatMutationActions {
    * their edits and the card's outgoing wires are untouched.
    */
   removeDialogueLine: (beatUid: string) => void;
+  /**
+   * Cursor-split: rewrites the beat at `cursorOffset` inside its prose and
+   * inserts the second half as a new beat right after it (same speaker/tags).
+   * `selectionEnd` past the cursor deletes the highlighted range first. One
+   * atomic history snapshot: a single Ctrl+Z merges the halves back.
+   */
+  splitDialogueLine: (
+    beatUid: string,
+    cursorOffset: number,
+    selectionEnd?: number,
+    onCreated?: (newBeatUid: string) => void
+  ) => void;
   /** Scope-aware deletion for beats, containers, portals, and non-start sections. */
   deleteNode: (
     targetUid: string,
@@ -285,6 +298,24 @@ export function useBeatMutations(
         ),
       removeDialogueLine: (beatUid) =>
         mutateActiveFile((file) => removeBeat(file, beatUid)),
+      splitDialogueLine: (beatUid, cursorOffset, selectionEnd, onCreated) => {
+        let createdUid: string | null = null;
+        mutateActiveFile((file) => {
+          const result = splitDialogueLineAtCursor(
+            file,
+            beatUid,
+            cursorOffset,
+            selectionEnd
+          );
+          if (result.split) {
+            createdUid = result.newBeatUid;
+          }
+          return result.file;
+        });
+        if (createdUid && onCreated) {
+          onCreated(createdUid);
+        }
+      },
       deleteNode: (targetUid, onFeedback) =>
         mutateActiveFile((file) => {
           const result = deleteNodeSafely(file, targetUid);

@@ -15,7 +15,7 @@
  * re-emitting the local `.dialogue` draft instantly; nothing touches GitHub
  * before Publish.
  */
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import { AnimatePresence, m } from "motion/react";
 import type { DialogueBeatRow } from "../canvas-graph";
@@ -66,6 +66,7 @@ const DialogueRow = React.memo(function DialogueRow({
   onTagChange,
   onCommitTag,
   onCancelTag,
+  onSplitFocus,
 }: {
   row: DialogueBeatRow;
   showRemove: boolean;
@@ -75,6 +76,8 @@ const DialogueRow = React.memo(function DialogueRow({
   onTagChange: (value: string) => void;
   onCommitTag: (raw: string) => void;
   onCancelTag: () => void;
+  /** Hands the freshly created half-line's uid up for caret autofocus. */
+  onSplitFocus: (newBeatUid: string) => void;
 }) {
   const { mutations, knownSpeakers, knownExpressions, detachNode } =
     useWhiteboardActions();
@@ -93,6 +96,42 @@ const DialogueRow = React.memo(function DialogueRow({
   const body = useCommitOnLeave(prose, (next) =>
     mutations.editDialogue(row.uid, { text: next })
   );
+
+  // Live caret inside this row's prose textarea. The button keeps focus via
+  // onMouseDown.preventDefault, so this range is still exact at click time —
+  // but we ALSO track it on select/keyup/click/focus so mouse-placed carets
+  // enable the split without needing another keystroke.
+  const [caret, setCaret] = useState<{ start: number; end: number } | null>(
+    null
+  );
+  const remaining =
+    caret === null
+      ? ""
+      : body.value.slice(0, caret.start) + body.value.slice(caret.end);
+  const splitUsable =
+    caret !== null &&
+    caret.start > 0 &&
+    caret.start < remaining.length &&
+    remaining.trimEnd().length > 0 &&
+    remaining.slice(caret.start).trimStart().length > 0;
+
+  const runSplit = (start: number, end: number) => {
+    // Flush any uncommitted typing first so the offsets land on the AST text…
+    body.flush();
+    setCaret(null);
+    // …then defer the split one macrotask: React commits the flushed file to
+    // `liveFileRef` during the synchronous re-render at the end of this event,
+    // so a type-then-Shift+Enter split operates on the fresh text, not the
+    // pre-edit AST. (No-op flushes never push a snapshot either way.)
+    window.setTimeout(() => {
+      mutations.splitDialogueLine(
+        row.uid,
+        start,
+        end > start ? end : undefined,
+        onSplitFocus
+      );
+    }, 0);
+  };
 
   const commitTag = () => {
     const raw = tagDraftValue ?? "";
@@ -121,6 +160,39 @@ const DialogueRow = React.memo(function DialogueRow({
         >
           {row.speaker.length === 0 ? "narration" : "line"}
         </span>
+        <m.button
+          type="button"
+          aria-label="Split dialogue line at cursor"
+          title={
+            splitUsable
+              ? "Split this line at the cursor (Shift+Enter)"
+              : "Place cursor inside dialogue text to split line (Shift+Enter)"
+          }
+          data-testid="mss-row-split"
+          disabled={!splitUsable}
+          onMouseDown={(e) => {
+            // Never steal focus/caret from the prose textarea.
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (caret && splitUsable) {
+              runSplit(caret.start, caret.end);
+            }
+          }}
+          whileHover={splitUsable ? HOVER_LIFT : undefined}
+          whileTap={splitUsable ? TAP_DETENT : undefined}
+          transition={SPRING_TACTILE}
+          className="shrink-0 rounded-full border px-1.5 text-[10px] font-bold leading-4"
+          style={{
+            borderColor: "var(--mss-border)",
+            color: "var(--mss-ink-muted)",
+            opacity: splitUsable ? 1 : 0.4,
+          }}
+        >
+          ✂
+        </m.button>
         <button
           type="button"
           aria-label="Detach dialogue line"
@@ -170,6 +242,8 @@ const DialogueRow = React.memo(function DialogueRow({
         ariaLabel="Dialogue prose"
         testId="mss-inline-prose"
         placeholder="What is said…"
+        onSelectionChange={(start, end) => setCaret({ start, end })}
+        onShiftEnter={(start, end) => runSplit(start, end)}
       />
 
       <div className="mt-1 flex flex-wrap items-center gap-1 pb-1">
@@ -282,7 +356,39 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
 
   const rowCount = rows.length;
   const previousRows = useRef(rowCount);
+  // After a cursor-split the SECOND half should be ready for immediate typing:
+  // focus its textarea with the caret at offset 0 instead of the generic
+  // "last row grew" focus the bottom `+` uses.
+  const splitFocusRef = useRef<string | null>(null);
+  const splitFocusAttempts = useRef(0);
+  const [splitTick, setSplitTick] = useState(0);
+  const handleSplitFocus = useCallback((newBeatUid: string) => {
+    splitFocusRef.current = newBeatUid;
+    splitFocusAttempts.current = 0;
+    setSplitTick((t) => t + 1);
+  }, []);
   useEffect(() => {
+    const pendingUid = splitFocusRef.current;
+    if (pendingUid) {
+      const el = rootRef.current?.querySelector(
+        `[data-beat-uid="${pendingUid}"] textarea`
+      ) as HTMLTextAreaElement | null | undefined;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(0, 0);
+        splitFocusRef.current = null;
+        previousRows.current = rowCount;
+        return;
+      }
+      // React Flow re-renders nodes one commit after the AST state lands:
+      // stay pending (bounded) so the generic `+`-append focus can't steal
+      // the caret from the freshly created half-row.
+      splitFocusAttempts.current += 1;
+      if (splitFocusAttempts.current < 8) {
+        return;
+      }
+      splitFocusRef.current = null;
+    }
     // A bottom `+` click grows the run by one row: put the caret straight in
     // the new line's prose area so the writer just types.
     if (rowCount > previousRows.current) {
@@ -292,7 +398,7 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
       last?.select();
     }
     previousRows.current = rowCount;
-  }, [rowCount]);
+  }, [rowCount, splitTick]);
 
   const onDividerDrop = (row: DialogueBeatRow, e: React.DragEvent) => {
     const fnJson = e.dataTransfer.getData(FUNCTION_MIME);
@@ -379,6 +485,7 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
               <DialogueRow
                 row={row}
                 showRemove={true}
+                onSplitFocus={handleSplitFocus}
                 tagDraftValue={tagDraft?.uid === row.uid ? tagDraft.value : null}
                 onStartTag={() => setTagDraft({ uid: row.uid, value: "" })}
                 onTagChange={(value) => setTagDraft({ uid: row.uid, value })}

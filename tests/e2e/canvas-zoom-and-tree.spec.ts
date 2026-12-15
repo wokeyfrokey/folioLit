@@ -268,7 +268,7 @@ test.describe("Live local .dialogue draft vs. explicit publish", () => {
     const hub = page.locator(".react-flow__node-choice_hub").first();
     await hub.getByRole("button", { name: "Add choice option" }).click();
 
-    await page.getByRole("button", { name: "split" }).click();
+    await page.getByRole("button", { name: "split", exact: true }).click();
     await expect(
       page.getByText("Live local draft", { exact: false }).first()
     ).toBeVisible();

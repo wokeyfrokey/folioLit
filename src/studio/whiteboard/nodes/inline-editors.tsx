@@ -124,12 +124,18 @@ export function InlineProse({
   ariaLabel,
   testId,
   placeholder,
+  onSelectionChange,
+  onShiftEnter,
 }: {
   field: ReturnType<typeof useCommitOnLeave>;
   rows: number;
   ariaLabel: string;
   testId: string;
   placeholder?: string;
+  /** Fires on focus/click/keyup/select with the live caret range. */
+  onSelectionChange?: (start: number, end: number) => void;
+  /** `Shift + Enter` splits the line instead of inserting a newline. */
+  onShiftEnter?: (start: number, end: number) => void;
 }) {
   const { value, setValue, flush, cancel } = field;
   const ref = useRef<HTMLTextAreaElement | null>(null);
@@ -176,11 +182,31 @@ export function InlineProse({
       onChange={(e) => setValue(e.target.value)}
       onBlur={flush}
       onMouseDown={(e) => e.stopPropagation()}
-      onClick={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        const el = e.target as HTMLTextAreaElement;
+        onSelectionChange?.(el.selectionStart, el.selectionEnd);
+      }}
       onDoubleClick={(e) => e.stopPropagation()}
+      onSelect={(e) => {
+        const el = e.target as HTMLTextAreaElement;
+        onSelectionChange?.(el.selectionStart, el.selectionEnd);
+      }}
+      onKeyUp={(e) => {
+        const el = e.target as HTMLTextAreaElement;
+        onSelectionChange?.(el.selectionStart, el.selectionEnd);
+      }}
+      onFocus={(e) => {
+        const el = e.target as HTMLTextAreaElement;
+        onSelectionChange?.(el.selectionStart, el.selectionEnd);
+      }}
       onKeyDown={(e) => {
         isolateKey(e);
-        if (e.key === "Enter" && !e.shiftKey) {
+        if (e.key === "Enter" && e.shiftKey) {
+          e.preventDefault();
+          const el = e.currentTarget;
+          onShiftEnter?.(el.selectionStart, el.selectionEnd);
+        } else if (e.key === "Enter" && !e.shiftKey) {
           e.preventDefault();
           flush();
           (e.target as HTMLTextAreaElement).blur();

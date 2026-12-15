@@ -186,6 +186,9 @@ test.describe("Studio authoring flow: spawn, inline edit, layout, contents", () 
 
     // Live local draft: both appended rows emit as their own `Speaker:` lines.
     await page.getByRole("button", { name: /^split$/i }).click();
+    // The split view halves the canvas pane; re-fit so node cards stay inside
+    // it instead of being covered by the diff panel.
+    await page.getByTestId("mss-zoom-fit").click();
     await expect(page.getByText("Narrator: Second appended line.").first()).toBeVisible();
     await expect(page.getByText("Narrator: Third appended line.").first()).toBeVisible();
     // The baseline line is untouched.

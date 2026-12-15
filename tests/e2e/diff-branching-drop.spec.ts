@@ -67,7 +67,7 @@ test.describe("Live git-style .dialogue diff", () => {
     await enterSandbox(page);
     await addChoiceOption(page);
 
-    await page.getByRole("button", { name: "split" }).click();
+    await page.getByRole("button", { name: "split", exact: true }).click();
     await expect(page.getByText("Live local draft").first()).toBeVisible();
     const added = page.getByTestId("mss-diff-line-add").first();
     await expect(added).toBeVisible();

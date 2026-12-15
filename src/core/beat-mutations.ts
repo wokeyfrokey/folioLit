@@ -3,6 +3,7 @@ import {
   type BeatNode,
   type ChoiceOptionModel,
   type ConditionBranch,
+  type DialogueLineNode as DialogueLineBeat,
   type ScriptFileAST,
   type TitleSectionNode,
 } from "./ast/narrative-ast";
@@ -1106,5 +1107,205 @@ export function insertBeatAtTarget(
     return changed ? { ...section, body } : section;
   });
   return changed ? commitCoreMutation(file, sections) : file;
+}
+
+export interface SplitDialogueResult {
+  file: ScriptFileAST;
+  /** False when the cursor is invalid (edges, empty halves, missing beat). */
+  split: boolean;
+  newBeatUid: string | null;
+}
+
+let splitUidSeq = 0;
+
+/**
+ * Splits the beat's full prose (`text` + `continuationLines` joined by the
+ * physical newlines the writer sees in the card textarea) at `cursorOffset`.
+ * When `selectionEnd` is past the cursor, the highlighted range is deleted
+ * first and the split lands at the cursor. Never emits empty half-lines: any
+ * edge/invalid offset returns the identical `file` (`split: false`, and the
+ * caller must therefore push no history snapshot).
+ */
+function planSplit(
+  beat: DialogueLineBeat,
+  cursorOffset: number,
+  selectionEnd?: number
+): { leftLines: string[]; rightLines: string[] } | null {
+  const physical = [beat.text, ...beat.continuationLines].filter(
+    (line) => line.length > 0
+  );
+  let joined = physical.join("\n");
+  if (joined.length === 0) {
+    return null;
+  }
+  const start = Math.trunc(cursorOffset);
+  const end =
+    selectionEnd !== undefined ? Math.trunc(selectionEnd) : start;
+  if (Number.isNaN(start) || start < 0 || start > joined.length) {
+    return null;
+  }
+  if (end > start) {
+    const clampedEnd = Math.min(Math.max(end, start), joined.length);
+    joined = joined.slice(0, start) + joined.slice(clampedEnd);
+  }
+  // Interior cursor only: never split at the very edges of the prose.
+  if (start <= 0 || start >= joined.length) {
+    return null;
+  }
+  const lines = joined.split("\n");
+  let consumed = 0;
+  let lineIndex = -1;
+  let local = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? "";
+    if (start <= consumed + line.length) {
+      lineIndex = i;
+      local = start - consumed;
+      break;
+    }
+    consumed += line.length + 1; // + the newline separator
+  }
+  if (lineIndex < 0) {
+    return null;
+  }
+  const anchor = lines[lineIndex] ?? "";
+  // Left half: every line before the anchor, plus the cursor-truncated anchor
+  // with trailing whitespace dropped (`"Hello go| ing"` -> `"Hello go"`).
+  const leftLines = [
+    ...lines.slice(0, lineIndex),
+    anchor.slice(0, local).replace(/\s+$/, ""),
+  ];
+  while (leftLines.length > 0 && leftLines[leftLines.length - 1] === "") {
+    leftLines.pop();
+  }
+  // Right half: the cursor remainder of the anchor (leading space stripped —
+  // `"Hello |world"` -> `"Hello"` + `"world"`) plus all following lines.
+  const rightLines = [
+    anchor.slice(local).replace(/^\s+/, ""),
+    ...lines.slice(lineIndex + 1),
+  ];
+  while (rightLines.length > 0 && rightLines[0] === "") {
+    rightLines.shift();
+  }
+  if (leftLines.length === 0 || rightLines.length === 0) {
+    return null;
+  }
+  return { leftLines, rightLines };
+}
+
+/**
+ * Cursor-split for dialogue lines: rewrites the beat under the cursor with the
+ * first half and inserts a fresh `dialogue_line` beat immediately after it in
+ * the SAME parent body (`section`, choice option, or condition branch) with the
+ * second half. Speaker and tags are copied verbatim so both halves emit with
+ * identical indentation and identity. Only the two touched beats get dirty
+ * spans; every sibling keeps its original object and stays `dirty: false`.
+ */
+export function splitDialogueLineAtCursor(
+  file: ScriptFileAST,
+  beatUid: string,
+  cursorOffset: number,
+  selectionEnd?: number
+): SplitDialogueResult {
+  const untouched: SplitDialogueResult = {
+    file,
+    split: false,
+    newBeatUid: null,
+  };
+  let createdUid: string | null = null;
+  let found = false;
+
+  const splitInto = (
+    nodes: readonly BeatNode[]
+  ): { nodes: BeatNode[]; changed: boolean } => {
+    let changed = false;
+    const out: BeatNode[] = [];
+    for (const node of nodes) {
+      if (!found && node.kind === "dialogue_line" && node.uid === beatUid) {
+        found = true;
+        const plan = planSplit(node, cursorOffset, selectionEnd);
+        if (!plan) {
+          out.push(node);
+          continue;
+        }
+        splitUidSeq += 1;
+        createdUid = `${beatUid}::split::${splitUidSeq}`;
+        out.push({
+          ...node,
+          text: plan.leftLines[0] ?? "",
+          continuationLines: plan.leftLines.slice(1),
+          span: markSpanDirty(node.span),
+        });
+        out.push({
+          kind: "dialogue_line",
+          uid: createdUid,
+          speaker: node.speaker,
+          text: plan.rightLines[0] ?? "",
+          continuationLines: plan.rightLines.slice(1),
+          tags: node.tags.map((tag) => ({ ...tag })),
+          span: createSyntheticSpan(file.indentUnit, file.lineEnding),
+        });
+        changed = true;
+        continue;
+      }
+      if (node.kind === "choice_hub") {
+        let hubChanged = false;
+        const nextOptions: ChoiceOptionModel[] = node.options.map((option) => {
+          const inner = splitInto(option.body);
+          if (inner.changed) {
+            hubChanged = true;
+            return { ...option, body: inner.nodes };
+          }
+          return option;
+        });
+        if (hubChanged) {
+          changed = true;
+          out.push({ ...node, options: nextOptions });
+          continue;
+        }
+      }
+      if (node.kind === "condition") {
+        let condChanged = false;
+        const nextBranches: ConditionBranch[] = node.branches.map((branch) => {
+          const inner = splitInto(branch.body);
+          if (inner.changed) {
+            condChanged = true;
+            return { ...branch, body: inner.nodes };
+          }
+          return branch;
+        });
+        if (condChanged) {
+          changed = true;
+          out.push({ ...node, branches: nextBranches });
+          continue;
+        }
+      }
+      out.push(node);
+    }
+    return { nodes: out, changed };
+  };
+
+  const preamble = splitInto(file.preamble);
+  const sections = file.sections.map((section) => {
+    const body = splitInto(section.body);
+    return body.changed ? { ...section, body: body.nodes } : section;
+  });
+  if (!found) {
+    return untouched;
+  }
+  const sectionsChanged = sections.some(
+    (section, index) => section !== file.sections[index]
+  );
+  if (!preamble.changed && !sectionsChanged) {
+    return untouched; // plan rejected the offset: no snapshot, no dirty flag
+  }
+  const withPreamble = preamble.changed
+    ? { ...file, preamble: preamble.nodes }
+    : file;
+  return {
+    file: commitCoreMutation(withPreamble, sections),
+    split: true,
+    newBeatUid: createdUid,
+  };
 }
 
