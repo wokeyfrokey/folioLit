@@ -56,6 +56,8 @@ export interface WhiteboardActions {
    * never churn mid-drag.
    */
   connectingFrom: SocketOrigin | null;
+  /** Scope-aware deletion with Undo toast feedback when nested beats are cascade-deleted. */
+  deleteNode: (targetUid: string) => void;
   /** Removes ONLY the jump/terminal link a canvas wire represents. */
   disconnectWire: (edgeId: string) => void;
 

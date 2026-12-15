@@ -19,9 +19,11 @@ import {
 const OptionRow = React.memo(function OptionRow({
   hubUid,
   option,
+  canRemove,
 }: {
   hubUid: string;
   option: NonNullable<CanvasNodeData["options"]>[number];
+  canRemove: boolean;
 }) {
   const { mutations } = useWhiteboardActions();
   const field = useCommitOnLeave(option.text, (next) =>
@@ -33,14 +35,33 @@ const OptionRow = React.memo(function OptionRow({
       style={OPTION_ROW_STYLE}
       data-testid={`mss-option-row-${option.handleId}`}
     >
-      <span className="text-[10px] font-semibold opacity-60">-</span>
-      <InlineField
-        field={field}
-        ariaLabel={`Edit choice option ${option.index + 1}`}
-        placeholder="Player says…"
-        testId="mss-inline-option"
-        className="w-[calc(100%-16px)] font-medium"
-      />
+      <div className="flex items-center gap-1">
+        <span className="text-[10px] font-semibold opacity-60">-</span>
+        <InlineField
+          field={field}
+          ariaLabel={`Edit choice option ${option.index + 1}`}
+          placeholder="Player says…"
+          testId="mss-inline-option"
+          className="min-w-0 flex-1 font-medium"
+        />
+        {canRemove && (
+          <button
+            type="button"
+            aria-label={`Remove option ${option.index + 1}`}
+            title="Remove this option and its branch"
+            data-testid="mss-delete-option"
+            onClick={(e) => {
+              e.stopPropagation();
+              mutations.removeChoiceOption(hubUid, option.optionUid);
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            className="shrink-0 rounded px-1 text-[11px] font-bold opacity-60 hover:opacity-100"
+            style={{ color: "var(--mss-danger, #E11D48)" }}
+          >
+            ×
+          </button>
+        )}
+      </div>
       {option.guardExpr && (
         <span className="ml-1 block text-[10px] opacity-70">[if {option.guardExpr}]</span>
       )}
@@ -70,11 +91,12 @@ export const ChoiceHubNode = React.memo(function ChoiceHubNode({
   id,
   data,
 }: NodeProps<StudioNode>) {
-  const { mutations } = useWhiteboardActions();
+  const { mutations, deleteNode } = useWhiteboardActions();
   const rows = data.options ?? [];
+  const hubUid = data.beatUid ?? id;
   return (
     <div
-      data-beat-uid={data.beatUid ?? id}
+      data-beat-uid={hubUid}
       data-testid="mss-choice-hub"
       className={`h-full w-full overflow-visible rounded-xl border p-3 shadow-sm ${
         data.isHighlighted ? "ring-2 ring-indigo-500" : ""
@@ -92,23 +114,43 @@ export const ChoiceHubNode = React.memo(function ChoiceHubNode({
         >
           ⑂ PLAYER CHOICE
         </span>
-        <button
-          type="button"
-          aria-label="Add choice option"
-          title="Add another - Option branch"
-          onClick={(e) => {
-            e.stopPropagation();
-            mutations.addChoiceOption(id);
-          }}
-          className="flex min-h-[22px] min-w-[22px] items-center justify-center rounded-full border text-[11px] font-bold"
-          style={{
-            background: "var(--mss-cta)",
-            color: "var(--mss-cta-ink)",
-            borderColor: "var(--mss-card-bg)",
-          }}
-        >
-          +
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            aria-label="Add choice option"
+            title="Add another - Option branch"
+            onClick={(e) => {
+              e.stopPropagation();
+              mutations.addChoiceOption(id);
+            }}
+            className="flex min-h-[22px] min-w-[22px] items-center justify-center rounded-full border text-[11px] font-bold"
+            style={{
+              background: "var(--mss-cta)",
+              color: "var(--mss-cta-ink)",
+              borderColor: "var(--mss-card-bg)",
+            }}
+          >
+            +
+          </button>
+          <button
+            type="button"
+            aria-label="Delete choice hub"
+            title="Delete choice hub and nested options"
+            data-testid="mss-delete-node"
+            onClick={(e) => {
+              e.stopPropagation();
+              deleteNode(hubUid);
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            className="flex min-h-[22px] min-w-[22px] items-center justify-center rounded-full border text-[11px] font-bold opacity-70 hover:opacity-100"
+            style={{
+              borderColor: "var(--mss-border)",
+              color: "var(--mss-danger, #E11D48)",
+            }}
+          >
+            ×
+          </button>
+        </div>
       </div>
       <ul className="space-y-1.5 text-xs">
         {rows.length === 0 && (
@@ -119,8 +161,9 @@ export const ChoiceHubNode = React.memo(function ChoiceHubNode({
         {rows.map((option) => (
           <OptionRow
             key={option.handleId}
-            hubUid={data.beatUid ?? id}
+            hubUid={hubUid}
             option={option}
+            canRemove={rows.length > 1}
           />
         ))}
       </ul>

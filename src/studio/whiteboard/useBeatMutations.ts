@@ -13,6 +13,11 @@ import type { ScriptFileAST } from "@core/ast/narrative-ast";
 import type { ProjectSchema, ReflectedFunction } from "@core/ast/schema-contract";
 import { parseCallExpression } from "@core/reflection/typed-params";
 import {
+  deleteChoiceOptionSafely,
+  deleteNodeSafely,
+  type DeleteTargetResult,
+} from "@core/beat-mutations";
+import {
   addBeatTag,
   appendChoiceOption,
   appendConditionBranch,
@@ -135,6 +140,13 @@ export interface BeatMutationActions {
    * their edits and the card's outgoing wires are untouched.
    */
   removeDialogueLine: (beatUid: string) => void;
+  /** Scope-aware deletion for beats, containers, portals, and non-start sections. */
+  deleteNode: (
+    targetUid: string,
+    onFeedback?: (result: DeleteTargetResult) => void
+  ) => void;
+  /** Removes a single choice option from a ChoiceHub while preserving siblings. */
+  removeChoiceOption: (hubUid: string, optionUidOrIndex: string | number) => void;
   /** Clears a beat's dirty span so the committed file text wins again. */
   revertBeat: (beatUid: string) => void;
 
@@ -246,6 +258,18 @@ export function useBeatMutations(
         ),
       removeDialogueLine: (beatUid) =>
         mutateActiveFile((file) => removeBeat(file, beatUid)),
+      deleteNode: (targetUid, onFeedback) =>
+        mutateActiveFile((file) => {
+          const result = deleteNodeSafely(file, targetUid);
+          if (onFeedback) {
+            onFeedback(result);
+          }
+          return result.file;
+        }),
+      removeChoiceOption: (hubUid, optionUidOrIndex) =>
+        mutateActiveFile((file) =>
+          deleteChoiceOptionSafely(file, hubUid, optionUidOrIndex).file
+        ),
       rewireConnection: (connection) =>
         mutateActiveFile((file) => rewireConnection(file, connection)),
       disconnectConnection: (connection) =>

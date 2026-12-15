@@ -10,6 +10,13 @@ import type {
   TitleSectionNode,
 } from "@core/ast/narrative-ast";
 import { createSyntheticSpan, markSpanDirty } from "@core/ast/source-span";
+import {
+  deleteChoiceOptionSafely,
+  deleteConditionBranchSafely,
+  deleteNodeSafely,
+  isProtectedStartBeat,
+  type DeleteTargetResult,
+} from "@core/beat-mutations";
 import { driverRegistry } from "@core/registry/driver-registry";
 import { deriveDialogueIdentity, findExpressionTag, sectionUidForBeat } from "./canvas-graph";
 
@@ -374,21 +381,7 @@ export function removeConditionBranch(
   conditionUid: string,
   branchIndex: number
 ): ScriptFileAST {
-  let changed = false;
-  const sections = mapAllSections(file, (section) =>
-    mapBeatTree(section, conditionUid, (node) => {
-      if (node.kind !== "condition") {
-        return node;
-      }
-      if (node.branches.length <= 1 || !node.branches[branchIndex]) {
-        return node;
-      }
-      changed = true;
-      const branches = node.branches.filter((_, index) => index !== branchIndex);
-      return { ...node, branches, span: markSpanDirty(node.span) };
-    })
-  );
-  return changed ? commit(file, sections) : file;
+  return deleteConditionBranchSafely(file, conditionUid, branchIndex).file;
 }
 
 /**
@@ -743,60 +736,24 @@ export function isConditionNode(node: BeatNode): node is ConditionNode {
  * in-studio simply disappears; a parsed line falls back to the baseline).
  */
 export function removeBeat(file: ScriptFileAST, beatUid: string): ScriptFileAST {
-  const removeFrom = (
-    nodes: readonly BeatNode[]
-  ): { nodes: BeatNode[]; changed: boolean } => {
-    let changed = false;
-    const out: BeatNode[] = [];
-    for (const node of nodes) {
-      if (node.uid === beatUid) {
-        changed = true;
-        continue;
-      }
-      if (node.kind === "choice_hub") {
-        out.push({
-          ...node,
-          options: node.options.map((option) => {
-            const inner = removeFrom(option.body);
-            changed = changed || inner.changed;
-            return inner.changed ? { ...option, body: inner.nodes } : option;
-          }),
-        });
-        continue;
-      }
-      if (node.kind === "condition") {
-        out.push({
-          ...node,
-          branches: node.branches.map((branch) => {
-            const inner = removeFrom(branch.body);
-            changed = changed || inner.changed;
-            return inner.changed ? { ...branch, body: inner.nodes } : branch;
-          }),
-        });
-        continue;
-      }
-      out.push(node);
-    }
-    return { nodes: out, changed };
-  };
-
-  const preamble = removeFrom(file.preamble);
-  const sections = file.sections.map((section) => {
-    const body = removeFrom(section.body);
-    return body.changed ? { ...section, body: body.nodes } : section;
-  });
-  const sectionsChanged = sections.some(
-    (section, index) => section !== file.sections[index]
-  );
-  if (!preamble.changed && !sectionsChanged) {
-    return file;
-  }
-
-  const withPreamble = preamble.changed
-    ? { ...file, preamble: preamble.nodes }
-    : file;
-  return commit(withPreamble, sections);
+  return deleteNodeSafely(file, beatUid).file;
 }
+
+export function removeChoiceOption(
+  file: ScriptFileAST,
+  hubUid: string,
+  optionUidOrIndex: string | number
+): ScriptFileAST {
+  return deleteChoiceOptionSafely(file, hubUid, optionUidOrIndex).file;
+}
+
+export {
+  deleteChoiceOptionSafely,
+  deleteConditionBranchSafely,
+  deleteNodeSafely,
+  isProtectedStartBeat,
+  type DeleteTargetResult,
+};
 
 /* ------------------------------------------------------------------ */
 /*  Blender-style socket rewiring (CST-driven, single outgoing slot)   */

@@ -9,3 +9,4 @@ export * from "./ports/realtime-driver.port";
 export * from "./ports/asset-driver.port";
 
 export * from "./registry/driver-registry";
+export * from "./beat-mutations";

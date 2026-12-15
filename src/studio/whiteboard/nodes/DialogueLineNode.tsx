@@ -328,7 +328,7 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
           )}
           <DialogueRow
             row={row}
-            showRemove={rowCount > 1}
+            showRemove={true}
             tagDraftValue={tagDraft?.uid === row.uid ? tagDraft.value : null}
             onStartTag={() => setTagDraft({ uid: row.uid, value: "" })}
             onTagChange={(value) => setTagDraft({ uid: row.uid, value })}

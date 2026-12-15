@@ -6,6 +6,7 @@ import type {
   ScriptFileAST,
   TitleSectionNode,
 } from "@core/ast/narrative-ast";
+import { findDanglingPortals } from "@core/beat-mutations";
 import {
   JUMP_CHANNEL_OFFSET,
   JUMP_CHANNEL_WIDTH,
@@ -199,6 +200,8 @@ export interface CanvasNodeData extends Record<string, unknown> {
   isStart?: boolean;
   /** Section uid this card lives in (used by the table of contents + TOC focus). */
   ownerSection?: string;
+  /** Set on portal_jump nodes whose target section no longer exists in the file. */
+  missingTarget?: string;
 }
 
 export interface CanvasNodeSpec {
@@ -290,6 +293,7 @@ interface LayoutCtx {
   edges: CanvasEdgeSpec[];
   seenEdgeIds: Set<string>;
   boxes: Map<string, PlacedBox>;
+  danglingPortals?: ReadonlyMap<string, string>;
 }
 
 interface ChildGroup {
@@ -646,14 +650,21 @@ function toLayoutNode(
   ownerSection: string
 ): LayoutNode {
   const { type, data } = beatNodeData(beat);
-  const { width, height } = beatSize(beat);
+  const baseSize = beatSize(beat);
+  const missingTarget = ctx.danglingPortals?.get(beat.uid);
+  const width = baseSize.width;
+  const height = missingTarget ? baseSize.height + 22 : baseSize.height;
   ctx.nodes.push({
     id: beat.uid,
     type,
     position: { x: 0, y: 0 },
     width,
     height,
-    data: { ...data, ownerSection },
+    data: {
+      ...data,
+      ownerSection,
+      ...(missingTarget ? { missingTarget } : {}),
+    },
   });
 
   const lanes = childGroups(beat).map((group) =>
@@ -852,11 +863,15 @@ export function buildCanvasGraph(
     return { nodes: [], edges: [], bounds: { x: 0, y: 0, width: 0, height: 0 } };
   }
 
-  const ctx: LayoutCtx = {
+  const danglingPortals = new Map(
+    findDanglingPortals(file).map((d) => [d.beatUid, d.targetTitle])
+  );
+  const ctx: LayoutCtx & { danglingPortals?: ReadonlyMap<string, string> } = {
     nodes: [],
     edges: [],
     seenEdgeIds: new Set<string>(),
     boxes: new Map<string, PlacedBox>(),
+    danglingPortals,
   };
   const sectionChannels = new Map<string, { x: number; used: number }>();
 

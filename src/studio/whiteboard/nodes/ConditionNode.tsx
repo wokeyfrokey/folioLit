@@ -20,15 +20,16 @@ export const ConditionNode = React.memo(function ConditionNode({
   id,
   data,
 }: NodeProps<StudioNode>) {
-  const { mutations, conditionHints } = useWhiteboardActions();
+  const { mutations, conditionHints, deleteNode } = useWhiteboardActions();
   const rows = data.branches ?? [];
   const hints = conditionHints;
   const canRemove = rows.length > 1;
-  const hintsId = `mss-condition-hints-${(data.beatUid ?? id).replace(/[^a-zA-Z0-9]/g, "")}`;
+  const condUid = data.beatUid ?? id;
+  const hintsId = `mss-condition-hints-${condUid.replace(/[^a-zA-Z0-9]/g, "")}`;
 
   return (
     <div
-      data-beat-uid={data.beatUid ?? id}
+      data-beat-uid={condUid}
       className={`h-full w-full overflow-visible rounded-xl border p-3 shadow-sm ${
         data.isHighlighted ? "ring-2 ring-indigo-500" : ""
       }`}
@@ -76,6 +77,24 @@ export const ConditionNode = React.memo(function ConditionNode({
             style={{ borderColor: "var(--mss-border)" }}
           >
             + Else
+          </button>
+          <button
+            type="button"
+            aria-label="Delete condition gate"
+            title="Delete condition gate and nested branches"
+            data-testid="mss-delete-node"
+            onClick={(e) => {
+              e.stopPropagation();
+              deleteNode(condUid);
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            className="flex min-h-[22px] min-w-[22px] items-center justify-center rounded-full border text-[11px] font-bold opacity-70 hover:opacity-100"
+            style={{
+              borderColor: "var(--mss-border)",
+              color: "var(--mss-danger, #E11D48)",
+            }}
+          >
+            ×
           </button>
         </span>
       </div>
