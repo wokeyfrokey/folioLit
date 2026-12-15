@@ -192,12 +192,12 @@ test.describe("UI motion system", () => {
       const rowsBefore = await rows.count();
       expect(rowsBefore).toBeGreaterThan(0);
 
-      // ---- Quick-Insert popover opens and closes ----
+      // ---- Unified NodeQuickCreateMenu popover opens and closes ----
       const plus = card.getByTitle("Quick Insert Next Beat");
       await plus.click();
-      const menu = page.getByTestId("mss-quick-insert-menu");
+      const menu = page.getByTestId("mss-quick-create-menu");
       await expect(menu).toBeVisible();
-      await plus.click();
+      await page.keyboard.press("Escape");
       await expect(menu).toHaveCount(0);
 
       // ---- Bottom `+` appends a row via AnimatePresence ----

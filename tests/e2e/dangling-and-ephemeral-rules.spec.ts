@@ -75,7 +75,7 @@ test.describe("Dangling CST diagnostics & Ephemeral staged nodes", () => {
     // Quick-insert a Function Call after the first dialogue card, then Detach it.
     const firstCard = page.getByTestId("mss-beat-card").first();
     await firstCard.getByRole("button", { name: "Quick Insert Next Beat" }).click();
-    await page.getByRole("button", { name: /Game Function Call/i }).click();
+    await page.getByTestId("mss-quick-create-option-function_call").click();
 
     await page.getByRole("button", { name: "Detach function call" }).first().click();
 
@@ -132,7 +132,7 @@ test.describe("Dangling CST diagnostics & Ephemeral staged nodes", () => {
     // Insert a portal jump targeting `jas_branch`, then delete `~ jas_branch`.
     const firstCard = page.getByTestId("mss-beat-card").first();
     await firstCard.getByRole("button", { name: "Quick Insert Next Beat" }).click();
-    await page.getByRole("button", { name: /Jump to Section \/ File/i }).click();
+    await page.getByTestId("mss-quick-create-option-portal_jump").click();
 
     const jumpInput = page.getByTestId("mss-inline-jump").first();
     await jumpInput.fill("jas_branch");
