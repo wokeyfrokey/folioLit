@@ -405,7 +405,20 @@ test.describe("Studio authoring flow: spawn, inline edit, layout, contents", () 
 
     // Expand everything so nested option/branch lanes are measured too.
     await page.getByRole("button", { name: /Expand All/i }).click();
-    await page.getByTestId("mss-tidy-layout").click();
+    await page.getByTestId("mss-rearranger").click();
+    // The Rearranger tweens cards into the ELK layering; measure only once
+    // positions have settled so the overlap audit sees the final geometry.
+    await expect
+      .poll(
+        async () => {
+          const a = await page.locator(".react-flow__node").first().boundingBox();
+          await page.waitForTimeout(120);
+          const b = await page.locator(".react-flow__node").first().boundingBox();
+          return !!a && !!b && a.x === b.x && a.y === b.y;
+        },
+        { timeout: 6000 }
+      )
+      .toBe(true);
 
     const rects = await nodeRects(page);
     expect(rects.length).toBeGreaterThan(10);

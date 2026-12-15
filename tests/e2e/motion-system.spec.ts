@@ -122,9 +122,20 @@ test.describe("UI motion system", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await enterSandbox(page);
 
-    // Expand + tidy so every nested lane is measured for overlaps too.
+    // Expand + rearrange so every nested lane is measured for overlaps too.
     await page.getByRole("button", { name: /Expand All/i }).click();
-    await page.getByTestId("mss-tidy-layout").click();
+    await page.getByTestId("mss-rearranger").click();
+    await expect
+      .poll(
+        async () => {
+          const a = await page.locator(".react-flow__node").first().boundingBox();
+          await page.waitForTimeout(120);
+          const b = await page.locator(".react-flow__node").first().boundingBox();
+          return !!a && !!b && a.x === b.x && a.y === b.y;
+        },
+        { timeout: 6000 }
+      )
+      .toBe(true);
 
     const toc = page.getByTestId("mss-toc");
     await expect(toc).toBeVisible();

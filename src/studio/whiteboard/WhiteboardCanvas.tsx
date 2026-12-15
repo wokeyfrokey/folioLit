@@ -31,6 +31,7 @@ import { studioEdgeTypes, type TransitionEdgeData } from "./edges/TransitionEdge
 import { GameFunctionsDock } from "./function-dock/GameFunctionsDock";
 import { FunctionParamConfigurator } from "./function-dock/FunctionParamConfigurator";
 import { FIT_ZOOM_MAX, fitZoomForBounds } from "./tree-layout";
+import { computeSugiyamaLayout } from "./layout/sugiyama-layout";
 import { parseCallExpression } from "@core/reflection/typed-params";
 import {
   WhiteboardActionsProvider,
@@ -308,6 +309,18 @@ function WhiteboardCanvasInner({
     [setViewport]
   );
   const [toolMode, setToolMode] = useState<"select" | "pan">("select");
+  /** Rearranger busy flag: blocks double-runs and paints the active pill. */
+  const [rearranging, setRearranging] = useState(false);
+  /**
+   * Transient tweened overrides while the Rearranger transition is running.
+   * Takes priority over `manualPositions` in the node projection and is
+   * cleared when the animation commits, so drags mid-flight stay unimpeded.
+   */
+  const [rearrangeTween, setRearrangeTween] = useState<Record<
+    string,
+    { x: number; y: number }
+  > | null>(null);
+  const rearrangeRafRef = useRef<number | null>(null);
   const [selectionMode, setSelectionMode] = useState<"box" | "lasso">("box");
   const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
   const [lassoPoints, setLassoPoints] = useState<Point2D[]>([]);
@@ -1103,7 +1116,12 @@ function WhiteboardCanvasInner({
       return {
         id: spec.id,
         type: spec.type,
-        position: manualPositions[spec.id] ?? spec.position,
+        // Free-form movable nodes: the Rearranger tween wins mid-animation,
+        // then per-file manual drops, then the deterministic tree layout.
+        position:
+          rearrangeTween?.[spec.id] ??
+          manualPositions[spec.id] ??
+          spec.position,
         selected: selectedIdSet.has(spec.id),
         // The layout engine measured this card, so the DOM gets exactly that box.
         // Nothing can grow past its reserved footprint (cards clip), which is what
@@ -1236,11 +1254,114 @@ function WhiteboardCanvasInner({
     graph,
     stagedNodes,
     manualPositions,
+    rearrangeTween,
     stickyNotes,
     flashNodeId,
     selectedWireId,
     selectedIdSet,
   ]);
+
+  /**
+   * Rearranger: run the Sugiyama + port-constrained ELK pipeline over the
+   * visible beat graph, tween cards into the new layering (honoring
+   * prefers-reduced-motion), then commit the result as the file's manual
+   * position map so subsequent CST edits preserve the arrangement.
+   */
+  const handleRearrange = useCallback(async () => {
+    if (rearranging) return;
+    const beatNodes = nodes.filter(
+      (n) => !isStagedNodeId(n.id) && !n.id.startsWith("sticky_")
+    );
+    if (beatNodes.length === 0) return;
+    setRearranging(true);
+    try {
+      const layout = await computeSugiyamaLayout(
+        beatNodes.map((n) => ({
+          id: n.id,
+          width: n.width ?? n.measured?.width ?? 280,
+          height: n.height ?? n.measured?.height ?? 140,
+        })),
+        edges
+          .filter(
+            (e) =>
+              beatNodes.some((n) => n.id === e.source) &&
+              beatNodes.some((n) => n.id === e.target)
+          )
+          .map((e) => ({
+            id: e.id,
+            source: e.source,
+            target: e.target,
+            sourceHandle: e.sourceHandle ?? null,
+            targetHandle: e.targetHandle ?? null,
+          }))
+      );
+      const to: Record<string, { x: number; y: number }> = {};
+      const from: Record<string, { x: number; y: number }> = {};
+      for (const n of beatNodes) {
+        const placed = layout[n.id];
+        if (!placed) continue;
+        to[n.id] = { x: placed.x, y: placed.y };
+        from[n.id] = { x: n.position.x, y: n.position.y };
+      }
+      const commit = () => {
+        onClearManualPositions?.();
+        onUpdateManualPositions?.(to);
+      };
+      setCollapsedSections(new Set());
+      if (rearrangeRafRef.current !== null) {
+        cancelAnimationFrame(rearrangeRafRef.current);
+        rearrangeRafRef.current = null;
+      }
+      if (prefersReducedMotion()) {
+        commit();
+        requestAnimationFrame(() => requestAnimationFrame(() => frameGraph(300)));
+      } else {
+        const DURATION = 320;
+        const startedAt = performance.now();
+        const step = (now: number) => {
+          const t = Math.min(1, (now - startedAt) / DURATION);
+          const eased = 1 - (1 - t) ** 3;
+          const mix: Record<string, { x: number; y: number }> = {};
+          for (const id of Object.keys(to)) {
+            const a = from[id] ?? to[id]!;
+            const b = to[id]!;
+            mix[id] = {
+              x: a.x + (b.x - a.x) * eased,
+              y: a.y + (b.y - a.y) * eased,
+            };
+          }
+          if (t < 1) {
+            setRearrangeTween(mix);
+            rearrangeRafRef.current = requestAnimationFrame(step);
+          } else {
+            rearrangeRafRef.current = null;
+            commit();
+            setRearrangeTween(null);
+            requestAnimationFrame(() => requestAnimationFrame(() => frameGraph(300)));
+          }
+        };
+        rearrangeRafRef.current = requestAnimationFrame(step);
+      }
+    } finally {
+      setRearranging(false);
+    }
+  }, [
+    rearranging,
+    nodes,
+    edges,
+    onClearManualPositions,
+    onUpdateManualPositions,
+    frameGraph,
+  ]);
+
+  useEffect(
+    () => () => {
+      if (rearrangeRafRef.current !== null) {
+        cancelAnimationFrame(rearrangeRafRef.current);
+      }
+    },
+    []
+  );
 
   const handleNodesChange = useCallback(
     (changes: NodeChange<Node<StudioNodeData>>[]) => {
@@ -1679,7 +1800,9 @@ function WhiteboardCanvasInner({
         minZoom={ZOOM_MIN}
         maxZoom={ZOOM_MAX}
         defaultEdgeOptions={{ type: "transition" }}
-        nodesDraggable
+        // Select `V` mode: cards are free-draggable. Pan `H` mode (or held
+        // space) turns the same left-drag into camera movement instead.
+        nodesDraggable={!isPanning}
         nodesConnectable
         edgesFocusable
         connectionRadius={28}
@@ -1817,22 +1940,18 @@ function WhiteboardCanvasInner({
         </m.button>
         <m.button
           type="button"
-          aria-label="Tidy dialogue tree layout"
-          title="Re-apply the deterministic tree layout and frame it"
-          data-testid="mss-tidy-layout"
-          onClick={() => {
-            onClearManualPositions?.();
-            setCollapsedSections(new Set());
-            requestAnimationFrame(() =>
-              requestAnimationFrame(() => frameGraph())
-            );
-          }}
-          whileHover={HOVER_LIFT}
-          whileTap={TAP_DETENT}
+          aria-label="Rearranger: auto-arrange graph with Sugiyama layered layout"
+          title="Rearranger — Auto-arrange graph (Sugiyama + Port Constraints)"
+          data-testid="mss-rearranger"
+          disabled={rearranging}
+          onClick={() => void handleRearrange()}
+          whileHover={rearranging ? undefined : HOVER_LIFT}
+          whileTap={rearranging ? undefined : TAP_DETENT}
           transition={SPRING_TACTILE}
           className="mss-pill px-2.5 py-1 text-xs font-medium"
+          style={rearranging ? { opacity: 0.55, cursor: "progress" } : undefined}
         >
-          ✦ Tidy Layout
+          {rearranging ? "✦ Rearranging…" : "✦ Rearranger"}
         </m.button>
         <m.button
           type="button"
