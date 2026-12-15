@@ -127,7 +127,8 @@
 
 /* Select mode: default arrow, but middle-mouse / Space / trackpad pan grabs. */
 .mss-canvas-select .react-flow__pane,
-.mss-canvas-select .react-flow__pane.draggable {
+.mss-canvas-select .react-flow__pane.draggable,
+.mss-canvas-select .react-flow__pane.selection {
   cursor: default;
 }
 

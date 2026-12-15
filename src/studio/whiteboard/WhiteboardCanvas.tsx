@@ -12,11 +12,15 @@ import {
   type Connection,
   type Edge,
   type Node,
+  type NodeChange,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import type { BeatNode, ScriptFileAST } from "@core/ast/narrative-ast";
+import { isProtectedStartBeat } from "@core/beat-mutations";
 import type { ReflectedFunction } from "@core/ast/schema-contract";
 import { isStagedNodeId, type StagedNode } from "@studio/types/staged-nodes";
+import { LassoSelectionOverlay } from "./LassoSelectionOverlay";
+import { findNodesInLasso, type Point2D } from "./lasso-geometry";
 import { buildTableOfContents, buildCanvasGraph, type CanvasEdgeSpec } from "./canvas-graph";
 import { TableOfContentsPanel } from "./TableOfContentsPanel";
 import {
@@ -58,6 +62,9 @@ export interface WhiteboardCanvasProps {
   canUndo: boolean;
   canRedo: boolean;
   stagedNodes?: readonly StagedNode[];
+  manualPositions?: Readonly<Record<string, { x: number; y: number }>>;
+  onUpdateManualPositions?: (updates: Record<string, { x: number; y: number }>) => void;
+  onClearManualPositions?: () => void;
   onDetachNode?: (targetUid: string, position: { x: number; y: number }) => void;
   onPromoteStagedNode?: (
     stagedId: string,
@@ -67,6 +74,19 @@ export interface WhiteboardCanvasProps {
   onRemoveStagedNode?: (stagedId: string) => void;
   onClearStagedNodes?: () => void;
   onMoveStagedNode?: (stagedId: string, position: { x: number; y: number }) => void;
+  onBatchDuplicate?: (
+    selected: readonly { id: string; position: { x: number; y: number } }[]
+  ) => string[];
+  onBatchDetach?: (
+    selected: readonly { id: string; position: { x: number; y: number } }[]
+  ) => { detachedCount: number; skippedProtectedStart: boolean };
+  onBatchDelete?: (
+    selectedIds: readonly string[]
+  ) => {
+    deletedCount: number;
+    nestedBeatsDeleted: number;
+    skippedProtectedStart: boolean;
+  };
 }
 
 /** Deep enough that `Fit View` can show a whole multi-section tree at once. */
@@ -194,12 +214,18 @@ function WhiteboardCanvasInner({
   canUndo,
   canRedo,
   stagedNodes = [],
+  manualPositions = {},
+  onUpdateManualPositions,
+  onClearManualPositions,
   onDetachNode,
   onPromoteStagedNode,
   onUpdateStagedNode,
   onRemoveStagedNode,
   onClearStagedNodes,
   onMoveStagedNode,
+  onBatchDuplicate,
+  onBatchDetach,
+  onBatchDelete,
 }: WhiteboardCanvasProps) {
   const { screenToFlowPosition, zoomTo, getZoom, setCenter, setViewport } =
     useReactFlow();
@@ -241,6 +267,22 @@ function WhiteboardCanvasInner({
     [setViewport]
   );
   const [toolMode, setToolMode] = useState<"select" | "pan">("select");
+  const [selectionMode, setSelectionMode] = useState<"box" | "lasso">("box");
+  const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
+  const [lassoPoints, setLassoPoints] = useState<Point2D[]>([]);
+  const lassoPointsRef = useRef<Point2D[]>([]);
+  const lassoActiveRef = useRef(false);
+  const lassoAdditiveRef = useRef(false);
+  const justFinishedLassoRef = useRef(false);
+
+  const handleSelectToolClick = useCallback(() => {
+    if (toolMode === "pan") {
+      setToolMode("select");
+      return;
+    }
+    setSelectionMode((prevMode) => (prevMode === "box" ? "lasso" : "box"));
+  }, [toolMode]);
+
   /**
    * On narrow canvases (< 90px of usable room lost is worse than the panels
    * themselves) the rail is collapsed to a chip, so cards stay clickable and
@@ -307,12 +349,35 @@ function WhiteboardCanvasInner({
         return false;
       }
       const tag = el.tagName;
-      return tag === "INPUT" || tag === "TEXTAREA" || el.isContentEditable === true;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        el.isContentEditable === true
+      ) {
+        return true;
+      }
+      return Boolean(el.closest('[role="dialog"]'));
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === "Space" && !isTyping(e.target)) {
+      if (e.key === "Escape") {
+        setLassoPoints([]);
+        lassoActiveRef.current = false;
+        setSelectedNodeIds([]);
+        return;
+      }
+      if (isTyping(e.target)) {
+        return;
+      }
+      if (e.code === "Space") {
         e.preventDefault();
         setSpacePressed(true);
+      } else if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "v") {
+        e.preventDefault();
+        handleSelectToolClick();
+      } else if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "h") {
+        e.preventDefault();
+        setToolMode("pan");
       } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "l") {
         e.preventDefault();
         frameGraph();
@@ -329,7 +394,11 @@ function WhiteboardCanvasInner({
         setSpacePressed(false);
       }
     };
-    const onBlur = () => setSpacePressed(false);
+    const onBlur = () => {
+      setSpacePressed(false);
+      setLassoPoints([]);
+      lassoActiveRef.current = false;
+    };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("blur", onBlur);
@@ -338,7 +407,7 @@ function WhiteboardCanvasInner({
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [frameGraph, zoomTo, getZoom]);
+  }, [frameGraph, zoomTo, getZoom, handleSelectToolClick]);
 
   const toggleSection = useCallback((sectionUid: string) => {
     setCollapsedSections((prev) => {
@@ -765,19 +834,23 @@ function WhiteboardCanvasInner({
     ]
   );
 
+  const selectedIdSet = useMemo(
+    () => new Set(selectedNodeIds),
+    [selectedNodeIds]
+  );
+
   const { nodes, edges } = useMemo(() => {
     const decorated: Node<StudioNodeData>[] = graph.nodes.map((spec) => ({
       id: spec.id,
       type: spec.type,
-      position: spec.position,
+      position: manualPositions[spec.id] ?? spec.position,
+      selected: selectedIdSet.has(spec.id),
       // The layout engine measured this card, so the DOM gets exactly that box.
       // Nothing can grow past its reserved footprint (cards clip), which is what
       // keeps the anti-spaghetti guarantee true on screen, not just in theory.
       width: spec.width,
       height: spec.height,
-      // Dialogue layout is derived from the AST, so beats stay put while the
-      // writer drags the canvas itself; only notes are free-floating.
-      draggable: spec.type === "sticky_note",
+      draggable: true,
       // Pure display data. Editing/view callbacks arrive through
       // WhiteboardActionsContext, so a handler identity change no longer
       // churns every node object.
@@ -818,6 +891,7 @@ function WhiteboardCanvasInner({
         id: staged.id,
         type: "staged_node",
         position: { x: px, y: py },
+        selected: selectedIdSet.has(staged.id),
         width: STAGED_W,
         height: STAGED_H,
         draggable: true,
@@ -846,8 +920,8 @@ function WhiteboardCanvasInner({
           ...(spec.pillKind ? { pillKind: spec.pillKind } : {}),
           ...(spec.pillText ? { pillText: spec.pillText } : {}),
           ...(spec.isConvergence ? { isConvergence: true } : {}),
-          // Cross-section jumps get an orthogonal corridor route instead of a
-          // bezier that would cut straight through the cards in between.
+          // Cross-section `=> target` wires route through a side corridor
+          // instead of a diagonal bezier that would cut straight through the cards in between.
           ...(spec.isLongJump ? { isLongJump: true } : {}),
           ...(spec.channelX !== undefined ? { channelX: spec.channelX } : {}),
           sourceHandle: spec.sourceHandle ?? null,
@@ -863,8 +937,143 @@ function WhiteboardCanvasInner({
       })
     );
 
-    return { nodes: [...decorated, ...stickyNotes], edges: mappedEdges };
-  }, [graph, stagedNodes, stickyNotes, flashNodeId, selectedWireId]);
+    return {
+      nodes: [
+        ...decorated,
+        ...stickyNotes.map((sn) => ({
+          ...sn,
+          selected: selectedIdSet.has(sn.id),
+        })),
+      ],
+      edges: mappedEdges,
+    };
+  }, [
+    graph,
+    stagedNodes,
+    manualPositions,
+    stickyNotes,
+    flashNodeId,
+    selectedWireId,
+    selectedIdSet,
+  ]);
+
+  const handleNodesChange = useCallback(
+    (changes: NodeChange<Node<StudioNodeData>>[]) => {
+      const manualUpdates: Record<string, { x: number; y: number }> = {};
+      let hasManual = false;
+      let selectChanged = false;
+      const nextSelected = new Set(selectedNodeIds);
+
+      for (const ch of changes) {
+        if (ch.type === "select") {
+          if (justFinishedLassoRef.current) {
+            continue;
+          }
+          selectChanged = true;
+          if (ch.selected) {
+            nextSelected.add(ch.id);
+          } else {
+            nextSelected.delete(ch.id);
+          }
+        } else if (ch.type === "position" && ch.position) {
+          if (isStagedNodeId(ch.id)) {
+            onMoveStagedNode?.(ch.id, ch.position);
+          } else if (ch.id.startsWith("sticky_")) {
+            setStickyNotes((prev) =>
+              prev.map((sn) =>
+                sn.id === ch.id ? { ...sn, position: ch.position! } : sn
+              )
+            );
+          } else {
+            manualUpdates[ch.id] = ch.position;
+            hasManual = true;
+          }
+        }
+      }
+
+      if (selectChanged) {
+        setSelectedNodeIds(Array.from(nextSelected));
+      }
+      if (hasManual) {
+        onUpdateManualPositions?.(manualUpdates);
+      }
+    },
+    [selectedNodeIds, onMoveStagedNode, onUpdateManualPositions]
+  );
+
+  const startLassoIfEligible = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (toolMode !== "select" || selectionMode !== "lasso" || spacePressed) {
+        return;
+      }
+      if (e.button !== 0) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target?.closest(
+          ".react-flow__node, .react-flow__handle, .react-flow__edge, button, input, textarea, select, [data-testid='mss-zoom-widget'], [data-testid='mss-toc'], [data-testid='mss-game-functions'], [data-testid='mss-selection-actions']"
+        )
+      ) {
+        return;
+      }
+      const host = canvasHostRef.current;
+      if (!host) return;
+      e.preventDefault();
+      const rect = host.getBoundingClientRect();
+      lassoActiveRef.current = true;
+      lassoAdditiveRef.current = e.shiftKey;
+      const startPt = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      lassoPointsRef.current = [startPt];
+      setLassoPoints([startPt]);
+    },
+    [toolMode, selectionMode, spacePressed]
+  );
+
+  useEffect(() => {
+    const onPointerMove = (e: PointerEvent) => {
+      if (!lassoActiveRef.current) return;
+      const host = canvasHostRef.current;
+      if (!host) return;
+      const rect = host.getBoundingClientRect();
+      const pt = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      lassoPointsRef.current = [...lassoPointsRef.current, pt];
+      setLassoPoints(lassoPointsRef.current);
+    };
+    const onPointerUp = () => {
+      if (!lassoActiveRef.current) return;
+      lassoActiveRef.current = false;
+      const currentPoints = lassoPointsRef.current;
+      lassoPointsRef.current = [];
+      setLassoPoints([]);
+
+      const host = canvasHostRef.current;
+      if (host && currentPoints.length >= 3) {
+        const rect = host.getBoundingClientRect();
+        const flowPolygon = currentPoints.map((pt) =>
+          screenToFlowPosition({ x: pt.x + rect.left, y: pt.y + rect.top })
+        );
+        const matched = findNodesInLasso(nodes, flowPolygon);
+        if (matched.length > 0) {
+          justFinishedLassoRef.current = true;
+          window.setTimeout(() => {
+            justFinishedLassoRef.current = false;
+          }, 120);
+          setSelectedNodeIds((prev) =>
+            lassoAdditiveRef.current
+              ? Array.from(new Set([...prev, ...matched]))
+              : matched
+          );
+        } else if (!lassoAdditiveRef.current) {
+          setSelectedNodeIds([]);
+        }
+      }
+    };
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+    };
+  }, [nodes, screenToFlowPosition]);
 
   const handleAddSticky = useCallback(() => {
     const pos = screenToFlowPosition({ x: 400, y: 260 });
@@ -989,6 +1198,7 @@ function WhiteboardCanvasInner({
     <WhiteboardActionsProvider value={actionsValue}>
       <div
         ref={canvasHostRef}
+        onPointerDownCapture={startLassoIfEligible}
         onDragOver={handleCanvasDragOver}
         onDragLeave={() => setDropHint(null)}
         onDrop={handleCanvasDrop}
@@ -997,6 +1207,7 @@ function WhiteboardCanvasInner({
         }`}
         style={{ background: "var(--mss-canvas-bg)" }}
       >
+      <LassoSelectionOverlay points={lassoPoints} />
       {dropHint && (
         <div
           aria-hidden
@@ -1086,6 +1297,7 @@ function WhiteboardCanvasInner({
         edges={edges}
         nodeTypes={studioNodeTypes}
         edgeTypes={studioEdgeTypes}
+        onNodesChange={handleNodesChange}
         onNodeDoubleClick={(_event, node) => {
           if (node.type !== "title") {
             return;
@@ -1107,7 +1319,7 @@ function WhiteboardCanvasInner({
         panOnDrag={isPanning ? true : [1, 2]}
         panOnScroll={!isPanning}
         panActivationKeyCode="Space"
-        selectionOnDrag={false}
+        selectionOnDrag={toolMode === "select" && selectionMode === "box" && !spacePressed}
         // Wires are AST-derived, so React Flow gets no delete key of its own:
         // Backspace/Delete on a selected wire is handled by the guarded
         // capture listener (never while typing in inline editors), and beat
@@ -1143,7 +1355,12 @@ function WhiteboardCanvasInner({
         onEdgeClick={(_event, edge) =>
           setSelectedWireId((prev) => (prev === edge.id ? null : edge.id))
         }
-        onPaneClick={() => setSelectedWireId(null)}
+        onPaneClick={() => {
+          setSelectedWireId(null);
+          if (!justFinishedLassoRef.current) {
+            setSelectedNodeIds([]);
+          }
+        }}
         minZoom={ZOOM_MIN}
         maxZoom={ZOOM_MAX}
         defaultEdgeOptions={{ type: "transition" }}
@@ -1198,21 +1415,64 @@ function WhiteboardCanvasInner({
         <button
           type="button"
           aria-label="Select tool"
-          onClick={() => setToolMode("select")}
-          className="mss-pill px-2.5 py-1 text-xs font-medium"
+          data-testid="mss-tool-select"
+          title="Click or press V again to cycle Box / Lasso"
+          onClick={handleSelectToolClick}
+          className="mss-pill inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium transition-transform duration-150 active:scale-95"
           style={
             toolMode === "select"
               ? { background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }
               : undefined
           }
         >
-          Select (V)
+          {selectionMode === "box" ? (
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeDasharray="3 2"
+              aria-hidden="true"
+            >
+              <rect x="2.5" y="2.5" width="11" height="11" rx="1.5" />
+            </svg>
+          ) : (
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              aria-hidden="true"
+            >
+              <path d="M8 2.5C4.5 2.5 2 4.7 2 7.5c0 2.5 2.1 4.5 5 4.5 1.8 0 3.2-.7 4.2-1.8 1.5-1.6 1.5-4.3-.3-6C9.9 3.1 8.9 2.5 8 2.5Z" />
+              <circle cx="9.5" cy="12.5" r="1.4" />
+            </svg>
+          )}
+          <span>
+            {selectionMode === "box" ? "Select · Box (V)" : "Select · Lasso (V)"}
+          </span>
+          <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+            <span
+              className={`h-1.5 w-1.5 rounded-full transition-opacity ${
+                selectionMode === "box" ? "bg-current opacity-100" : "bg-current opacity-35"
+              }`}
+            />
+            <span
+              className={`h-1.5 w-1.5 rounded-full transition-opacity ${
+                selectionMode === "lasso" ? "bg-current opacity-100" : "bg-current opacity-35"
+              }`}
+            />
+          </span>
         </button>
         <button
           type="button"
           aria-label="Pan tool"
           onClick={() => setToolMode("pan")}
-          className="mss-pill px-2.5 py-1 text-xs font-medium"
+          className="mss-pill px-2.5 py-1 text-xs font-medium transition-transform duration-150 active:scale-95"
           style={
             toolMode === "pan"
               ? { background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }
@@ -1235,6 +1495,7 @@ function WhiteboardCanvasInner({
           title="Re-apply the deterministic tree layout and frame it"
           data-testid="mss-tidy-layout"
           onClick={() => {
+            onClearManualPositions?.();
             setCollapsedSections(new Set());
             requestAnimationFrame(() =>
               requestAnimationFrame(() => frameGraph())
@@ -1290,6 +1551,97 @@ function WhiteboardCanvasInner({
           )}
         </div>
       )}
+
+      {selectedNodeIds.length >= 1 && (() => {
+        const selectedItems = nodes.filter((n) => selectedIdSet.has(n.id));
+        if (selectedItems.length === 0) return null;
+        const onlyProtectedStart =
+          Boolean(activeFile) &&
+          selectedItems.every(
+            (n) => !isStagedNodeId(n.id) && isProtectedStartBeat(activeFile!, n.id)
+          );
+        const hasDetachableCst = selectedItems.some(
+          (n) =>
+            !isStagedNodeId(n.id) &&
+            !n.id.startsWith("sticky_") &&
+            (!activeFile || !isProtectedStartBeat(activeFile, n.id))
+        );
+        const protectedTooltip =
+          "~ start is the script entry point and cannot be deleted or detached";
+
+        return (
+          <div
+            data-testid="mss-selection-actions"
+            className={`mss-frosted mss-pill absolute left-1/2 z-40 flex -translate-x-1/2 items-center gap-1.5 border px-3 py-1.5 text-xs shadow-lg ${
+              undoToast ? "bottom-28" : "bottom-16"
+            }`}
+            style={{
+              borderColor: "var(--mss-border)",
+              color: "var(--mss-ink)",
+            }}
+          >
+            <span className="px-1 font-semibold opacity-80">
+              {selectedItems.length} selected
+            </span>
+            <button
+              type="button"
+              data-testid="mss-selection-duplicate"
+              onClick={() => {
+                const spawned =
+                  onBatchDuplicate?.(
+                    selectedItems.map((n) => ({ id: n.id, position: n.position }))
+                  ) ?? [];
+                if (spawned.length > 0) {
+                  setSelectedNodeIds(spawned);
+                }
+              }}
+              className="mss-pill border px-2.5 py-0.5 font-medium transition-transform duration-150 active:scale-95"
+              style={{ borderColor: "var(--mss-border)" }}
+            >
+              Duplicate
+            </button>
+            <button
+              type="button"
+              data-testid="mss-selection-detach"
+              disabled={onlyProtectedStart || !hasDetachableCst}
+              title={onlyProtectedStart ? protectedTooltip : "Detach selected into staged workbench"}
+              onClick={() => {
+                onBatchDetach?.(
+                  selectedItems.map((n) => ({ id: n.id, position: n.position }))
+                );
+                setSelectedNodeIds([]);
+              }}
+              className="mss-pill border px-2.5 py-0.5 font-medium transition-transform duration-150 active:scale-95 disabled:cursor-not-allowed disabled:opacity-45"
+              style={{ borderColor: "var(--mss-border)" }}
+            >
+              Detach
+            </button>
+            <button
+              type="button"
+              data-testid="mss-selection-delete"
+              disabled={onlyProtectedStart}
+              title={onlyProtectedStart ? protectedTooltip : "Delete selected nodes safely"}
+              onClick={() => {
+                const res = onBatchDelete?.(selectedItems.map((n) => n.id));
+                setSelectedNodeIds([]);
+                if (res && res.nestedBeatsDeleted > 0) {
+                  const noun = res.nestedBeatsDeleted === 1 ? "beat" : "beats";
+                  setUndoToast({
+                    message: `Deleted selection + ${res.nestedBeatsDeleted} nested ${noun}`,
+                  });
+                }
+              }}
+              className="mss-pill border px-2.5 py-0.5 font-semibold transition-transform duration-150 active:scale-95 disabled:cursor-not-allowed disabled:opacity-45"
+              style={{
+                borderColor: "var(--mss-border)",
+                color: "var(--mss-danger, #E11D48)",
+              }}
+            >
+              Delete
+            </button>
+          </div>
+        );
+      })()}
 
       {undoToast && (
         <div

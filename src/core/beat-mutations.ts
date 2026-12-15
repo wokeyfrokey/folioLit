@@ -770,3 +770,156 @@ export function insertBeatsAtAnchor(
   if (!inserted) return file;
   return commitCoreMutation(file, nextSections, nextPreamble);
 }
+
+export interface BatchDeleteResult {
+  file: ScriptFileAST;
+  deletedCount: number;
+  nestedBeatsDeleted: number;
+  skippedProtectedStart: boolean;
+}
+
+/**
+ * Scope-aware batch deletion: protects `~ start` via `isProtectedStartBeat`,
+ * splices sequential beats (`A -> C`), cascade-deletes branch containers, and
+ * removes non-start sections whole-block. Leaves untouched lines `dirty: false`.
+ */
+export function batchDeleteNodesSafely(
+  file: ScriptFileAST,
+  targetUids: readonly string[]
+): BatchDeleteResult {
+  let current = file;
+  let deletedCount = 0;
+  let nestedBeatsDeleted = 0;
+  let skippedProtectedStart = false;
+
+  for (const uid of new Set(targetUids)) {
+    if (isProtectedStartBeat(current, uid)) {
+      skippedProtectedStart = true;
+      continue;
+    }
+    const res = deleteNodeSafely(current, uid);
+    if (res.deleted) {
+      current = res.file;
+      deletedCount += 1;
+      nestedBeatsDeleted += res.nestedBeatsDeleted;
+    }
+  }
+
+  return {
+    file: current,
+    deletedCount,
+    nestedBeatsDeleted,
+    skippedProtectedStart,
+  };
+}
+
+export interface BatchDetachItem {
+  targetUid: string;
+  beats: BeatNode[];
+  sourceLabel?: string;
+}
+
+export interface BatchDetachResult {
+  file: ScriptFileAST;
+  detachedItems: BatchDetachItem[];
+  skippedProtectedStart: boolean;
+}
+
+/**
+ * Scope-aware batch detach: splices each non-`start` target out of the CST
+ * (`A -> C`) and returns cloned `BeatNode[]` items for ephemeral staging.
+ */
+export function batchDetachNodesSafely(
+  file: ScriptFileAST,
+  targetUids: readonly string[]
+): BatchDetachResult {
+  let current = file;
+  const detachedItems: BatchDetachItem[] = [];
+  let skippedProtectedStart = false;
+
+  for (const uid of new Set(targetUids)) {
+    if (isProtectedStartBeat(current, uid)) {
+      skippedProtectedStart = true;
+      continue;
+    }
+    const res = detachNodeSafely(current, uid);
+    if (res.detached && res.beats.length > 0) {
+      current = res.file;
+      detachedItems.push({
+        targetUid: uid,
+        beats: res.beats,
+        ...(res.sourceLabel ? { sourceLabel: res.sourceLabel } : {}),
+      });
+    }
+  }
+
+  return {
+    file: current,
+    detachedItems,
+    skippedProtectedStart,
+  };
+}
+
+/**
+ * Non-mutating clone for Duplicate: clones beats (including `~ start` body)
+ * into fresh `BeatNode[]` payloads without touching `file` (`dirty: false`).
+ */
+export function cloneNodesForStaging(
+  file: ScriptFileAST,
+  targetUids: readonly string[]
+): BatchDetachItem[] {
+  const items: BatchDetachItem[] = [];
+
+  for (const uid of new Set(targetUids)) {
+    const cleanSectionUid = stripTitlePrefix(uid);
+    const sec = file.sections.find(
+      (s) => s.uid === cleanSectionUid || `${TITLE_UID_PREFIX}${s.uid}` === uid
+    );
+    if (sec) {
+      if (sec.body.length > 0) {
+        items.push({
+          targetUid: uid,
+          beats: sec.body.map(cloneBeatForStaging),
+          sourceLabel: `~ ${sec.title}`,
+        });
+      }
+      continue;
+    }
+
+    let found: BeatNode | null = null;
+    const walk = (nodes: readonly BeatNode[]): void => {
+      for (const node of nodes) {
+        if (found) return;
+        if (node.uid === uid) {
+          found = node;
+          return;
+        }
+        if (node.kind === "choice_hub") {
+          for (const opt of node.options) walk(opt.body);
+        } else if (node.kind === "condition") {
+          for (const br of node.branches) walk(br.body);
+        }
+      }
+    };
+    walk(file.preamble);
+    if (!found) {
+      for (const s of file.sections) {
+        walk(s.body);
+        if (found) break;
+      }
+    }
+    if (found) {
+      const matched = found as BeatNode;
+      items.push({
+        targetUid: uid,
+        beats: [cloneBeatForStaging(matched)],
+        sourceLabel:
+          matched.kind === "dialogue_line"
+            ? matched.speaker || "Narrator"
+            : matched.kind,
+      });
+    }
+  }
+
+  return items;
+}

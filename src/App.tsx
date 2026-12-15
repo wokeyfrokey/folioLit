@@ -11,11 +11,17 @@ import type {
   NarrativeProjectAST,
   ScriptFileAST,
 } from "@core/ast/narrative-ast";
-import { detachNodeSafely, insertBeatsAtAnchor } from "@core/beat-mutations";
+import {
+  batchDeleteNodesSafely,
+  batchDetachNodesSafely,
+  cloneNodesForStaging,
+  detachNodeSafely,
+  insertBeatsAtAnchor,
+} from "@core/beat-mutations";
 import type { ProjectSchema } from "@core/ast/schema-contract";
 import type { RepositorySession } from "@core/ports/repository-driver.port";
 import { driverRegistry } from "@core/registry/driver-registry";
-import type { StagedNode } from "./studio/types/staged-nodes";
+import { isStagedNodeId, type StagedNode } from "./studio/types/staged-nodes";
 import { ThemeProvider } from "./studio/theme/ThemeProvider";
 import { ConnectRepoModal } from "./studio/onboarding/ConnectRepoModal";
 import { TopBar } from "./studio/topbar/TopBar";
@@ -326,6 +332,195 @@ export function App() {
     [activeFileId]
   );
 
+  const [manualPositionsByFile, setManualPositionsByFile] = useState<
+    Record<string, Record<string, { x: number; y: number }>>
+  >({});
+
+  const activeManualPositions = activeFileId
+    ? (manualPositionsByFile[activeFileId] ?? {})
+    : {};
+
+  const handleUpdateManualPositions = useCallback(
+    (updates: Record<string, { x: number; y: number }>) => {
+      if (!activeFileId) return;
+      setManualPositionsByFile((prev) => ({
+        ...prev,
+        [activeFileId]: {
+          ...(prev[activeFileId] ?? {}),
+          ...updates,
+        },
+      }));
+    },
+    [activeFileId]
+  );
+
+  const handleClearManualPositions = useCallback(() => {
+    if (!activeFileId) return;
+    setManualPositionsByFile((prev) => ({
+      ...prev,
+      [activeFileId]: {},
+    }));
+  }, [activeFileId]);
+
+  const handleBatchDuplicate = useCallback(
+    (
+      selected: readonly { id: string; position: { x: number; y: number } }[]
+    ): string[] => {
+      const before = liveFileRef.current;
+      if (!activeFileId || !before || selected.length === 0) return [];
+      const currentStaged = liveStagedRef.current[activeFileId] ?? [];
+      const posById = new Map(selected.map((s) => [s.id, s.position]));
+
+      const spawned: StagedNode[] = [];
+      let seq = 0;
+
+      // Clone any selected staged nodes directly in memory.
+      for (const item of selected) {
+        if (!isStagedNodeId(item.id)) continue;
+        const existing = currentStaged.find((s) => s.id === item.id);
+        if (!existing) continue;
+        seq += 1;
+        spawned.push({
+          id: `staged_${Date.now()}_${seq}_${Math.random().toString(36).slice(2, 5)}`,
+          position: { x: item.position.x + 48, y: item.position.y + 48 },
+          beats: existing.beats.map((b) => ({ ...b })),
+          ...(existing.sourceLabel ? { sourceLabel: existing.sourceLabel } : {}),
+        });
+      }
+
+      // Clone selected CST nodes without touching `before` (0 edited).
+      const cstIds = selected
+        .map((s) => s.id)
+        .filter((id) => !isStagedNodeId(id));
+      const clonedCst = cloneNodesForStaging(before, cstIds);
+      for (const item of clonedCst) {
+        seq += 1;
+        const basePos = posById.get(item.targetUid) ?? { x: 120, y: 120 };
+        spawned.push({
+          id: `staged_${Date.now()}_${seq}_${Math.random().toString(36).slice(2, 5)}`,
+          position: { x: basePos.x + 48, y: basePos.y + 48 },
+          beats: item.beats,
+          ...(item.sourceLabel ? { sourceLabel: item.sourceLabel } : {}),
+        });
+      }
+
+      if (spawned.length === 0) return [];
+      recordSnapshot(activeFileId, { ast: before, stagedNodes: currentStaged });
+      setStagedNodesByFile((prev) => ({
+        ...prev,
+        [activeFileId]: [...(prev[activeFileId] ?? []), ...spawned],
+      }));
+      return spawned.map((s) => s.id);
+    },
+    [activeFileId, recordSnapshot]
+  );
+
+  const handleBatchDetach = useCallback(
+    (
+      selected: readonly { id: string; position: { x: number; y: number } }[]
+    ): { detachedCount: number; skippedProtectedStart: boolean } => {
+      const before = liveFileRef.current;
+      if (!activeFileId || !before) {
+        return { detachedCount: 0, skippedProtectedStart: false };
+      }
+      const cstIds = selected
+        .map((s) => s.id)
+        .filter((id) => !isStagedNodeId(id));
+      if (cstIds.length === 0) {
+        return { detachedCount: 0, skippedProtectedStart: false };
+      }
+      const res = batchDetachNodesSafely(before, cstIds);
+      if (res.detachedItems.length === 0) {
+        return {
+          detachedCount: 0,
+          skippedProtectedStart: res.skippedProtectedStart,
+        };
+      }
+      const currentStaged = liveStagedRef.current[activeFileId] ?? [];
+      const posById = new Map(selected.map((s) => [s.id, s.position]));
+      const spawned: StagedNode[] = res.detachedItems.map((item, idx) => {
+        const pos = posById.get(item.targetUid) ?? { x: 120, y: 120 };
+        return {
+          id: `staged_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+          position: { x: pos.x + 24, y: pos.y + 24 },
+          beats: item.beats,
+          ...(item.sourceLabel ? { sourceLabel: item.sourceLabel } : {}),
+        };
+      });
+      recordSnapshot(activeFileId, { ast: before, stagedNodes: currentStaged });
+      setProject((prev) => {
+        if (!prev || !prev.files[activeFileId]) return prev;
+        return { ...prev, files: { ...prev.files, [activeFileId]: res.file } };
+      });
+      setStagedNodesByFile((prev) => ({
+        ...prev,
+        [activeFileId]: [...(prev[activeFileId] ?? []), ...spawned],
+      }));
+      return {
+        detachedCount: spawned.length,
+        skippedProtectedStart: res.skippedProtectedStart,
+      };
+    },
+    [activeFileId, recordSnapshot]
+  );
+
+  const handleBatchDelete = useCallback(
+    (
+      selectedIds: readonly string[]
+    ): {
+      deletedCount: number;
+      nestedBeatsDeleted: number;
+      skippedProtectedStart: boolean;
+    } => {
+      const before = liveFileRef.current;
+      if (!activeFileId || !before) {
+        return {
+          deletedCount: 0,
+          nestedBeatsDeleted: 0,
+          skippedProtectedStart: false,
+        };
+      }
+      const currentStaged = liveStagedRef.current[activeFileId] ?? [];
+      const stagedIds = new Set(selectedIds.filter(isStagedNodeId));
+      const cstIds = selectedIds.filter((id) => !isStagedNodeId(id));
+
+      const res = batchDeleteNodesSafely(before, cstIds);
+      const removedStagedCount = currentStaged.filter((s) =>
+        stagedIds.has(s.id)
+      ).length;
+
+      if (removedStagedCount === 0 && res.deletedCount === 0) {
+        return {
+          deletedCount: 0,
+          nestedBeatsDeleted: 0,
+          skippedProtectedStart: res.skippedProtectedStart,
+        };
+      }
+
+      recordSnapshot(activeFileId, { ast: before, stagedNodes: currentStaged });
+      if (res.deletedCount > 0) {
+        setProject((prev) => {
+          if (!prev || !prev.files[activeFileId]) return prev;
+          return { ...prev, files: { ...prev.files, [activeFileId]: res.file } };
+        });
+      }
+      if (removedStagedCount > 0) {
+        setStagedNodesByFile((prev) => ({
+          ...prev,
+          [activeFileId]: (prev[activeFileId] ?? []).filter(
+            (s) => !stagedIds.has(s.id)
+          ),
+        }));
+      }
+      return {
+        deletedCount: res.deletedCount + removedStagedCount,
+        nestedBeatsDeleted: res.nestedBeatsDeleted,
+        skippedProtectedStart: res.skippedProtectedStart,
+      };
+    },
+    [activeFileId, recordSnapshot]
+  );
+
   /**
    * Global undo chords. The inline editors are React-controlled and bound to
    * the CST, so native browser undo (which only knows the textarea's own
@@ -514,12 +709,18 @@ export function App() {
                     canUndo={canUndo}
                     canRedo={canRedo}
                     stagedNodes={activeStagedNodes}
+                    manualPositions={activeManualPositions}
+                    onUpdateManualPositions={handleUpdateManualPositions}
+                    onClearManualPositions={handleClearManualPositions}
                     onDetachNode={handleDetachNode}
                     onPromoteStagedNode={handlePromoteStagedNode}
                     onUpdateStagedNode={handleUpdateStagedNode}
                     onRemoveStagedNode={handleRemoveStagedNode}
                     onClearStagedNodes={handleClearStagedNodes}
                     onMoveStagedNode={handleMoveStagedNode}
+                    onBatchDuplicate={handleBatchDuplicate}
+                    onBatchDetach={handleBatchDetach}
+                    onBatchDelete={handleBatchDelete}
                   />
                 )}
 
