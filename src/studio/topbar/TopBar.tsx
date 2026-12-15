@@ -1,5 +1,7 @@
+import { m } from "motion/react";
 import { useStudioTheme, type StudioTheme } from "../theme/ThemeProvider";
 import { AccentMenu } from "./AccentMenu";
+import { TAP_DETENT, SPRING_TACTILE } from "../ui/motion-tokens";
 
 export interface TopBarProps {
   repoSlug: string;
@@ -91,13 +93,15 @@ export function TopBar({
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-        <button
+        <m.button
           type="button"
           onClick={onUndo}
           disabled={!canUndo}
           aria-label="Undo"
           title="Undo (Ctrl+Z)"
           data-testid="mss-undo"
+          whileTap={canUndo ? TAP_DETENT : undefined}
+          transition={SPRING_TACTILE}
           className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border px-2 disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-[30px] sm:min-w-[30px]"
           style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink)" }}
         >
@@ -116,14 +120,16 @@ export function TopBar({
             <path d="M9 14 4 9l5-5" />
             <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5 5.5 5.5 0 0 1-5.5 5.5H11" />
           </svg>
-        </button>
-        <button
+        </m.button>
+        <m.button
           type="button"
           onClick={onRedo}
           disabled={!canRedo}
           aria-label="Redo"
           title="Redo (Ctrl+Shift+Z)"
           data-testid="mss-redo"
+          whileTap={canRedo ? TAP_DETENT : undefined}
+          transition={SPRING_TACTILE}
           className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border px-2 disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-[30px] sm:min-w-[30px]"
           style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink)" }}
         >
@@ -142,25 +148,27 @@ export function TopBar({
             <path d="m15 14 5-5-5-5" />
             <path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5 5.5 5.5 0 0 0 9.5 20H13" />
           </svg>
-        </button>
+        </m.button>
         <div
           className="mss-pill flex items-center border p-0.5 text-xs"
           style={{ borderColor: "var(--mss-border)" }}
         >
-          {(["diagram", "split", "debug"] as const).map((m) => (
-            <button
-              key={m}
+          {(["diagram", "split", "debug"] as const).map((mode) => (
+            <m.button
+              key={mode}
               type="button"
-              onClick={() => onChangeViewMode(m)}
+              onClick={() => onChangeViewMode(mode)}
+              whileTap={TAP_DETENT}
+              transition={SPRING_TACTILE}
               className="mss-pill min-h-[40px] min-w-[40px] px-2.5 py-0.5 capitalize sm:min-h-[26px] sm:min-w-0"
               style={
-                viewMode === m
+                viewMode === mode
                   ? { background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }
                   : { color: "var(--mss-ink-muted)" }
               }
             >
-              {m}
-            </button>
+              {mode}
+            </m.button>
           ))}
         </div>
 
@@ -233,18 +241,29 @@ export function TopBar({
           </button>
         )}
 
-        <button
+        <m.button
           type="button"
           onClick={onPublishClick}
-          className="mss-pill min-h-[40px] min-w-[44px] px-3 py-1.5 text-xs font-semibold shadow-sm sm:min-h-[30px] sm:px-3.5"
+          whileTap={TAP_DETENT}
+          whileHover={{ scale: 1.02 }}
+          transition={SPRING_TACTILE}
+          className="mss-pill inline-flex min-h-[40px] min-w-[44px] items-center gap-1.5 px-3 py-1.5 text-xs font-semibold shadow-sm sm:min-h-[30px] sm:px-3.5"
           style={{
             background: "var(--mss-cta)",
             color: "var(--mss-cta-ink)",
           }}
         >
+          {editedCount > 0 && (
+            <span
+              aria-hidden
+              data-testid="mss-dirty-dot"
+              className="mss-dirty-dot inline-block h-1.5 w-1.5 shrink-0 rounded-full"
+              style={{ background: "var(--mss-cta-ink)" }}
+            />
+          )}
           <span className="sm:hidden">↑ Publish ({editedCount})</span>
           <span className="hidden sm:inline">↑ Publish to GitHub ({editedCount})</span>
-        </button>
+        </m.button>
       </div>
     </header>
   );

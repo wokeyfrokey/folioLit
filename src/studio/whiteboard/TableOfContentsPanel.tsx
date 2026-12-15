@@ -1,5 +1,12 @@
 import { useMemo, useState } from "react";
+import { AnimatePresence, m } from "motion/react";
 import type { TocEntry, TocEntryKind, TocSection } from "./canvas-graph";
+import {
+  DRAWER_TRANSITION,
+  PANEL_LEFT_VARIANTS,
+  SPRING_TACTILE,
+  TAP_DETENT,
+} from "../ui/motion-tokens";
 
 export interface TableOfContentsPanelProps {
   sections: TocSection[];
@@ -53,10 +60,6 @@ export function TableOfContentsPanel({
     [sections]
   );
 
-  if (sections.length === 0) {
-    return null;
-  }
-
   const toggle = (uid: string) =>
     setCollapsed((prev) => {
       const next = new Set(prev);
@@ -69,9 +72,17 @@ export function TableOfContentsPanel({
     });
 
   return (
-    <nav
+    <AnimatePresence>
+      {sections.length > 0 && (
+    <m.nav
+      key="toc-panel"
       aria-label="Table of contents"
       data-testid="mss-toc"
+      variants={PANEL_LEFT_VARIANTS}
+      initial="initial"
+      animate="animate"
+      exit="exit"
+      transition={DRAWER_TRANSITION}
       className={`${GLASS_CARD} flex w-full flex-col`}
       style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink)" }}
     >
@@ -91,15 +102,17 @@ export function TableOfContentsPanel({
           return (
             <div key={section.sectionUid} className="mb-1 last:mb-0">
               <div className="flex items-center gap-1">
-                <button
+                <m.button
                   type="button"
                   aria-label={`${isHidden ? "Expand" : "Collapse"} ${section.title} in contents`}
                   onClick={() => toggle(section.sectionUid)}
+                  whileTap={TAP_DETENT}
+                  transition={SPRING_TACTILE}
                   className="mss-pill shrink-0 rounded px-1 text-[10px] font-bold leading-none"
                   style={{ color: "var(--mss-ink-muted)" }}
                 >
                   {isHidden ? "▸" : "▾"}
-                </button>
+                </m.button>
                 <button
                   type="button"
                   data-testid="mss-toc-section"
@@ -195,6 +208,8 @@ export function TableOfContentsPanel({
           );
         })}
       </div>
-    </nav>
+    </m.nav>
+      )}
+    </AnimatePresence>
   );
 }

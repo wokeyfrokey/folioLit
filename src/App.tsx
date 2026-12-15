@@ -49,6 +49,84 @@ function fileFolderSlug(
   return folder && !folder.isDefault ? folder.slug : "";
 }
 
+interface BeatSignature {
+  uid: string;
+  sig: string;
+}
+
+/** Flattens every beat (incl. choice / condition nested bodies) in source order. */
+function collectBeatSignatures(
+  beats: readonly BeatNode[],
+  out: BeatSignature[] = []
+): BeatSignature[] {
+  for (const beat of beats) {
+    out.push({
+      uid: beat.uid,
+      // Spans shift on every edit; strip them recursively before comparing.
+      sig: JSON.stringify(beat, (key, value) =>
+        key === "span" ? undefined : value
+      ),
+    });
+    if (beat.kind === "choice_hub") {
+      for (const option of beat.options) {
+        collectBeatSignatures(option.body, out);
+      }
+    } else if (beat.kind === "condition") {
+      for (const branch of beat.branches) {
+        collectBeatSignatures(branch.body, out);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Finds the beat touched by a history step: the first beat whose uid or
+ * content differs between `before` and `after`, preferring a beat that still
+ * exists after the step so the canvas can ring its card.
+ */
+function findAffectedBeatUid(
+  before: ScriptFileAST,
+  after: ScriptFileAST
+): string | null {
+  const flat = (file: ScriptFileAST): BeatSignature[] => {
+    const out: BeatSignature[] = [];
+    for (const section of file.sections) {
+      out.push({
+        uid: section.uid,
+        sig: JSON.stringify(
+          { title: section.title, body: undefined },
+          (_key, value) => value
+        ),
+      });
+      collectBeatSignatures(section.body, out);
+    }
+    collectBeatSignatures(file.preamble, out);
+    return out;
+  };
+  const oldList = flat(before);
+  const newList = flat(after);
+  const len = Math.max(oldList.length, newList.length);
+  for (let i = 0; i < len; i += 1) {
+    const prev = oldList[i];
+    const next = newList[i];
+    if (!prev || !next || prev.uid !== next.uid || prev.sig !== next.sig) {
+      // Prefer a beat that still exists after the step so the canvas can ring
+      // its card; when an undo removed the appended beat, fall back to the
+      // surviving neighbour that hosted it.
+      const surviving = next ?? newList[i - 1] ?? newList[0];
+      if (surviving) {
+        return surviving.uid;
+      }
+      if (prev) {
+        return prev.uid;
+      }
+      return null;
+    }
+  }
+  return newList[newList.length - 1]?.uid ?? null;
+}
+
 export function App() {
   const [project, setProject] = useState<NarrativeProjectAST | null>(null);
   const [schema, setSchema] = useState<ProjectSchema | null>(null);
@@ -64,6 +142,11 @@ export function App() {
   const [publishOpen, setPublishOpen] = useState(false);
   const [branchProtected, setBranchProtected] = useState(false);
   const [viewMode, setViewMode] = useState<"diagram" | "debug" | "split">("diagram");
+  /** Beat touched by the last Undo/Redo step; nonce replays the arrival ring. */
+  const [arrivalBeat, setArrivalBeat] = useState<{
+    uid: string;
+    nonce: number;
+  } | null>(null);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -192,6 +275,10 @@ export function App() {
       stagedNodes: currentStaged,
     });
     if (!restored) return;
+    const affected = findAffectedBeatUid(current, restored.ast);
+    if (affected) {
+      setArrivalBeat((prev) => ({ uid: affected, nonce: (prev?.nonce ?? 0) + 1 }));
+    }
     setProject((prev) => {
       if (!prev || !prev.files[activeFileId]) return prev;
       return { ...prev, files: { ...prev.files, [activeFileId]: restored.ast } };
@@ -211,6 +298,10 @@ export function App() {
       stagedNodes: currentStaged,
     });
     if (!reapplied) return;
+    const affected = findAffectedBeatUid(current, reapplied.ast);
+    if (affected) {
+      setArrivalBeat((prev) => ({ uid: affected, nonce: (prev?.nonce ?? 0) + 1 }));
+    }
     setProject((prev) => {
       if (!prev || !prev.files[activeFileId]) return prev;
       return { ...prev, files: { ...prev.files, [activeFileId]: reapplied.ast } };
@@ -721,6 +812,7 @@ export function App() {
                     onBatchDuplicate={handleBatchDuplicate}
                     onBatchDetach={handleBatchDetach}
                     onBatchDelete={handleBatchDelete}
+                    arrivalBeat={arrivalBeat}
                   />
                 )}
 

@@ -7,6 +7,7 @@
  * outside click dismisses the popover.
  */
 import { useEffect, useRef, useState } from "react";
+import { AnimatePresence, m } from "motion/react";
 import {
   ACCENT_ORDER,
   ACCENT_PRESETS,
@@ -14,6 +15,12 @@ import {
   type AccentId,
 } from "../theme/accents";
 import { useStudioTheme } from "../theme/ThemeProvider";
+import {
+  POPOVER_TRANSITION,
+  POPOVER_VARIANTS,
+  SPRING_TACTILE,
+  TAP_DETENT,
+} from "../ui/motion-tokens";
 
 export function AccentMenu() {
   const { accent, setAccent } = useStudioTheme();
@@ -46,13 +53,15 @@ export function AccentMenu() {
 
   return (
     <div ref={wrapRef} className="relative">
-      <button
+      <m.button
         type="button"
         aria-label="Accent color"
         aria-expanded={open}
         title={`Accent: ${current.label}`}
         data-testid="mss-accent-trigger"
         onClick={() => setOpen((v) => !v)}
+        whileTap={TAP_DETENT}
+        transition={SPRING_TACTILE}
         className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium"
         style={{
           borderColor: "var(--mss-border)",
@@ -66,14 +75,21 @@ export function AccentMenu() {
           style={{ background: current.swatch, borderColor: "var(--mss-border)" }}
         />
         <span className="hidden md:inline">Accent</span>
-      </button>
+      </m.button>
 
+      <AnimatePresence>
       {open && (
-        <div
+        <m.div
+          key="accent-menu"
           role="menu"
           aria-label="Accent color options"
           data-testid="mss-accent-menu"
-          className="mss-frosted absolute right-0 top-full z-50 mt-1.5 w-56 rounded-xl border p-2 shadow-xl"
+          variants={POPOVER_VARIANTS}
+          initial="initial"
+          animate="animate"
+          exit="exit"
+          transition={POPOVER_TRANSITION}
+          className="mss-frosted absolute right-0 top-full z-50 mt-1.5 w-56 origin-top-right rounded-xl border p-2 shadow-xl"
           style={{ borderColor: "var(--mss-border)", background: "var(--mss-card-bg)" }}
         >
           <p
@@ -87,7 +103,7 @@ export function AccentMenu() {
               const preset = ACCENT_PRESETS[id];
               const selected = id === accent;
               return (
-                <button
+                <m.button
                   key={id}
                   type="button"
                   role="menuitemradio"
@@ -99,6 +115,8 @@ export function AccentMenu() {
                     setAccent(id);
                     setOpen(false);
                   }}
+                  whileTap={TAP_DETENT}
+                  transition={SPRING_TACTILE}
                   className="flex h-7 w-7 items-center justify-center rounded-full"
                   style={{
                     background: preset.swatch,
@@ -120,12 +138,13 @@ export function AccentMenu() {
                       />
                     </svg>
                   )}
-                </button>
+                </m.button>
               );
             })}
           </div>
-        </div>
+        </m.div>
       )}
+      </AnimatePresence>
     </div>
   );
 }

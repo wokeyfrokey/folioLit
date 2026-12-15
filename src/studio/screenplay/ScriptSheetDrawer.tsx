@@ -1,8 +1,15 @@
 import { useMemo, useState } from "react";
+import { AnimatePresence, m } from "motion/react";
 import type { ScriptFileAST } from "@core/ast/narrative-ast";
 import type { ProjectSchema } from "@core/ast/schema-contract";
 import { driverRegistry } from "@core/registry/driver-registry";
 import { DiffCodeLines, DiffStatBadges } from "../debug/DiffCodeLines";
+import {
+  DRAWER_RIGHT_VARIANTS,
+  DRAWER_TRANSITION,
+  SPRING_TACTILE,
+  TAP_DETENT,
+} from "../ui/motion-tokens";
 
 export interface ScriptSheetDrawerProps {
   isOpen: boolean;
@@ -48,19 +55,21 @@ export function ScriptSheetDrawer({
     return driverRegistry.getActiveDialect().emitNonDestructiveFile(file);
   }, [file, peekCode]);
 
-  if (!isOpen || !file || !section) {
-    return null;
-  }
-
   return (
-    <aside
-      className="flex h-full w-full max-w-[680px] shrink-0 flex-col border-l shadow-2xl transition-transform"
+    <AnimatePresence>
+      {isOpen && file && section && (
+    <m.aside
+      key="script-sheet-drawer"
+      variants={DRAWER_RIGHT_VARIANTS}
+      initial="initial"
+      animate="animate"
+      exit="exit"
+      transition={DRAWER_TRANSITION}
+      className="flex h-full w-full max-w-[680px] shrink-0 flex-col overflow-hidden border-l shadow-2xl"
       style={{
         background: "var(--mss-card-bg)",
         borderColor: "var(--mss-border)",
         color: "var(--mss-ink)",
-        transitionDuration: "var(--mss-dur-sheet)",
-        transitionTimingFunction: "var(--mss-ease)",
       }}
     >
       <div
@@ -74,23 +83,27 @@ export function ScriptSheetDrawer({
           <h2 className="text-sm font-bold">~ {section.title}</h2>
         </div>
         <div className="flex items-center gap-2">
-          <button
+          <m.button
             type="button"
             onClick={() => setPeekCode((p) => !p)}
             data-testid="mss-show-dialogue"
+            whileTap={TAP_DETENT}
+            transition={SPRING_TACTILE}
             className="rounded-lg border px-2.5 py-1 text-xs font-medium"
             style={{ borderColor: "var(--mss-border)" }}
           >
             {peekCode ? "Hide .dialogue" : "Show .dialogue"}
-          </button>
-          <button
+          </m.button>
+          <m.button
             type="button"
             onClick={onClose}
+            whileTap={TAP_DETENT}
+            transition={SPRING_TACTILE}
             className="rounded-lg border px-2.5 py-1 text-xs font-medium"
             style={{ borderColor: "var(--mss-border)" }}
           >
             ✕
-          </button>
+          </m.button>
         </div>
       </div>
 
@@ -274,6 +287,8 @@ export function ScriptSheetDrawer({
           )}
         </div>
       )}
-    </aside>
+    </m.aside>
+      )}
+    </AnimatePresence>
   );
 }

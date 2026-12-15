@@ -97,3 +97,124 @@
     color: var(--mss-diff-del-gutter) !important;
   }
 }
+
+/* ==========================================================================
+ * MOTION SYSTEM — ambient / continuous CSS loops.
+ *
+ * Continuous animation never runs through JS: springs and mount/exit live in
+ * `motion/react` (`src/studio/ui/motion-tokens.ts`), while the loops below are
+ * pure CSS keyframes. `prefers-reduced-motion` neutralizes all of them below.
+ * ========================================================================== */
+
+/* One-shot outward focus halo for TOC teleports + Undo/Redo affected nodes. */
+@keyframes mss-arrival-ring {
+  0% {
+    box-shadow:
+      0 0 0 0 var(--accent-glow),
+      0 0 0 0 var(--accent-glow);
+  }
+  35% {
+    box-shadow:
+      0 0 0 4px var(--accent-glow),
+      0 0 0 9px var(--accent-glow);
+  }
+  100% {
+    box-shadow:
+      0 0 0 10px transparent,
+      0 0 0 18px transparent;
+  }
+}
+
+.mss-arrival-ring {
+  animation: mss-arrival-ring 900ms cubic-bezier(0.16, 1, 0.3, 1) 1 both;
+}
+
+/* Gentle magnetic beacon on valid drop sockets while a wire is being dragged. */
+@keyframes mss-socket-beacon {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 2px var(--mss-card-bg),
+      0 0 0 4px var(--accent-glow);
+  }
+  50% {
+    box-shadow:
+      0 0 0 2px var(--mss-card-bg),
+      0 0 0 10px var(--accent-glow);
+  }
+}
+
+.react-flow__handle.mss-socket-hot {
+  animation: mss-socket-beacon 1300ms ease-in-out infinite;
+}
+
+/* Narrative direction flow on selected / active wires. */
+@keyframes mss-edge-flow {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+
+.mss-edge-flow,
+.mss-edge-active {
+  stroke-dasharray: 7 5;
+  animation: mss-edge-flow 700ms linear infinite;
+}
+
+/* Quiet beacon on the unsaved-changes dot in Publish to GitHub. */
+@keyframes mss-dirty-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
+.mss-dirty-dot {
+  animation: mss-dirty-pulse 1800ms ease-in-out infinite;
+}
+
+/* Breathing highlight for the inner `-------` divider drop zone. */
+@keyframes mss-divider-breathe {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--mss-cta) 30%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--mss-cta) 12%, transparent);
+  }
+}
+
+.mss-divider-breathing {
+  animation: mss-divider-breathe 1200ms ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mss-arrival-ring,
+  .react-flow__handle.mss-socket-hot,
+  .mss-edge-flow,
+  .mss-edge-active,
+  .mss-dirty-dot,
+  .mss-divider-breathing,
+  .mss-halo-pulse,
+  .mss-drop-indicator,
+  .mss-breathe {
+    animation: none !important;
+  }
+  .mss-edge-flow,
+  .mss-edge-active {
+    stroke-dasharray: none;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

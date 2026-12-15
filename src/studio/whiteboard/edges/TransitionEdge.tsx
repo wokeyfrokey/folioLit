@@ -7,7 +7,9 @@ import {
   type Edge,
   type EdgeProps,
 } from "@xyflow/react";
+import { m } from "motion/react";
 import { useWhiteboardActions } from "../WhiteboardActionsContext";
+import { SPRING_TACTILE, TAP_DETENT } from "../../ui/motion-tokens";
 
 export type TransitionPillKind =
   | "CHOICE"
@@ -202,7 +204,9 @@ export const TransitionEdge = React.memo(function TransitionEdge({
         id={id}
         path={edgePath}
         data-testid={dragHover ? "mss-edge-drop-glow" : undefined}
-        className={bleeding ? "mss-wire-bleed" : undefined}
+        className={`${bleeding ? "mss-wire-bleed" : ""} ${
+          selected || highlighted || bleeding ? "mss-edge-active" : ""
+        }`.trim() || undefined}
         style={{
           stroke: bleeding
             ? "var(--mss-cta)"
@@ -251,7 +255,7 @@ export const TransitionEdge = React.memo(function TransitionEdge({
               </div>
             )}
             {data?.canDisconnect && (
-              <button
+              <m.button
                 type="button"
                 aria-label="Remove wire link"
                 title="Remove this jump link (all dialogue stays intact)"
@@ -260,8 +264,12 @@ export const TransitionEdge = React.memo(function TransitionEdge({
                   e.stopPropagation();
                   disconnectWire(id);
                 }}
-                className={`mss-pill flex h-4 w-4 shrink-0 items-center justify-center rounded-full border text-[10px] font-bold leading-none transition-opacity ${
-                  selected ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+                whileTap={TAP_DETENT}
+                transition={SPRING_TACTILE}
+                className={`mss-pill flex h-4 w-4 shrink-0 items-center justify-center rounded-full border text-[10px] font-bold leading-none transition-all duration-150 ${
+                  selected
+                    ? "scale-100 opacity-100"
+                    : "scale-90 opacity-0 group-hover:scale-100 group-hover:opacity-100"
                 }`}
                 style={{
                   borderColor: "var(--mss-border)",
@@ -270,7 +278,7 @@ export const TransitionEdge = React.memo(function TransitionEdge({
                 }}
               >
                 ×
-              </button>
+              </m.button>
             )}
           </div>
         </EdgeLabelRenderer>

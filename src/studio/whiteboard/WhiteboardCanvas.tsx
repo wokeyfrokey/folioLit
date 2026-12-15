@@ -40,6 +40,15 @@ import type { BeatMutationActions } from "./useBeatMutations";
 import type { QuickCreateTarget } from "@core/beat-mutations";
 import type { QuickInsertKind } from "./beat-factories";
 import { NodeQuickCreateMenu, type QuickCreateSource } from "./NodeQuickCreateMenu";
+import { AnimatePresence, m } from "motion/react";
+import {
+  DRAWER_TRANSITION,
+  HOVER_LIFT,
+  PANEL_LEFT_VARIANTS,
+  SPRING_TACTILE,
+  TAP_DETENT,
+  prefersReducedMotion,
+} from "../ui/motion-tokens";
 
 export interface WhiteboardCanvasProps {
   activeFile: ScriptFileAST | null;
@@ -90,6 +99,11 @@ export interface WhiteboardCanvasProps {
     nestedBeatsDeleted: number;
     skippedProtectedStart: boolean;
   };
+  /**
+   * Undo/Redo arrival cue: the beat uid touched by the last history step and a
+   * monotonically increasing nonce so repeated hits on the same beat re-pulse.
+   */
+  arrivalBeat?: { uid: string; nonce: number } | null;
 }
 
 /** Deep enough that `Fit View` can show a whole multi-section tree at once. */
@@ -106,7 +120,7 @@ const AUTO_FIT_OPTIONS = {
   includeHiddenNodes: false,
   minZoom: ZOOM_MIN,
   maxZoom: FIT_ZOOM_MAX,
-  duration: 380,
+  duration: 320,
 } as const;
 /**
  * Width the glass left rail (Game Functions + Table of Contents) steals from
@@ -152,43 +166,54 @@ export function CanvasZoomControls({
       <span aria-hidden className="px-1 text-sm leading-none">
         🔍
       </span>
-      <button
+      <m.button
         type="button"
         aria-label="Zoom out canvas"
         title="Zoom out"
         onClick={onZoomOut}
+        whileHover={HOVER_LIFT}
+        whileTap={TAP_DETENT}
+        transition={SPRING_TACTILE}
         className="mss-pill flex min-h-[40px] min-w-[40px] items-center justify-center border text-sm font-bold active:opacity-70"
         style={{ borderColor: "var(--mss-border)" }}
       >
         −
-      </button>
-      <button
+      </m.button>
+      <m.button
         type="button"
         aria-label={`Zoom level ${percent} percent (reset to 100%)`}
         title="Reset zoom to 100%"
         onClick={onResetZoom}
         data-testid="mss-zoom-readout"
+        whileTap={TAP_DETENT}
+        transition={SPRING_TACTILE}
         className="mss-pill min-h-[40px] min-w-[58px] border px-2 text-center font-mono text-xs font-semibold tabular-nums"
         style={{ borderColor: "var(--mss-border)" }}
       >
         {percent}%
-      </button>
-      <button
+      </m.button>
+      <m.button
         type="button"
         aria-label="Zoom in canvas"
         title="Zoom in"
         onClick={onZoomIn}
+        whileHover={HOVER_LIFT}
+        whileTap={TAP_DETENT}
+        transition={SPRING_TACTILE}
         className="mss-pill flex min-h-[40px] min-w-[40px] items-center justify-center border text-sm font-bold active:opacity-70"
         style={{ borderColor: "var(--mss-border)" }}
       >
         +
-      </button>
-      <button
+      </m.button>
+      <m.button
         type="button"
         aria-label="Fit dialogue tree to view"
         title="Fit View (Ctrl/Cmd + Shift + L)"
         onClick={onFitView}
         data-testid="mss-zoom-fit"
+        whileHover={HOVER_LIFT}
+        whileTap={TAP_DETENT}
+        transition={SPRING_TACTILE}
         className="mss-pill min-h-[40px] px-2.5 text-xs font-medium active:opacity-70"
         style={{
           background: "var(--mss-pill-choice-bg)",
@@ -196,7 +221,7 @@ export function CanvasZoomControls({
         }}
       >
         Fit View
-      </button>
+      </m.button>
     </div>
   );
 }
@@ -229,14 +254,27 @@ function WhiteboardCanvasInner({
   onBatchDuplicate,
   onBatchDetach,
   onBatchDelete,
+  arrivalBeat,
 }: WhiteboardCanvasProps) {
   const { screenToFlowPosition, zoomTo, getZoom, setCenter, setViewport } =
     useReactFlow();
   const { zoom } = useViewport();
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const flashTimer = useRef<number | null>(null);
+  const flashRaf = useRef<number | null>(null);
   /** Latest laid-out nodes, so `frameGraph` works from camera-only callbacks. */
   const graphNodesRef = useRef<Node<StudioNodeData>[]>([]);
+  /**
+   * Per-node display-data cache: memoized node components skip re-rendering
+   * when their projected data is byte-identical across AST edits (e.g. typing
+   * in one condition gate no longer re-renders every dialogue stack).
+   */
+  const nodeDataCacheRef = useRef(
+    new Map<string, { sig: string; data: StudioNodeData }>()
+  );
+  const edgeDataCacheRef = useRef(
+    new Map<string, { sig: string; data: TransitionEdgeData }>()
+  );
 
   /**
    * Frame the whole tree in the canvas area that is *not* covered by the glass
@@ -245,7 +283,7 @@ function WhiteboardCanvasInner({
    * makes their buttons unclickable (the rail eats the pointer events).
    */
   const frameGraph = useCallback(
-    (duration = 380) => {
+    (duration = 320) => {
       const host = canvasHostRef.current;
       const nodes = graphNodesRef.current;
       if (!host || nodes.length === 0) {
@@ -264,7 +302,7 @@ function WhiteboardCanvasInner({
           y: hostH / 2 - (bounds.y + bounds.height / 2) * zoom,
           zoom,
         },
-        { duration }
+        { duration: prefersReducedMotion() ? 0 : duration }
       );
     },
     [setViewport]
@@ -488,9 +526,60 @@ function WhiteboardCanvasInner({
       if (flashTimer.current !== null) {
         window.clearTimeout(flashTimer.current);
       }
+      if (flashRaf.current !== null) {
+        cancelAnimationFrame(flashRaf.current);
+      }
     },
     []
   );
+
+  /**
+   * Flash a card for `FLASH_MS` and restart the CSS `mss-arrival-ring` even
+   * when the same node is targeted twice in a row: drop the class for one
+   * animation frame so the browser replays the keyframes.
+   */
+  const pulseNode = useCallback((nodeId: string) => {
+    if (flashTimer.current !== null) {
+      window.clearTimeout(flashTimer.current);
+      flashTimer.current = null;
+    }
+    if (flashRaf.current !== null) {
+      cancelAnimationFrame(flashRaf.current);
+    }
+    setFlashNodeId(null);
+    flashRaf.current = requestAnimationFrame(() => {
+      flashRaf.current = null;
+      setFlashNodeId(nodeId);
+      flashTimer.current = window.setTimeout(() => {
+        setFlashNodeId(null);
+        flashTimer.current = null;
+      }, FLASH_MS);
+    });
+  }, []);
+
+  /**
+   * Undo/Redo arrival cue from App: ring the beat restored/reapplied by the
+   * last history step (matched by beat uid, falling back to node id).
+   */
+  useEffect(() => {
+    if (!arrivalBeat) {
+      return;
+    }
+    const hit = graphNodesRef.current.find((node) => {
+      const data = node.data as StudioNodeData;
+      return (
+        data.beatUid === arrivalBeat.uid ||
+        node.id === arrivalBeat.uid ||
+        data.lastBeatUid === arrivalBeat.uid ||
+        Boolean(data.beats?.some((row) => row.uid === arrivalBeat.uid))
+      );
+    });
+    if (!hit) {
+      return;
+    }
+    setActiveNodeId(hit.id);
+    pulseNode(hit.id);
+  }, [arrivalBeat, pulseNode]);
 
   /**
    * TOC navigation: pan + zoom the camera onto a card, ring it for a moment and
@@ -514,19 +603,12 @@ function WhiteboardCanvasInner({
       void setCenter(
         spec.position.x + spec.width / 2,
         spec.position.y + spec.height / 2,
-        { zoom, duration: 350 }
+        { zoom, duration: prefersReducedMotion() ? 0 : 320 }
       );
       setActiveNodeId(nodeId);
-      setFlashNodeId(nodeId);
-      if (flashTimer.current !== null) {
-        window.clearTimeout(flashTimer.current);
-      }
-      flashTimer.current = window.setTimeout(() => {
-        setFlashNodeId(null);
-        flashTimer.current = null;
-      }, FLASH_MS);
+      pulseNode(nodeId);
     },
-    [collapsedSections, graph.nodes, getZoom, setCenter]
+    [collapsedSections, graph.nodes, getZoom, setCenter, pulseNode]
   );
 
   /** Keeps the outline honest when the writer pans or picks a card by hand. */
@@ -1004,25 +1086,44 @@ function WhiteboardCanvasInner({
   );
 
   const { nodes, edges } = useMemo(() => {
-    const decorated: Node<StudioNodeData>[] = graph.nodes.map((spec) => ({
-      id: spec.id,
-      type: spec.type,
-      position: manualPositions[spec.id] ?? spec.position,
-      selected: selectedIdSet.has(spec.id),
-      // The layout engine measured this card, so the DOM gets exactly that box.
-      // Nothing can grow past its reserved footprint (cards clip), which is what
-      // keeps the anti-spaghetti guarantee true on screen, not just in theory.
-      width: spec.width,
-      height: spec.height,
-      draggable: true,
-      // Pure display data. Editing/view callbacks arrive through
-      // WhiteboardActionsContext, so a handler identity change no longer
-      // churns every node object.
-      data: {
-        ...spec.data,
-        isHighlighted: flashNodeId === spec.id,
-      },
-    }));
+    const dataCache = nodeDataCacheRef.current;
+    const seenNodeIds = new Set<string>();
+    const decorated: Node<StudioNodeData>[] = graph.nodes.map((spec) => {
+      seenNodeIds.add(spec.id);
+      const highlighted = flashNodeId === spec.id;
+      const sig = JSON.stringify(spec.data);
+      const cached = dataCache.get(spec.id);
+      let data: StudioNodeData;
+      if (cached && cached.sig === sig && cached.data.isHighlighted === highlighted) {
+        data = cached.data;
+      } else {
+        data = { ...spec.data, isHighlighted: highlighted };
+        dataCache.set(spec.id, { sig, data });
+      }
+      return {
+        id: spec.id,
+        type: spec.type,
+        position: manualPositions[spec.id] ?? spec.position,
+        selected: selectedIdSet.has(spec.id),
+        // The layout engine measured this card, so the DOM gets exactly that box.
+        // Nothing can grow past its reserved footprint (cards clip), which is what
+        // keeps the anti-spaghetti guarantee true on screen, not just in theory.
+        width: spec.width,
+        height: spec.height,
+        // Lasso/manual arrangement: cards stay draggable and their drops are
+        // remembered per file in `manualPositions` (App-owned, history-aware).
+        draggable: true,
+        // Pure display data. Editing/view callbacks arrive through
+        // WhiteboardActionsContext, so a handler identity change no longer
+        // churns every node object.
+        data,
+      };
+    });
+    for (const id of dataCache.keys()) {
+      if (!seenNodeIds.has(id)) {
+        dataCache.delete(id);
+      }
+    }
 
     const STAGED_W = 280;
     const STAGED_H = 170;
@@ -1068,19 +1169,12 @@ function WhiteboardCanvasInner({
 
     const nodesById = new Map(graph.nodes.map((spec) => [spec.id, spec]));
 
+    const edgeDataCache = edgeDataCacheRef.current;
+    const seenEdgeIds = new Set<string>();
     const mappedEdges: Edge<TransitionEdgeData>[] = graph.edges.map(
-      (spec: CanvasEdgeSpec) => ({
-        id: spec.id,
-        source: spec.source,
-        target: spec.target,
-        ...(spec.sourceHandle ? { sourceHandle: spec.sourceHandle } : {}),
-        ...(spec.targetHandle ? { targetHandle: spec.targetHandle } : {}),
-        type: "transition",
-        // Wire selection lives here (not in React Flow state) because the
-        // edge list is pure CST projection: Backspace/Delete and the × badge
-        // both route through `disconnectWire` and rebuild from the AST.
-        selected: spec.id === selectedWireId,
-        data: {
+      (spec: CanvasEdgeSpec) => {
+        seenEdgeIds.add(spec.id);
+        const rawData: TransitionEdgeData = {
           ...(spec.pillKind ? { pillKind: spec.pillKind } : {}),
           ...(spec.pillText ? { pillText: spec.pillText } : {}),
           ...(spec.isConvergence ? { isConvergence: true } : {}),
@@ -1097,9 +1191,36 @@ function WhiteboardCanvasInner({
           nodesById.get(spec.target)?.type === "end_terminal"
             ? { canDisconnect: true }
             : {}),
-        },
-      })
+        };
+        const sig = JSON.stringify(rawData);
+        const cached = edgeDataCache.get(spec.id);
+        let data: TransitionEdgeData;
+        if (cached && cached.sig === sig) {
+          data = cached.data;
+        } else {
+          data = rawData;
+          edgeDataCache.set(spec.id, { sig, data });
+        }
+        return {
+          id: spec.id,
+          source: spec.source,
+          target: spec.target,
+          ...(spec.sourceHandle ? { sourceHandle: spec.sourceHandle } : {}),
+          ...(spec.targetHandle ? { targetHandle: spec.targetHandle } : {}),
+          type: "transition",
+          // Wire selection lives here (not in React Flow state) because the
+          // edge list is pure CST projection: Backspace/Delete and the × badge
+          // both route through `disconnectWire` and rebuild from the AST.
+          selected: spec.id === selectedWireId,
+          data,
+        };
+      }
     );
+    for (const id of edgeDataCache.keys()) {
+      if (!seenEdgeIds.has(id)) {
+        edgeDataCache.delete(id);
+      }
+    }
 
     return {
       nodes: [
@@ -1262,7 +1383,7 @@ function WhiteboardCanvasInner({
   }, [zoomTo, getZoom]);
 
   const handleFit = useCallback(() => {
-    frameGraph(420);
+    frameGraph(320);
   }, [frameGraph]);
 
   const isPanning = toolMode === "pan" || spacePressed;
@@ -1387,30 +1508,33 @@ function WhiteboardCanvasInner({
         />
       )}
 
-      {pendingDrop && (
-        <FunctionParamConfigurator
-          fn={pendingDrop.fn}
-          initialArgs={pendingDrop.args}
-          position={{
-            left: Math.max(8, Math.min(pendingDrop.x, 420)),
-            top: Math.max(8, Math.min(pendingDrop.y, 260)),
-          }}
-          onCancel={() => setPendingDrop(null)}
-          onConfirm={(callExpression) => {
-            if (pendingDrop.mode === "replace") {
-              beatActions.replaceFunction(pendingDrop.nodeId, callExpression);
-            } else {
-              beatActions.spliceFunction(
-                pendingDrop.nodeId,
-                pendingDrop.fn,
-                callExpression,
-                pendingDrop.position
-              );
-            }
-            setPendingDrop(null);
-          }}
-        />
-      )}
+      <AnimatePresence>
+        {pendingDrop && (
+          <FunctionParamConfigurator
+            key="function-param-configurator"
+            fn={pendingDrop.fn}
+            initialArgs={pendingDrop.args}
+            position={{
+              left: Math.max(8, Math.min(pendingDrop.x, 420)),
+              top: Math.max(8, Math.min(pendingDrop.y, 260)),
+            }}
+            onCancel={() => setPendingDrop(null)}
+            onConfirm={(callExpression) => {
+              if (pendingDrop.mode === "replace") {
+                beatActions.replaceFunction(pendingDrop.nodeId, callExpression);
+              } else {
+                beatActions.spliceFunction(
+                  pendingDrop.nodeId,
+                  pendingDrop.fn,
+                  callExpression,
+                  pendingDrop.position
+                );
+              }
+              setPendingDrop(null);
+            }}
+          />
+        )}
+      </AnimatePresence>
 
       {/*
         Left rail: the GAME FUNCTIONS tray on top and the scrollable table of
@@ -1418,43 +1542,63 @@ function WhiteboardCanvasInner({
         always has navigation in the same place. On narrow canvases it collapses
         to a chip so it never sits on top of the dialogue cards.
       */}
-      {railNarrow && !railForced ? (
-        <button
-          type="button"
-          data-testid="mss-rail-toggle"
-          aria-label="Show tools and contents"
-          onClick={() => setRailForced(true)}
-          className="mss-pill absolute left-4 top-4 z-20 px-2.5 py-1 text-xs font-medium"
-        >
-          ☰ Tools & Contents
-        </button>
-      ) : (
-        <div className="pointer-events-none absolute left-4 top-4 z-20 flex w-[300px] max-w-[calc(100vw-3rem)] flex-col gap-2 [&>*]:pointer-events-auto">
-          {railNarrow && (
-            <button
-              type="button"
-              data-testid="mss-rail-close"
-              aria-label="Hide tools and contents"
-              onClick={() => setRailForced(false)}
-              className="mss-pill self-start px-2 py-0.5 text-[11px]"
-            >
-              ✕ Hide panels
-            </button>
-          )}
-          <GameFunctionsDock
-            inline
-            functions={reflectedFunctions}
-            stateSingletons={stateSingletons}
-            onDragStartFunction={() => undefined}
-          />
-          <TableOfContentsPanel
-            sections={tocSections}
-            activeNodeId={activeNodeId}
-            isSectionExpanded={(sectionUid) => !collapsedSections.has(sectionUid)}
-            onSelect={handleTocSelect}
-          />
-        </div>
-      )}
+      <AnimatePresence initial={false} mode="wait">
+        {railNarrow && !railForced ? (
+          <m.button
+            key="rail-collapsed"
+            type="button"
+            data-testid="mss-rail-toggle"
+            aria-label="Show tools and contents"
+            onClick={() => setRailForced(true)}
+            variants={PANEL_LEFT_VARIANTS}
+            initial="initial"
+            animate="animate"
+            exit="exit"
+            transition={DRAWER_TRANSITION}
+            whileHover={HOVER_LIFT}
+            whileTap={TAP_DETENT}
+            className="mss-pill absolute left-4 top-4 z-20 px-2.5 py-1 text-xs font-medium"
+          >
+            ☰ Tools & Contents
+          </m.button>
+        ) : (
+          <m.div
+            key="rail-expanded"
+            variants={PANEL_LEFT_VARIANTS}
+            initial="initial"
+            animate="animate"
+            exit="exit"
+            transition={DRAWER_TRANSITION}
+            className="pointer-events-none absolute left-4 top-4 z-20 flex w-[300px] max-w-[calc(100vw-3rem)] flex-col gap-2 [&>*]:pointer-events-auto"
+          >
+            {railNarrow && (
+              <m.button
+                type="button"
+                data-testid="mss-rail-close"
+                aria-label="Hide tools and contents"
+                onClick={() => setRailForced(false)}
+                whileTap={TAP_DETENT}
+                transition={SPRING_TACTILE}
+                className="mss-pill self-start px-2 py-0.5 text-[11px]"
+              >
+                ✕ Hide panels
+              </m.button>
+            )}
+            <GameFunctionsDock
+              inline
+              functions={reflectedFunctions}
+              stateSingletons={stateSingletons}
+              onDragStartFunction={() => undefined}
+            />
+            <TableOfContentsPanel
+              sections={tocSections}
+              activeNodeId={activeNodeId}
+              isSectionExpanded={(sectionUid) => !collapsedSections.has(sectionUid)}
+              onSelect={handleTocSelect}
+            />
+          </m.div>
+        )}
+      </AnimatePresence>
 
       <ReactFlow
         nodes={nodes}
@@ -1572,7 +1716,9 @@ function WhiteboardCanvasInner({
         onZoomIn={handleZoomIn}
         onZoomOut={handleZoomOut}
         onFitView={handleFit}
-        onResetZoom={() => void zoomTo(1, { duration: 200 })}
+        onResetZoom={() =>
+          void zoomTo(1, { duration: prefersReducedMotion() ? 0 : 200 })
+        }
       />
 
       {/* Floating Bottom Canvas Dock */}
@@ -1583,13 +1729,16 @@ function WhiteboardCanvasInner({
           color: "var(--mss-ink)",
         }}
       >
-        <button
+        <m.button
           type="button"
           aria-label="Select tool"
           data-testid="mss-tool-select"
           title="Click or press V again to cycle Box / Lasso"
           onClick={handleSelectToolClick}
-          className="mss-pill inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium transition-transform duration-150 active:scale-95"
+          whileHover={HOVER_LIFT}
+          whileTap={TAP_DETENT}
+          transition={SPRING_TACTILE}
+          className="mss-pill inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium"
           style={
             toolMode === "select"
               ? { background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }
@@ -1638,12 +1787,15 @@ function WhiteboardCanvasInner({
               }`}
             />
           </span>
-        </button>
-        <button
+        </m.button>
+        <m.button
           type="button"
           aria-label="Pan tool"
           onClick={() => setToolMode("pan")}
-          className="mss-pill px-2.5 py-1 text-xs font-medium transition-transform duration-150 active:scale-95"
+          whileHover={HOVER_LIFT}
+          whileTap={TAP_DETENT}
+          transition={SPRING_TACTILE}
+          className="mss-pill px-2.5 py-1 text-xs font-medium"
           style={
             toolMode === "pan"
               ? { background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }
@@ -1651,16 +1803,19 @@ function WhiteboardCanvasInner({
           }
         >
           Pan (H)
-        </button>
-        <button
+        </m.button>
+        <m.button
           type="button"
           aria-label="Fit dialogue tree to view"
           onClick={handleFit}
+          whileHover={HOVER_LIFT}
+          whileTap={TAP_DETENT}
+          transition={SPRING_TACTILE}
           className="mss-pill px-2.5 py-1 text-xs font-medium"
         >
           ⤢ Fit View
-        </button>
-        <button
+        </m.button>
+        <m.button
           type="button"
           aria-label="Tidy dialogue tree layout"
           title="Re-apply the deterministic tree layout and frame it"
@@ -1672,29 +1827,41 @@ function WhiteboardCanvasInner({
               requestAnimationFrame(() => frameGraph())
             );
           }}
+          whileHover={HOVER_LIFT}
+          whileTap={TAP_DETENT}
+          transition={SPRING_TACTILE}
           className="mss-pill px-2.5 py-1 text-xs font-medium"
         >
           ✦ Tidy Layout
-        </button>
-        <button
+        </m.button>
+        <m.button
           type="button"
           aria-label="Expand all sections"
           onClick={() => setCollapsedSections(new Set())}
+          whileHover={HOVER_LIFT}
+          whileTap={TAP_DETENT}
+          transition={SPRING_TACTILE}
           className="mss-pill px-2.5 py-1 text-xs font-medium"
         >
           ⤵ Expand All
-        </button>
-        <button
+        </m.button>
+        <m.button
           type="button"
           aria-label="Add sticky note"
           onClick={handleAddSticky}
+          whileHover={HOVER_LIFT}
+          whileTap={TAP_DETENT}
+          transition={SPRING_TACTILE}
           className="mss-pill px-2.5 py-1 text-xs font-medium"
         >
           📝 Sticky Note
-        </button>
-        <button
+        </m.button>
+        <m.button
           type="button"
           onClick={onTestStoryLogic}
+          whileHover={HOVER_LIFT}
+          whileTap={TAP_DETENT}
+          transition={SPRING_TACTILE}
           className="mss-pill px-3 py-1 text-xs font-semibold"
           style={{
             background: "var(--mss-pill-pos-bg)",
@@ -1702,7 +1869,7 @@ function WhiteboardCanvasInner({
           }}
         >
           ▶ Test Story Logic
-        </button>
+        </m.button>
       </div>
 
       {stagedNodes.length > 0 && (

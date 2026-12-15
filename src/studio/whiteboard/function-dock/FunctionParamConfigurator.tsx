@@ -1,5 +1,12 @@
 import { useMemo, useState } from "react";
+import { m } from "motion/react";
 import type { ReflectedFunction } from "@core/ast/schema-contract";
+import {
+  POPOVER_TRANSITION,
+  POPOVER_VARIANTS,
+  SPRING_TACTILE,
+  TAP_DETENT,
+} from "../../ui/motion-tokens";
 import {
   buildCallExpression,
   buildParamEditor,
@@ -80,8 +87,13 @@ export function FunctionParamConfigurator({
   );
 
   return (
-    <div
+    <m.div
       data-testid="mss-param-configurator"
+      variants={POPOVER_VARIANTS}
+      initial="initial"
+      animate="animate"
+      exit="exit"
+      transition={POPOVER_TRANSITION}
       className="mss-frosted absolute z-40 w-[320px] rounded-xl border p-3 text-xs shadow-2xl"
       style={{
         ...(position ?? { left: "50%", top: 96 }),
@@ -102,14 +114,16 @@ export function FunctionParamConfigurator({
             </div>
           )}
         </div>
-        <button
+        <m.button
           type="button"
           aria-label="Cancel function parameters"
           onClick={onCancel}
+          whileTap={TAP_DETENT}
+          transition={SPRING_TACTILE}
           className="shrink-0 rounded px-1 font-bold opacity-60 hover:opacity-100"
         >
           ×
-        </button>
+        </m.button>
       </div>
 
       {params.length === 0 && (
@@ -198,15 +212,17 @@ export function FunctionParamConfigurator({
                 {p.editor.suggestions.length > 0 && (
                   <div className="flex flex-wrap gap-1">
                     {p.editor.suggestions.slice(0, 8).map((s) => (
-                      <button
+                      <m.button
                         key={s}
                         type="button"
                         onClick={() => patch(index, { value: s })}
+                        whileTap={TAP_DETENT}
+                        transition={SPRING_TACTILE}
                         className="mss-pill rounded-full border px-2 py-0.5 text-[10px]"
                         style={{ borderColor: "var(--mss-border)" }}
                       >
                         {s}
-                      </button>
+                      </m.button>
                     ))}
                   </div>
                 )}
@@ -225,24 +241,28 @@ export function FunctionParamConfigurator({
       </div>
 
       <div className="mt-2 flex items-center justify-end gap-2">
-        <button
+        <m.button
           type="button"
           onClick={onCancel}
+          whileTap={TAP_DETENT}
+          transition={SPRING_TACTILE}
           className="rounded-lg border px-2.5 py-1"
           style={{ borderColor: "var(--mss-border)" }}
         >
           Cancel
-        </button>
-        <button
+        </m.button>
+        <m.button
           type="button"
           data-testid="mss-param-confirm"
           onClick={() => onConfirm(callExpression)}
+          whileTap={TAP_DETENT}
+          transition={SPRING_TACTILE}
           className="mss-pill px-3 py-1 font-semibold"
           style={{ background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }}
         >
           Insert do line
-        </button>
+        </m.button>
       </div>
-    </div>
+    </m.div>
   );
 }

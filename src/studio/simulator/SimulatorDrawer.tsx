@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { AnimatePresence, m } from "motion/react";
 import type { ScriptFileAST } from "@core/ast/narrative-ast";
 import type { ReflectedApiContract } from "@core/ast/schema-contract";
 import {
@@ -6,6 +7,12 @@ import {
   evaluateCondition,
   type SimulationState,
 } from "@core/simulator/state-simulator";
+import {
+  DRAWER_RIGHT_VARIANTS,
+  DRAWER_TRANSITION,
+  SPRING_TACTILE,
+  TAP_DETENT,
+} from "../ui/motion-tokens";
 
 export interface SimulatorDrawerProps {
   isOpen: boolean;
@@ -35,13 +42,17 @@ export function SimulatorDrawer({
     [vars, flags]
   );
 
-  if (!isOpen || !file) {
-    return null;
-  }
-
   return (
-    <aside
-      className="flex h-full w-[380px] shrink-0 flex-col border-l shadow-xl"
+    <AnimatePresence>
+      {isOpen && file && (
+    <m.aside
+      key="simulator-drawer"
+      variants={DRAWER_RIGHT_VARIANTS}
+      initial="initial"
+      animate="animate"
+      exit="exit"
+      transition={DRAWER_TRANSITION}
+      className="flex h-full w-[380px] shrink-0 flex-col overflow-hidden border-l shadow-xl"
       style={{
         background: "var(--mss-card-bg)",
         borderColor: "var(--mss-border)",
@@ -53,14 +64,16 @@ export function SimulatorDrawer({
         style={{ borderColor: "var(--mss-border)" }}
       >
         <h3 className="text-sm font-semibold">▶ Interactive Logic Simulator</h3>
-        <button
+        <m.button
           type="button"
           onClick={onClose}
+          whileTap={TAP_DETENT}
+          transition={SPRING_TACTILE}
           className="rounded border px-2 py-0.5 text-xs"
           style={{ borderColor: "var(--mss-border)" }}
         >
           ✕
-        </button>
+        </m.button>
       </div>
 
       <div
@@ -170,6 +183,8 @@ export function SimulatorDrawer({
           </div>
         ))}
       </div>
-    </aside>
+    </m.aside>
+      )}
+    </AnimatePresence>
   );
 }

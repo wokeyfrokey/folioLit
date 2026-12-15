@@ -26,7 +26,7 @@ export const TitleNode = React.memo(function TitleNode({
       data-testid="mss-section-header"
       data-section-title={String(data.title ?? data.label ?? "")}
       className={`h-full w-full cursor-pointer rounded-xl border px-4 py-2.5 shadow-sm ${
-        data.isHighlighted ? "ring-2 ring-indigo-500" : ""
+        data.isHighlighted ? "mss-arrival-ring ring-2 ring-indigo-500" : ""
       }`}
       style={{
         ...baseCardStyle,
@@ -162,7 +162,7 @@ export const FunctionNode = React.memo(function FunctionNode({
     <div
       data-beat-uid={beatUid}
       className={`flex h-full w-full items-center gap-1.5 overflow-visible rounded-xl border px-3 py-2 shadow-sm ${
-        data.isHighlighted ? "ring-2 ring-indigo-500" : ""
+        data.isHighlighted ? "mss-arrival-ring ring-2 ring-indigo-500" : ""
       }`}
       style={baseCardStyle}
     >
@@ -248,7 +248,7 @@ export const PortalNode = React.memo(function PortalNode({
     <div
       data-beat-uid={beatUid}
       className={`flex h-full w-full flex-col justify-center gap-1 overflow-visible rounded-xl border px-3 py-2 shadow-sm ${
-        data.isHighlighted ? "ring-2 ring-indigo-500" : ""
+        data.isHighlighted ? "mss-arrival-ring ring-2 ring-indigo-500" : ""
       }`}
       style={{
         ...baseCardStyle,
@@ -369,7 +369,7 @@ export const EndTerminalNode = React.memo(function EndTerminalNode({
       data-beat-uid={beatUid}
       data-testid="mss-end-terminal"
       className={`mss-pill flex h-full w-full items-center justify-center gap-1.5 border px-3.5 py-1.5 text-xs font-bold shadow-sm ${
-        data.isHighlighted ? "ring-2 ring-indigo-500" : ""
+        data.isHighlighted ? "mss-arrival-ring ring-2 ring-indigo-500" : ""
       }`}
       style={{
         background: "var(--mss-pill-neg-bg)",
@@ -428,7 +428,7 @@ export const CommentNode = React.memo(function CommentNode({
       data-beat-uid={beatUid}
       className={`flex h-full w-full items-center gap-1 overflow-hidden rounded-lg border px-2.5 py-1 text-[11px] shadow-sm ${
         isMistake ? "font-semibold not-italic" : "border-dashed italic"
-      } ${data.isHighlighted ? "ring-2 ring-indigo-500" : ""}`}
+      } ${data.isHighlighted ? "mss-arrival-ring ring-2 ring-indigo-500" : ""}`}
       style={
         isMistake
           ? {
@@ -515,7 +515,7 @@ export const RawBlockNode = React.memo(function RawBlockNode({
     <div
       data-beat-uid={beatUid}
       className={`h-full w-full overflow-hidden rounded-xl border p-2.5 font-mono text-[11px] shadow-sm ${
-        data.isHighlighted ? "ring-2 ring-indigo-500" : ""
+        data.isHighlighted ? "mss-arrival-ring ring-2 ring-indigo-500" : ""
       }`}
       style={baseCardStyle}
     >

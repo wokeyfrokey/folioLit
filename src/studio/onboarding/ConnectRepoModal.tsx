@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, m } from "motion/react";
 import { getAuthPalette } from "../theme/accents";
 import { useStudioTheme } from "../theme/ThemeProvider";
+import { MODAL_TRANSITION, MODAL_VARIANTS } from "../ui/motion-tokens";
 import type { NarrativeProjectAST } from "@core/ast/narrative-ast";
 import type { ProjectSchema } from "@core/ast/schema-contract";
 import type { AccessibleRepoSummary, RepositorySession } from "@core/ports/repository-driver.port";
@@ -335,10 +337,6 @@ export function ConnectRepoModal({
     );
   }, [accessibleRepos, repoSearch]);
 
-  if (!isOpen) {
-    return null;
-  }
-
   const handleSandbox = () => {
     const project = createSandboxProject();
     onConnected({
@@ -397,11 +395,24 @@ export function ConnectRepoModal({
   };
 
   return (
-    <div
+    <AnimatePresence>
+      {isOpen && (
+    <m.div
+      key="connect-repo-backdrop"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.18 }}
       className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-3 sm:p-4"
       style={{ background: "rgba(15, 23, 42, 0.45)", backdropFilter: "blur(6px)" }}
     >
-      <div
+      <m.div
+        key="connect-repo-card"
+        variants={MODAL_VARIANTS}
+        initial="initial"
+        animate="animate"
+        exit="exit"
+        transition={MODAL_TRANSITION}
         className="w-full max-w-md rounded-2xl border p-4 shadow-2xl sm:p-6"
         style={{
           background: "var(--mss-card-bg)",
@@ -733,7 +744,9 @@ export function ConnectRepoModal({
             </div>
           </form>
         )}
-      </div>
-    </div>
+      </m.div>
+    </m.div>
+      )}
+    </AnimatePresence>
   );
 }

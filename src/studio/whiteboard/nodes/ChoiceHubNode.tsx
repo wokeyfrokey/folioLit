@@ -99,7 +99,7 @@ export const ChoiceHubNode = React.memo(function ChoiceHubNode({
       data-beat-uid={hubUid}
       data-testid="mss-choice-hub"
       className={`h-full w-full overflow-visible rounded-xl border p-3 shadow-sm ${
-        data.isHighlighted ? "ring-2 ring-indigo-500" : ""
+        data.isHighlighted ? "mss-arrival-ring ring-2 ring-indigo-500" : ""
       }`}
       style={baseCardStyle}
     >

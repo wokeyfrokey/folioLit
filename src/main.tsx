@@ -1,5 +1,6 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { LazyMotion, MotionConfig, domAnimation } from "motion/react";
 import "@drivers/dialects/godot-nathan-hoad/index";
 import {
   createGitHubOctokitDriver,
@@ -60,7 +61,16 @@ const rootEl = document.getElementById("root");
 if (rootEl) {
   createRoot(rootEl).render(
     <StrictMode>
-      <App />
+      {/*
+        Motion system: domAnimation-only LazyMotion in `strict` mode (any
+        accidental `motion.*` import throws instead of silently pulling the
+        full 34 kB bundle) + user-level reduced-motion respect.
+      */}
+      <LazyMotion features={domAnimation} strict>
+        <MotionConfig reducedMotion="user">
+          <App />
+        </MotionConfig>
+      </LazyMotion>
     </StrictMode>
   );
   try {

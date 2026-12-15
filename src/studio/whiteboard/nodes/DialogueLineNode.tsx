@@ -17,8 +17,17 @@
  */
 import React, { useEffect, useRef, useState } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
+import { AnimatePresence, m } from "motion/react";
 import type { DialogueBeatRow } from "../canvas-graph";
 import { dialogueProseRows } from "../canvas-graph";
+import {
+  HOVER_LIFT,
+  ROW_TRANSITION,
+  ROW_VARIANTS,
+  SPRING_GENTLE,
+  SPRING_TACTILE,
+  TAP_DETENT,
+} from "../../ui/motion-tokens";
 import { useWhiteboardActions } from "../WhiteboardActionsContext";
 import { SocketTargetHandle } from "./SocketTargetHandle";
 import type { StudioNode } from "./node-types";
@@ -131,7 +140,7 @@ const DialogueRow = React.memo(function DialogueRow({
           Detach
         </button>
         {showRemove && (
-          <button
+          <m.button
             type="button"
             aria-label="Remove dialogue line"
             title="Remove this line (and nothing else)"
@@ -141,6 +150,9 @@ const DialogueRow = React.memo(function DialogueRow({
               mutations.removeDialogueLine(row.uid);
             }}
             onMouseDown={(e) => e.stopPropagation()}
+            whileHover={HOVER_LIFT}
+            whileTap={TAP_DETENT}
+            transition={SPRING_TACTILE}
             className="shrink-0 rounded-full border px-1.5 text-[10px] font-bold leading-4"
             style={{
               borderColor: "var(--mss-border)",
@@ -148,7 +160,7 @@ const DialogueRow = React.memo(function DialogueRow({
             }}
           >
             −
-          </button>
+          </m.button>
         )}
       </div>
 
@@ -180,24 +192,26 @@ const DialogueRow = React.memo(function DialogueRow({
               style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink-muted)" }}
             >
               #{tag}
-              <button
+              <m.button
                 type="button"
                 aria-label={`Remove tag ${key}`}
                 onClick={(e) => {
                   e.stopPropagation();
                   mutations.removeBeatTag(row.uid, key);
                 }}
+                whileTap={TAP_DETENT}
+                transition={SPRING_TACTILE}
                 className="opacity-40 hover:opacity-100"
                 style={{ color: "var(--mss-danger, #E11D48)" }}
               >
                 ×
-              </button>
+              </m.button>
             </span>
           );
         })}
 
         {tagDraftValue === null ? (
-          <button
+          <m.button
             type="button"
             aria-label="Add tag"
             title="Add a [#tag] or [#tag:value] tag"
@@ -205,11 +219,14 @@ const DialogueRow = React.memo(function DialogueRow({
               e.stopPropagation();
               onStartTag();
             }}
+            whileHover={HOVER_LIFT}
+            whileTap={TAP_DETENT}
+            transition={SPRING_TACTILE}
             className="mss-pill border px-1.5 py-0.5 text-[9px] font-semibold"
             style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink-muted)" }}
           >
             + Tag
-          </button>
+          </m.button>
         ) : (
           <input
             type="text"
@@ -297,7 +314,7 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
       data-dialogue-stack-last={data.lastBeatUid ?? beatUid}
       data-testid="mss-beat-card"
       className={`relative h-full w-full overflow-visible rounded-xl border p-2.5 shadow-sm ${
-        data.isHighlighted ? "ring-2 ring-indigo-500" : ""
+        data.isHighlighted ? "mss-arrival-ring ring-2 ring-indigo-500" : ""
       }`}
       style={baseCardStyle}
     >
@@ -309,71 +326,84 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
         next-line pill) and sockets can protrude without being sliced off.
       */}
       <div className="overflow-hidden rounded-[inherit]">
-        {rows.map((row, index) => (
-        <React.Fragment key={row.uid}>
-          {index > 0 && (
-            <div
-              data-testid="mss-dialogue-divider"
-              aria-hidden={dividerHint === null ? "true" : undefined}
-              title="Drop a GAME FUNCTIONS pill here to splice a call between these lines"
-              onDragOver={(e) => {
-                if (!Array.from(e.dataTransfer.types).includes(FUNCTION_MIME)) {
-                  return;
-                }
-                e.preventDefault();
-                e.stopPropagation();
-                e.dataTransfer.dropEffect = "copy";
-                setDividerHint(row.uid);
-              }}
-              onDragLeave={() => setDividerHint(null)}
-              onDrop={(e) => onDividerDrop(row, e)}
-              className="my-1 flex items-center"
-              style={{ height: 10 }}
+        <AnimatePresence initial={false}>
+          {rows.map((row, index) => (
+            <m.div
+              key={row.uid}
+              data-dialogue-row-wrapper={row.uid}
+              variants={ROW_VARIANTS}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              transition={ROW_TRANSITION}
             >
-              <span
-                className="block w-full border-t border-dashed"
-                style={{
-                  borderColor:
-                    dividerHint === row.uid
-                      ? "var(--mss-cta)"
-                      : "var(--mss-border)",
-                  opacity: dividerHint === row.uid ? 1 : 0.8,
-                }}
-              />
-              {dividerHint === row.uid && (
-                <span className="ml-1 text-[8px] font-bold" style={{ color: "var(--mss-cta)" }}>
-                  ƒ drop
-                </span>
+              {index > 0 && (
+                <m.div
+                  data-testid="mss-dialogue-divider"
+                  aria-hidden={dividerHint === null ? "true" : undefined}
+                  title="Drop a GAME FUNCTIONS pill here to splice a call between these lines"
+                  onDragOver={(e) => {
+                    if (!Array.from(e.dataTransfer.types).includes(FUNCTION_MIME)) {
+                      return;
+                    }
+                    e.preventDefault();
+                    e.stopPropagation();
+                    e.dataTransfer.dropEffect = "copy";
+                    setDividerHint(row.uid);
+                  }}
+                  onDragLeave={() => setDividerHint(null)}
+                  onDrop={(e) => onDividerDrop(row, e)}
+                  animate={{ height: dividerHint === row.uid ? 26 : 10 }}
+                  transition={SPRING_GENTLE}
+                  className={`my-1 flex items-center rounded ${
+                    dividerHint === row.uid ? "mss-divider-breathing" : ""
+                  }`}
+                >
+                  <span
+                    className="block w-full border-t border-dashed"
+                    style={{
+                      borderColor:
+                        dividerHint === row.uid
+                          ? "var(--mss-cta)"
+                          : "var(--mss-border)",
+                      opacity: dividerHint === row.uid ? 1 : 0.8,
+                    }}
+                  />
+                  {dividerHint === row.uid && (
+                    <span className="ml-1 text-[8px] font-bold" style={{ color: "var(--mss-cta)" }}>
+                      ƒ drop
+                    </span>
+                  )}
+                </m.div>
               )}
-            </div>
-          )}
-          <DialogueRow
-            row={row}
-            showRemove={true}
-            tagDraftValue={tagDraft?.uid === row.uid ? tagDraft.value : null}
-            onStartTag={() => setTagDraft({ uid: row.uid, value: "" })}
-            onTagChange={(value) => setTagDraft({ uid: row.uid, value })}
-            onCommitTag={(raw) => {
-              const clean = raw.trim().replace(/^#+/, "").replace(/\]$/, "");
-              setTagDraft(null);
-              if (clean.length === 0) {
-                return;
-              }
-              const colon = clean.indexOf(":");
-              if (colon >= 0) {
-                mutations.addBeatTag(
-                  row.uid,
-                  clean.slice(0, colon).trim(),
-                  clean.slice(colon + 1).trim()
-                );
-              } else {
-                mutations.addBeatTag(row.uid, clean, "");
-              }
-            }}
-            onCancelTag={() => setTagDraft(null)}
-          />
-        </React.Fragment>
-      ))}
+              <DialogueRow
+                row={row}
+                showRemove={true}
+                tagDraftValue={tagDraft?.uid === row.uid ? tagDraft.value : null}
+                onStartTag={() => setTagDraft({ uid: row.uid, value: "" })}
+                onTagChange={(value) => setTagDraft({ uid: row.uid, value })}
+                onCommitTag={(raw) => {
+                  const clean = raw.trim().replace(/^#+/, "").replace(/\]$/, "");
+                  setTagDraft(null);
+                  if (clean.length === 0) {
+                    return;
+                  }
+                  const colon = clean.indexOf(":");
+                  if (colon >= 0) {
+                    mutations.addBeatTag(
+                      row.uid,
+                      clean.slice(0, colon).trim(),
+                      clean.slice(colon + 1).trim()
+                    );
+                  } else {
+                    mutations.addBeatTag(row.uid, clean, "");
+                  }
+                }}
+                onCancelTag={() => setTagDraft(null)}
+              />
+            </m.div>
+          ))}
+        </AnimatePresence>
 
         {/* Invisible spacer: preserves card height while the pill is absolute. */}
         <div className="mt-0.5" style={{ height: 16 }} aria-hidden />
@@ -381,7 +411,7 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
 
       {/* Bottom `+`: appends a real dialogue_line beat after the last row,
           straddling the card's bottom border — fully outside the clipped shell. */}
-      <button
+      <m.button
         type="button"
         aria-label="Append dialogue line"
         title="Append another line to this block"
@@ -390,6 +420,9 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
           e.stopPropagation();
           mutations.appendDialogueLine(anchorUid);
         }}
+        whileHover={HOVER_LIFT}
+        whileTap={TAP_DETENT}
+        transition={SPRING_TACTILE}
         className="nodrag nopan absolute -bottom-3.5 left-1/2 z-20 flex h-5 min-w-[56px] -translate-x-1/2 items-center justify-center rounded-full border px-2 text-[10px] font-bold leading-none shadow-sm"
         style={{
           borderColor: "var(--mss-border)",
@@ -398,9 +431,9 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
         }}
       >
         ＋ next line
-      </button>
+      </m.button>
 
-      <button
+      <m.button
         type="button"
         aria-label="Quick Insert Next Beat"
         title="Quick Insert Next Beat"
@@ -416,6 +449,9 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
             origin: "plus_button",
           });
         }}
+        whileHover={HOVER_LIFT}
+        whileTap={TAP_DETENT}
+        transition={SPRING_TACTILE}
         className="nodrag nopan absolute -right-3.5 bottom-3 z-20 flex h-6 w-6 items-center justify-center rounded-full border text-xs font-bold shadow-sm"
         style={{
           background: "var(--mss-cta)",
@@ -424,7 +460,7 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
         }}
       >
         +
-      </button>
+      </m.button>
 
       <Handle type="source" position={Position.Right} />
     </div>

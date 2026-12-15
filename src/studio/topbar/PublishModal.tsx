@@ -1,4 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { AnimatePresence, m } from "motion/react";
+import {
+  MODAL_TRANSITION,
+  MODAL_VARIANTS,
+  SPRING_TACTILE,
+  TAP_DETENT,
+} from "../ui/motion-tokens";
 import type { NarrativeProjectAST } from "@core/ast/narrative-ast";
 import type { LintDiagnostic, ProjectSchema } from "@core/ast/schema-contract";
 import {
@@ -205,10 +212,6 @@ export function PublishModal({
     [createNewBranch, session]
   );
 
-  if (!isOpen) {
-    return null;
-  }
-
   const fail = (err: unknown) => {
     const conflict = isMergeConflictError(err);
     setIsConflictError(conflict);
@@ -363,11 +366,24 @@ export function PublishModal({
   const activeWorkflow = workflow;
 
   return (
-    <div
+    <AnimatePresence>
+      {isOpen && (
+    <m.div
+      key="publish-modal-backdrop"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.16 }}
       className="fixed inset-0 z-50 flex items-center justify-center p-4"
       style={{ background: "rgba(15, 23, 42, 0.45)", backdropFilter: "blur(6px)" }}
     >
-      <div
+      <m.div
+        key="publish-modal-card"
+        variants={MODAL_VARIANTS}
+        initial="initial"
+        animate="animate"
+        exit="exit"
+        transition={MODAL_TRANSITION}
         className="w-full max-w-2xl rounded-2xl border p-6 shadow-2xl space-y-4"
         style={{
           background: "var(--mss-card-bg)",
@@ -377,9 +393,15 @@ export function PublishModal({
       >
         <div className="flex items-center justify-between">
           <h2 className="text-base font-semibold">Publish to GitHub</h2>
-          <button type="button" onClick={onClose} className="text-xs underline">
+          <m.button
+            type="button"
+            onClick={onClose}
+            whileTap={TAP_DETENT}
+            transition={SPRING_TACTILE}
+            className="text-xs underline"
+          >
             Close
-          </button>
+          </m.button>
         </div>
 
         {pushLockHolder && (
@@ -830,8 +852,10 @@ export function PublishModal({
                     : "Merge Now"}
           </button>
         </div>
-      </div>
-    </div>
+      </m.div>
+    </m.div>
+      )}
+    </AnimatePresence>
   );
 }
 

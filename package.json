@@ -21,6 +21,7 @@
     "@xyflow/react": "^12.4.4",
     "diff": "^7.0.0",
     "lucide-react": "^0.475.0",
+    "motion": "^15.0.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "y-indexeddb": "^9.0.12",
