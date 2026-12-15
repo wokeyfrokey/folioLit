@@ -17,6 +17,7 @@ import {
   deleteChoiceOptionSafely,
   deleteNodeSafely,
   type DeleteTargetResult,
+  type QuickCreateTarget,
 } from "@core/beat-mutations";
 import {
   addBeatTag,
@@ -42,6 +43,7 @@ import {
   createAppendedDialogueBeat,
   createFunctionCallBeat,
   createQuickInsertBeat,
+  createQuickInsertBeatAtTarget,
   type QuickInsertKind,
 } from "./beat-factories";
 
@@ -99,6 +101,12 @@ export interface BeatMutationActions {
 
   /** `+` quick-insert menu on a beat card. */
   quickInsert: (sourceNodeId: string, kind: QuickInsertKind) => void;
+  /** Unified quick-create from `+` button or empty-space wire drop. */
+  quickInsertAtTarget: (
+    target: QuickCreateTarget,
+    kind: QuickInsertKind,
+    onCreated?: (beatUid: string) => void
+  ) => void;
   /** `+` on a choice row: appends a numbered option with its own handle. */
   addChoiceOption: (hubNodeId: string) => void;
   /** `+` on a condition gate: appends an `elif` branch. */
@@ -210,6 +218,22 @@ export function useBeatMutations(
         mutateActiveFile((file) =>
           createQuickInsertBeat(file, sourceNodeId, kind, schema)
         ),
+      quickInsertAtTarget: (target, kind, onCreated) => {
+        let createdUid: string | null = null;
+        mutateActiveFile((file) => {
+          const result = createQuickInsertBeatAtTarget(
+            file,
+            target,
+            kind,
+            schema
+          );
+          createdUid = result.createdBeatUid;
+          return result.file;
+        });
+        if (createdUid && onCreated) {
+          onCreated(createdUid);
+        }
+      },
       addChoiceOption: (hubNodeId) =>
         mutateActiveFile((file) => appendChoiceOption(file, hubNodeId)),
       addConditionBranch: (conditionNodeId) =>

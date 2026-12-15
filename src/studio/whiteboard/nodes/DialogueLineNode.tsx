@@ -245,8 +245,7 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
   id,
   data,
 }: NodeProps<StudioNode>) {
-  const { mutations, requestFunctionDrop } = useWhiteboardActions();
-  const [menuOpen, setMenuOpen] = useState(false);
+  const { mutations, requestFunctionDrop, openQuickCreate } = useWhiteboardActions();
   const [tagDraft, setTagDraft] = useState<{ uid: string; value: string } | null>(
     null
   );
@@ -404,7 +403,15 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
         title="Quick Insert Next Beat"
         onClick={(e) => {
           e.stopPropagation();
-          setMenuOpen((prev) => !prev);
+          const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
+          const lastSpeaker = rows[rows.length - 1]?.speaker || data.speaker || "Dialogue";
+          openQuickCreate({
+            kind: "after_beat",
+            sourceUid: anchorUid,
+            contextLabel: lastSpeaker,
+            screenPosition: { x: rect.right + 8, y: rect.top },
+            origin: "plus_button",
+          });
         }}
         className="nodrag nopan absolute -right-3.5 top-2.5 z-20 flex h-6 w-6 items-center justify-center rounded-full border text-xs font-bold shadow-sm"
         style={{
@@ -415,36 +422,6 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
       >
         +
       </button>
-
-      {menuOpen && (
-        <div
-          className="nodrag nopan absolute right-0 top-10 z-50 w-52 rounded-xl border p-1.5 shadow-xl"
-          style={baseCardStyle}
-        >
-          {(
-            [
-              ["dialogue_line", "💬 Next Dialogue Line"],
-              ["choice_hub", "⑂ Player Choice Branch"],
-              ["condition", "◇ If / Else Condition Gate"],
-              ["function_call", "ƒ Game Function Call"],
-              ["portal_jump", "➔ Jump to Section / File"],
-            ] as const
-          ).map(([kind, label]) => (
-            <button
-              key={kind}
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setMenuOpen(false);
-                mutations.quickInsert(anchorUid, kind);
-              }}
-              className="mss-pill block w-full rounded-lg px-2.5 py-1.5 text-left text-xs hover:opacity-80"
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      )}
 
       <Handle type="source" position={Position.Right} />
     </div>

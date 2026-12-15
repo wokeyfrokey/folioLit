@@ -37,6 +37,9 @@ import {
   type WhiteboardActions,
 } from "./WhiteboardActionsContext";
 import type { BeatMutationActions } from "./useBeatMutations";
+import type { QuickCreateTarget } from "@core/beat-mutations";
+import type { QuickInsertKind } from "./beat-factories";
+import { NodeQuickCreateMenu, type QuickCreateSource } from "./NodeQuickCreateMenu";
 
 export interface WhiteboardCanvasProps {
   activeFile: ScriptFileAST | null;
@@ -438,6 +441,16 @@ function WhiteboardCanvasInner({
     nodeId: string;
     handleId: string | null;
   } | null>(null);
+  const connectingOriginRef = useRef<{
+    nodeId: string;
+    handleId: string | null;
+    handleType: "source" | "target" | null;
+  } | null>(null);
+  const [quickCreateSource, setQuickCreateSource] =
+    useState<QuickCreateSource | null>(null);
+  const [pendingFocusBeatUid, setPendingFocusBeatUid] = useState<string | null>(
+    null
+  );
   /**
    * The selected WIRE. Edges are AST-derived (no `onEdgesChange`), so
    * selection is driven by explicit click handlers and Backspace/Delete is
@@ -689,10 +702,160 @@ function WhiteboardCanvasInner({
     });
   };
 
-  /** Release in empty space = clean cancel: no menu, no edit, nothing wired. */
-  const handleConnectEnd = () => {
+  const resolveQuickCreateTarget = useCallback(
+    (nodeId: string, handleId: string | null): QuickCreateTarget | null => {
+      const node = graphNodesRef.current.find((entry) => entry.id === nodeId);
+      if (!node || node.type === "end_terminal" || node.type === "sticky_note") {
+        return null;
+      }
+      if (handleId?.startsWith("option-") && node.type === "choice_hub") {
+        const optionIndex = Number(handleId.slice("option-".length));
+        const option = node.data.options?.[optionIndex];
+        if (!option) return null;
+        return {
+          kind: "choice_option",
+          hubUid: node.data.beatUid ?? node.id,
+          optionUid: option.optionUid,
+          optionIndex,
+          contextLabel: option.text.trim() || `Option ${optionIndex + 1}`,
+        };
+      }
+      if (handleId?.startsWith("branch-") && node.type === "condition") {
+        const branchIndex = Number(handleId.slice("branch-".length));
+        const branch = node.data.branches?.[branchIndex];
+        if (!branch) return null;
+        const contextLabel =
+          branch.keyword === "else"
+            ? "else"
+            : branch.keyword === "random_weight"
+              ? `%${branch.weightPercent ?? 100}`
+              : `${branch.keyword} ${branch.expr}`.trim();
+        return {
+          kind: "condition_branch",
+          conditionUid: node.data.beatUid ?? node.id,
+          branchIndex,
+          branchKeyword: branch.keyword,
+          conditionExpr: branch.expr,
+          contextLabel,
+        };
+      }
+      const sourceUid =
+        node.type === "title"
+          ? node.id
+          : (node.data.lastBeatUid ?? node.data.beatUid ?? node.id);
+      const contextLabel =
+        node.type === "title"
+          ? `~ ${node.data.title ?? node.data.label}`
+          : (node.data.speaker || node.data.label || "beat");
+      return {
+        kind: "after_beat",
+        sourceUid,
+        contextLabel,
+      };
+    },
+    []
+  );
+
+  /** Release on empty canvas space from a source socket opens NodeQuickCreateMenu. */
+  const handleConnectEnd = useCallback(
+    (
+      event: MouseEvent | TouchEvent,
+      connectionState?: { isValid?: boolean | null; toNode?: unknown }
+    ) => {
+      const origin = connectingOriginRef.current;
+      connectingOriginRef.current = null;
+      setConnectingFrom(null);
+
+      if (!origin || origin.handleType !== "source" || !origin.nodeId) {
+        return;
+      }
+      if (connectionState?.isValid || connectionState?.toNode) {
+        return;
+      }
+      const target = resolveQuickCreateTarget(origin.nodeId, origin.handleId);
+      if (!target) {
+        return;
+      }
+
+      const touch =
+        "changedTouches" in event && event.changedTouches.length > 0
+          ? event.changedTouches[0]
+          : null;
+      const clientX = touch ? touch.clientX : (event as MouseEvent).clientX;
+      const clientY = touch ? touch.clientY : (event as MouseEvent).clientY;
+      const flowPosition = screenToFlowPosition({ x: clientX, y: clientY });
+
+      setQuickCreateSource({
+        ...target,
+        screenPosition: { x: clientX, y: clientY },
+        flowPosition,
+        origin: "wire_drop",
+      });
+    },
+    [resolveQuickCreateTarget, screenToFlowPosition]
+  );
+
+  /** Existing-edge reconnect released on empty space cancels cleanly. */
+  const handleReconnectEnd = useCallback(() => {
+    connectingOriginRef.current = null;
     setConnectingFrom(null);
-  };
+  }, []);
+
+  const handleQuickCreateSelect = useCallback(
+    (kind: QuickInsertKind) => {
+      if (!quickCreateSource) return;
+      const target: QuickCreateTarget =
+        quickCreateSource.kind === "after_beat"
+          ? {
+              kind: "after_beat",
+              sourceUid: quickCreateSource.sourceUid,
+              contextLabel: quickCreateSource.contextLabel,
+            }
+          : quickCreateSource.kind === "choice_option"
+            ? {
+                kind: "choice_option",
+                hubUid: quickCreateSource.hubUid,
+                optionUid: quickCreateSource.optionUid,
+                optionIndex: quickCreateSource.optionIndex,
+                contextLabel: quickCreateSource.contextLabel,
+              }
+            : {
+                kind: "condition_branch",
+                conditionUid: quickCreateSource.conditionUid,
+                branchIndex: quickCreateSource.branchIndex,
+                branchKeyword: quickCreateSource.branchKeyword,
+                conditionExpr: quickCreateSource.conditionExpr,
+                contextLabel: quickCreateSource.contextLabel,
+              };
+
+      setQuickCreateSource(null);
+      beatActions.quickInsertAtTarget(target, kind, (createdUid) => {
+        setPendingFocusBeatUid(createdUid);
+      });
+    },
+    [quickCreateSource, beatActions]
+  );
+
+  useEffect(() => {
+    if (!pendingFocusBeatUid) return;
+    const uid = pendingFocusBeatUid;
+    const frame = requestAnimationFrame(() => {
+      const selector = `[data-beat-uid="${CSS.escape(uid)}"]`;
+      const container = document.querySelector(selector);
+      if (container) {
+        const input =
+          container.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+            'textarea, [data-testid="mss-inline-prose"], .mss-condition-input, [data-testid="mss-inline-option"], [data-testid="mss-inline-function"], [data-testid="mss-inline-jump"], [data-testid="mss-inline-comment"], input[type="text"]'
+          );
+        if (input) {
+          input.focus();
+          input.select();
+        }
+      }
+      setPendingFocusBeatUid(null);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [pendingFocusBeatUid, graph.nodes]);
 
   const disconnectWire = useCallback(
     (edgeId: string) => {
@@ -797,6 +960,7 @@ function WhiteboardCanvasInner({
       jumpPortal: onJumpPortal ?? (() => undefined),
       toggleSection,
       configureFunction,
+      openQuickCreate: setQuickCreateSource,
       requestFunctionDrop,
       connectingFrom,
       deleteNode,
@@ -1334,23 +1498,30 @@ function WhiteboardCanvasInner({
           }
           setActiveNodeId(node.id);
         }}
-        onConnectStart={(_event, params) =>
-          setConnectingFrom({
+        onConnectStart={(_event, params) => {
+          const origin = {
             nodeId: params.nodeId ?? "",
             handleId: params.handleId ? String(params.handleId) : null,
-          })
-        }
+            handleType: params.handleType ?? null,
+          };
+          connectingOriginRef.current = origin;
+          setConnectingFrom({
+            nodeId: origin.nodeId,
+            handleId: origin.handleId,
+          });
+        }}
         onConnectEnd={handleConnectEnd}
         onConnect={handleSocketConnect}
         edgesReconnectable
         onReconnect={handleSocketReconnect}
-        onReconnectStart={(_event, edge) =>
+        onReconnectStart={(_event, edge) => {
+          connectingOriginRef.current = null;
           setConnectingFrom({
             nodeId: edge.source,
             handleId: edge.sourceHandle ?? null,
-          })
-        }
-        onReconnectEnd={handleConnectEnd}
+          });
+        }}
+        onReconnectEnd={handleReconnectEnd}
         isValidConnection={isSocketValid}
         onEdgeClick={(_event, edge) =>
           setSelectedWireId((prev) => (prev === edge.id ? null : edge.id))
@@ -1677,6 +1848,14 @@ function WhiteboardCanvasInner({
             ×
           </button>
         </div>
+      )}
+
+      {quickCreateSource && (
+        <NodeQuickCreateMenu
+          source={quickCreateSource}
+          onSelect={handleQuickCreateSelect}
+          onCancel={() => setQuickCreateSource(null)}
+        />
       )}
     </div>
     </WhiteboardActionsProvider>

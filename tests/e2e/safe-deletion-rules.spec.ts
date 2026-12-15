@@ -53,7 +53,7 @@ test.describe("Scope-aware deletion rules (whiteboard)", () => {
     // Quick-insert a Function Call after a dialogue card and then delete it to verify A -> C splice.
     const firstCard = page.getByTestId("mss-beat-card").first();
     await firstCard.getByRole("button", { name: "Quick Insert Next Beat" }).click();
-    await page.getByRole("button", { name: /Game Function Call/i }).click();
+    await page.getByRole("button", { name: /Game Function/i }).click();
 
     await expect(
       page.getByRole("button", { name: "Delete function call" })
@@ -99,7 +99,7 @@ test.describe("Scope-aware deletion rules (whiteboard)", () => {
     // Insert a portal jump targeting `jas_branch`, then delete `~ jas_branch`.
     const firstCard = page.getByTestId("mss-beat-card").first();
     await firstCard.getByRole("button", { name: "Quick Insert Next Beat" }).click();
-    await page.getByRole("button", { name: /Jump to Section \/ File/i }).click();
+    await page.getByRole("button", { name: /Jump \/ Portal/i }).click();
 
     const jumpInput = page.getByTestId("mss-inline-jump").first();
     await expect(jumpInput).toBeVisible();

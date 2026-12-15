@@ -8,17 +8,19 @@
  */
 import type { BeatNode, ScriptFileAST } from "@core/ast/narrative-ast";
 import type { ProjectSchema, ReflectedFunction } from "@core/ast/schema-contract";
+import { insertBeatAtTarget, type QuickCreateTarget } from "@core/beat-mutations";
 import { splitTopLevelArgs } from "@core/reflection/typed-params";
 import { findBeatInFile, insertBeatAfter } from "./beat-mutations";
 
-/** Beat kinds the `+` quick-insert menu can spawn. */
+/** Beat kinds the unified quick-create menu can spawn. */
 export type QuickInsertKind =
   | "dialogue_line"
   | "choice_hub"
   | "condition"
   | "function_call"
   | "portal_jump"
-  | "end_terminal";
+  | "end_terminal"
+  | "comment_trivia";
 
 /** Counts existing beats of a kind (nested bodies included) for deterministic uids. */
 export function countBeatsOfKind(file: ScriptFileAST, kind: string): number {
@@ -48,13 +50,13 @@ export function countBeatsOfKind(file: ScriptFileAST, kind: string): number {
  * Returns `file` unchanged when the workspace has no schema — the same call
  * used to bail before touching state.
  */
-export function createQuickInsertBeat(
+export function createQuickInsertBeatAtTarget(
   file: ScriptFileAST,
-  sourceNodeId: string,
+  target: QuickCreateTarget,
   kind: QuickInsertKind,
   schema: ProjectSchema | null
-): ScriptFileAST {
-  if (!schema) return file;
+): { file: ScriptFileAST; createdBeatUid: string | null } {
+  if (!schema) return { file, createdBeatUid: null };
 
   const speakers = schema.characters.map((c) => c.speaker);
   const firstVar = schema.apiContract?.variables[0];
@@ -69,7 +71,8 @@ export function createQuickInsertBeat(
     lineEnding: file.lineEnding,
   });
 
-  const sourceBeat = findBeatInFile(file, sourceNodeId);
+  const sourceBeat =
+    target.kind === "after_beat" ? findBeatInFile(file, target.sourceUid) : null;
   const prevSpeaker =
     sourceBeat?.kind === "dialogue_line" ? sourceBeat.speaker : undefined;
   const nextSpeaker =
@@ -136,15 +139,15 @@ export function createQuickInsertBeat(
     const callee = firstFn
       ? `${firstFn.singleton}.${firstFn.name}`
       : "do_action";
-    const rawExpression = `${callee}(${args.join(", ")})`;
+    const rawCall = `do ${callee}(${args.join(", ")})`;
     newBeat = {
       uid,
       kind: "function_call",
       callee,
       args,
-      rawExpression,
-      isSetMutation: true,
-      span: makeSpan(`do ${rawExpression}`),
+      rawExpression: rawCall,
+      isSetMutation: false,
+      span: makeSpan(rawCall),
     };
   } else if (kind === "portal_jump") {
     const targetTitle =
@@ -156,6 +159,14 @@ export function createQuickInsertBeat(
       targetTitle,
       span: makeSpan(`=> ${targetTitle}`),
     };
+  } else if (kind === "comment_trivia") {
+    newBeat = {
+      uid,
+      kind: "comment_trivia",
+      text: "Writer note...",
+      isBlankLine: false,
+      span: makeSpan("# Writer note..."),
+    };
   } else {
     newBeat = {
       uid,
@@ -165,7 +176,25 @@ export function createQuickInsertBeat(
     };
   }
 
-  return insertBeatAfter(file, sourceNodeId, newBeat);
+  const nextFile = insertBeatAtTarget(file, target, newBeat);
+  return {
+    file: nextFile,
+    createdBeatUid: nextFile === file ? null : uid,
+  };
+}
+
+export function createQuickInsertBeat(
+  file: ScriptFileAST,
+  sourceNodeId: string,
+  kind: QuickInsertKind,
+  schema: ProjectSchema | null
+): ScriptFileAST {
+  return createQuickInsertBeatAtTarget(
+    file,
+    { kind: "after_beat", sourceUid: sourceNodeId },
+    kind,
+    schema
+  ).file;
 }
 
 /**

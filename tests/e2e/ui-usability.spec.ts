@@ -69,7 +69,7 @@ test.describe("Master Script Studio — Empirical UI/UX & Usability Audit", () =
     // Click right-edge + handle on DialogueLineNode
     const plusBtn = page.getByTitle("Quick Insert Next Beat").first();
     await plusBtn.click({ timeout: 3000 });
-    await page.getByRole("button", { name: /Player Choice Branch/i }).click();
+    await page.getByRole("button", { name: /Player Choice/i }).click();
 
     const afterInsertCount = await page.locator(".react-flow__node").count();
     expect(afterInsertCount).toBe(initialNodeCount + 1);
@@ -399,7 +399,7 @@ test.describe("Master Script Studio — Empirical UI/UX & Usability Audit", () =
     const plusBtn = page.getByTitle("Quick Insert Next Beat").first();
     await expect(plusBtn).toBeVisible();
     await plusBtn.tap();
-    await page.getByRole("button", { name: /Next Dialogue Line/i }).tap();
+    await page.getByTestId("mss-quick-create-option-dialogue_line").tap();
 
     // A quick-inserted line is a real new beat. If it lands next to another
     // dialogue beat it joins that card as a stacked row (grouping is visual
@@ -421,7 +421,7 @@ test.describe("Master Script Studio — Empirical UI/UX & Usability Audit", () =
     // Insert 4 extra beats via Quick-Insert and verify 0 node-to-node overlaps
     for (let i = 0; i < 3; i++) {
       await page.getByTitle("Quick Insert Next Beat").first().click();
-      await page.getByRole("button", { name: /Next Dialogue Line/i }).click();
+      await page.getByTestId("mss-quick-create-option-dialogue_line").click();
     }
 
     const nodeOverlaps = await page.evaluate(() => {

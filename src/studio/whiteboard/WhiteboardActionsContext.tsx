@@ -11,6 +11,7 @@
 import { createContext, useContext, type ReactNode } from "react";
 import type { BeatNode } from "@core/ast/narrative-ast";
 import type { BeatMutationActions } from "./useBeatMutations";
+import type { QuickCreateSource } from "./NodeQuickCreateMenu";
 
 /** The socket a wire is being dragged from, in canvas-node terms. */
 export interface SocketOrigin {
@@ -38,6 +39,8 @@ export interface WhiteboardActions {
   toggleSection: (sectionUid: string) => void;
   /** Re-open the typed parameter configurator for an existing `do` beat. */
   configureFunction: (nodeId: string) => void;
+  /** Opens the unified NodeQuickCreateMenu anchored to a `+` button or wire drop. */
+  openQuickCreate: (source: QuickCreateSource) => void;
   /**
    * A GAME FUNCTIONS pill was dropped on a wire: parses the drag payload and
    * queues the typed configurator at the drop point, exactly like a block drop.

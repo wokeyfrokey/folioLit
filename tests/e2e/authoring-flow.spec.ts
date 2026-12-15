@@ -252,6 +252,10 @@ test.describe("Studio authoring flow: spawn, inline edit, layout, contents", () 
     await expect(page.locator(".react-flow__connection")).toBeVisible();
     await page.mouse.up();
     await expect(page.locator(".react-flow__connection")).toHaveCount(0);
+    // Releasing on empty space opens the unified NodeQuickCreateMenu; Escape cancels cleanly.
+    await expect(page.getByTestId("mss-quick-create-menu")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("mss-quick-create-menu")).toHaveCount(0);
     await expect(edges).toHaveCount(edgeCount); // nothing wired, nothing cut
     await expect(hub.getByText("⇒ give_token")).toBeVisible(); // slot unchanged
 

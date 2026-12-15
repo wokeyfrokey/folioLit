@@ -923,3 +923,188 @@ export function cloneNodesForStaging(
 
   return items;
 }
+
+/**
+ * Unified creation target shared by the right `+` quick-insert button and
+ * empty-space wire drops from any output socket.
+ */
+export type QuickCreateTarget =
+  | {
+      kind: "after_beat";
+      sourceUid: string;
+      contextLabel?: string;
+    }
+  | {
+      kind: "choice_option";
+      hubUid: string;
+      optionUid: string;
+      optionIndex: number;
+      contextLabel?: string;
+    }
+  | {
+      kind: "condition_branch";
+      conditionUid: string;
+      branchIndex: number;
+      branchKeyword: "if" | "elif" | "else" | "random_weight";
+      conditionExpr?: string;
+      contextLabel?: string;
+    };
+
+/**
+ * Pure CST insertion for all three quick-create targets (`after_beat`,
+ * `choice_option`, and `condition_branch`). Preserves `dirty: false` on all
+ * untouched sibling beats, options, and branches, then rebuilds derived edges.
+ */
+export function insertBeatAtTarget(
+  file: ScriptFileAST,
+  target: QuickCreateTarget,
+  beat: BeatNode
+): ScriptFileAST {
+  let changed = false;
+
+  if (target.kind === "after_beat") {
+    const titleMatch = /^title_(.+)$/.exec(target.sourceUid);
+    if (titleMatch) {
+      const sectionUid = titleMatch[1] ?? "";
+      const sections = file.sections.map((section) => {
+        if (section.uid !== sectionUid) return section;
+        changed = true;
+        return { ...section, body: [beat, ...section.body] };
+      });
+      return changed ? commitCoreMutation(file, sections) : file;
+    }
+
+    const walkAfter = (nodes: readonly BeatNode[]): BeatNode[] => {
+      const next: BeatNode[] = [];
+      for (const node of nodes) {
+        if (node.uid === target.sourceUid) {
+          next.push(node, beat);
+          changed = true;
+          continue;
+        }
+        if (node.kind === "choice_hub") {
+          next.push({
+            ...node,
+            options: node.options.map((option) => ({
+              ...option,
+              body: walkAfter(option.body),
+            })),
+          });
+          continue;
+        }
+        if (node.kind === "condition") {
+          next.push({
+            ...node,
+            branches: node.branches.map((branch) => ({
+              ...branch,
+              body: walkAfter(branch.body),
+            })),
+          });
+          continue;
+        }
+        next.push(node);
+      }
+      return next;
+    };
+
+    const sections = file.sections.map((section) => {
+      const body = walkAfter(section.body);
+      return changed ? { ...section, body } : section;
+    });
+    return changed ? commitCoreMutation(file, sections) : file;
+  }
+
+  if (target.kind === "choice_option") {
+    const walkChoice = (nodes: readonly BeatNode[]): BeatNode[] =>
+      nodes.map((node) => {
+        if (node.kind === "choice_hub" && node.uid === target.hubUid) {
+          const nextOptions = node.options.map((option, idx) => {
+            const matches =
+              option.uid === target.optionUid ||
+              (target.optionUid === "" && idx === target.optionIndex);
+            if (!matches) {
+              return option;
+            }
+            changed = true;
+            const hadInlineJump = option.inlineJumpTarget !== null;
+            return {
+              ...option,
+              inlineJumpTarget: null,
+              span: hadInlineJump ? markSpanDirty(option.span) : option.span,
+              body: [...option.body, beat],
+            };
+          });
+          return changed ? { ...node, options: nextOptions } : node;
+        }
+        if (node.kind === "choice_hub") {
+          return {
+            ...node,
+            options: node.options.map((option) => ({
+              ...option,
+              body: walkChoice(option.body),
+            })),
+          };
+        }
+        if (node.kind === "condition") {
+          return {
+            ...node,
+            branches: node.branches.map((branch) => ({
+              ...branch,
+              body: walkChoice(branch.body),
+            })),
+          };
+        }
+        return node;
+      });
+
+    const sections = file.sections.map((section) => {
+      const body = walkChoice(section.body);
+      return changed ? { ...section, body } : section;
+    });
+    return changed ? commitCoreMutation(file, sections) : file;
+  }
+
+  // target.kind === "condition_branch"
+  const walkCondition = (nodes: readonly BeatNode[]): BeatNode[] =>
+    nodes.map((node) => {
+      if (node.kind === "condition" && node.uid === target.conditionUid) {
+        const nextBranches = node.branches.map((branch, idx) => {
+          if (idx !== target.branchIndex) {
+            return branch;
+          }
+          changed = true;
+          return {
+            ...branch,
+            body: [...branch.body, beat],
+          };
+        });
+        return changed ? { ...node, branches: nextBranches } : node;
+      }
+      if (node.kind === "choice_hub") {
+        return {
+          ...node,
+          options: node.options.map((option) => ({
+            ...option,
+            body: walkCondition(option.body),
+          })),
+        };
+      }
+      if (node.kind === "condition") {
+        return {
+          ...node,
+          branches: node.branches.map((branch) => ({
+            ...branch,
+            body: walkCondition(branch.body),
+          })),
+        };
+      }
+      return node;
+    });
+
+  const sections = file.sections.map((section) => {
+    const body = walkCondition(section.body);
+    return changed ? { ...section, body } : section;
+  });
+  return changed ? commitCoreMutation(file, sections) : file;
+}
+
