@@ -18,6 +18,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import type { DialogueBeatRow } from "../canvas-graph";
+import { dialogueProseRows } from "../canvas-graph";
 import { useWhiteboardActions } from "../WhiteboardActionsContext";
 import { SocketTargetHandle } from "./SocketTargetHandle";
 import type { StudioNode } from "./node-types";
@@ -77,7 +78,9 @@ const DialogueRow = React.memo(function DialogueRow({
     mutations.editExpression(row.uid, next)
   );
   const prose = [row.text, ...row.continuationLines].filter(Boolean).join("\n");
-  const rows = Math.max(2, Math.min(1 + row.continuationLines.length, 4));
+  // Same estimator the layout uses to reserve this row's height: the textarea
+  // shows every line (no scrollbar), and the card already reserved it.
+  const rows = dialogueProseRows(prose);
   const body = useCommitOnLeave(prose, (next) =>
     mutations.editDialogue(row.uid, { text: next })
   );
@@ -413,7 +416,7 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
             origin: "plus_button",
           });
         }}
-        className="nodrag nopan absolute -right-3.5 top-2.5 z-20 flex h-6 w-6 items-center justify-center rounded-full border text-xs font-bold shadow-sm"
+        className="nodrag nopan absolute -right-3.5 bottom-3 z-20 flex h-6 w-6 items-center justify-center rounded-full border text-xs font-bold shadow-sm"
         style={{
           background: "var(--mss-cta)",
           color: "var(--mss-cta-ink)",

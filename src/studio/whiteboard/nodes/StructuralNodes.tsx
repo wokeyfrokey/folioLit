@@ -426,7 +426,7 @@ export const CommentNode = React.memo(function CommentNode({
   return (
     <div
       data-beat-uid={beatUid}
-      className={`flex h-full w-full items-center gap-1 overflow-hidden rounded-lg border px-2.5 py-1.5 text-[11px] shadow-sm ${
+      className={`flex h-full w-full items-center gap-1 overflow-hidden rounded-lg border px-2.5 py-1 text-[11px] shadow-sm ${
         isMistake ? "font-semibold not-italic" : "border-dashed italic"
       } ${data.isHighlighted ? "ring-2 ring-indigo-500" : ""}`}
       style={

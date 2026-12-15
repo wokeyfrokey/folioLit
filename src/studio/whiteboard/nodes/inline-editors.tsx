@@ -134,14 +134,35 @@ export function InlineProse({
   const { value, setValue, flush, cancel } = field;
   const ref = useRef<HTMLTextAreaElement | null>(null);
 
-  // Auto-grow: match the content, but never outgrow the box the layout reserved.
+  // Auto-grow to the FULL content height — dialogue must read at a glance, so
+  // the box never scrolls. The layout engine reserves the same height it grows
+  // to (both use `dialogueProseRows`), and the ResizeObserver re-syncs whenever
+  // the card width changes wrapping (lane reflow, window zoom is transform-only).
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) {
       return;
     }
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, rows * 20 + 8)}px`;
+    const grow = () => {
+      el.style.height = "auto";
+      const next = `${el.scrollHeight}px`;
+      if (el.style.height !== next) {
+        el.style.height = next;
+      }
+    };
+    grow();
+    if (typeof ResizeObserver === "undefined") {
+      return;
+    }
+    let lastWidth = el.clientWidth;
+    const ro = new ResizeObserver(() => {
+      if (el.clientWidth !== lastWidth) {
+        lastWidth = el.clientWidth;
+        grow();
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
   }, [value, rows]);
 
   return (
@@ -173,7 +194,7 @@ export function InlineProse({
           (e.target as HTMLTextAreaElement).blur();
         }
       }}
-      className={`${EDIT_CLASS} mss-inline-prose block w-full resize-none overflow-auto rounded border bg-transparent px-1.5 py-1 text-xs leading-5 outline-none focus:border-current`}
+      className={`${EDIT_CLASS} mss-inline-prose block w-full resize-none overflow-hidden rounded border bg-transparent px-1.5 py-1 text-xs leading-5 outline-none focus:border-current`}
       style={{ borderColor: "var(--mss-border)" }}
     />
   );

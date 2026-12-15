@@ -47,6 +47,34 @@ export interface TransitionEdgeData extends Record<string, unknown> {
 export type StudioEdge = Edge<TransitionEdgeData>;
 
 /**
+ * Cross-branch / convergence wire: a plain bezier between the two handles cuts
+ * straight behind the cards sitting between the lanes. Instead the wire bows
+ * OUT of the source socket first, runs its vertical leg inside the empty gutter
+ * beside its own lane, and only then turns into the target — so the route stays
+ * traceable end to end.
+ */
+function convergencePath(
+  sourceX: number,
+  sourceY: number,
+  targetX: number,
+  targetY: number
+): string {
+  const radius = 14;
+  const drop = targetY >= sourceY ? 1 : -1;
+  // Stay inside the gap beside our own lane (SIBLING_GAP_X is 96), never
+  // overshoot into a neighbouring branch's column.
+  const x = sourceX + Math.min(80, Math.max(40, (targetX - sourceX) * 0.4));
+  return [
+    `M ${sourceX},${sourceY}`,
+    `L ${x - (x > sourceX ? radius : -radius)},${sourceY}`,
+    `Q ${x},${sourceY} ${x},${sourceY + drop * radius}`,
+    `L ${x},${targetY - drop * radius}`,
+    `Q ${x},${targetY} ${x - radius},${targetY}`,
+    `L ${targetX},${targetY}`,
+  ].join(" ");
+}
+
+/**
  * Right-angle route for a long jump: out of the source, down the section's
  * reserved channel column, then into the target header's left handle.
  */
@@ -102,14 +130,20 @@ export const TransitionEdge = React.memo(function TransitionEdge({
         channelX as number,
         (sourceY + targetY) / 2,
       ]
-    : getBezierPath({
-        sourceX,
-        sourceY,
-        sourcePosition,
-        targetX,
-        targetY,
-        targetPosition,
-      });
+    : data?.isConvergence
+      ? [
+          convergencePath(sourceX, sourceY, targetX, targetY),
+          (sourceX + targetX) / 2,
+          (sourceY + targetY) / 2,
+        ]
+      : getBezierPath({
+          sourceX,
+          sourceY,
+          sourcePosition,
+          targetX,
+          targetY,
+          targetPosition,
+        });
 
   const showPill = Boolean(data?.pillKind) && zoom >= 0.45;
   const pillScale = Math.min(1.1, Math.max(0.65, zoom));

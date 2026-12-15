@@ -269,7 +269,7 @@ const SIZE = {
   function: { width: 300, height: 56 },
   portal: { width: 240, height: 56 },
   end: { width: 210, height: 60 },
-  comment: { width: 240, height: 50 },
+  comment: { width: 240, height: 40 },
   raw: { width: 252, height: 96 },
 } as const;
 
@@ -279,6 +279,42 @@ const CONTINUATION_ROW_HEIGHT = 20;
 const TAG_ROW_HEIGHT = 20;
 /** Prose rows the inline editor renders: 2 + up to 2 continuation lines. */
 export const MAX_VISIBLE_CONTINUATION = 2;
+/**
+ * Approx characters per prose line at the card's text-xs width. The inline
+ * editor auto-grows to its real content; the layout must reserve at least the
+ * same height, so both sides go through `dialogueProseRows` with this shared,
+ * deliberately conservative wrap width (slight over-reserve = blank space,
+ * under-reserve = clipped dialogue — never acceptable).
+ */
+const PROSE_COLUMNS = 42;
+/** Hard cap so a pathological wall of text can't produce a monster card. */
+const MAX_PROSE_ROWS = 10;
+/** Clearance for controls that protrude past the card border (+ pill, + rim). */
+const DIALOGUE_BOTTOM_CLEARANCE = 14;
+const DIALOGUE_RIGHT_CLEARANCE = 14;
+
+/** Prose the card renders for a beat: text plus its continuation lines. */
+function beatProse(beat: {
+  text: string;
+  continuationLines: readonly string[];
+}): string {
+  return [beat.text, ...beat.continuationLines].filter(Boolean).join("\n");
+}
+
+/**
+ * Rows the auto-grown prose area will occupy: one per stored line plus one per
+ * visual wrap. Layout (`beatSize`, `groupedDialogueHeight`) and the DOM
+ * (`InlineProse` min height) both call this so boxes never fight content.
+ */
+export function dialogueProseRows(prose: string): number {
+  const visual = prose
+    .split("\n")
+    .reduce(
+      (acc, line) => acc + Math.max(1, Math.ceil(line.length / PROSE_COLUMNS)),
+      0
+    );
+  return Math.max(2, Math.min(visual, MAX_PROSE_ROWS));
+}
 /** Tag pills that fit on the expression row before it wraps. */
 const TAG_WRAP_THRESHOLD = 3;
 /**
@@ -311,16 +347,19 @@ interface ChildGroup {
 function beatSize(node: BeatNode): { width: number; height: number } {
   switch (node.kind) {
     case "dialogue_line": {
-      // Mirrors the inline editor's own geometry: 2 prose rows plus one per
-      // continuation line (capped), one tag row that wraps past 3 extra tags.
-      const rows = Math.max(2, Math.min(1 + node.continuationLines.length, 4));
+      // Mirrors the inline editor's own geometry: auto-grown prose rows (one
+      // per stored line + wrap, shared `dialogueProseRows`), one tag row that
+      // wraps past 3 extra tags, plus clearance for the straddling bottom
+      // `+ next line` pill and the right-edge quick-insert circle.
+      const rows = dialogueProseRows(beatProse(node));
       const tagCount = node.tags.filter((tag) => tag !== findExpressionTag(node.tags)).length;
       return {
-        width: SIZE.dialogue.width,
+        width: SIZE.dialogue.width + DIALOGUE_RIGHT_CLEARANCE,
         height:
           SIZE.dialogue.height +
           (rows - 2) * CONTINUATION_ROW_HEIGHT +
-          (tagCount > TAG_WRAP_THRESHOLD ? TAG_ROW_HEIGHT : 0),
+          (tagCount > TAG_WRAP_THRESHOLD ? TAG_ROW_HEIGHT : 0) +
+          DIALOGUE_BOTTOM_CLEARANCE,
       };
     }
     case "choice_hub":
@@ -555,7 +594,7 @@ function rowForBeat(beat: DialogueLineNode): DialogueBeatRow {
 function groupedDialogueHeight(beats: readonly DialogueLineNode[]): number {
   let rows = 0;
   for (const beat of beats) {
-    const proseRows = Math.max(2, Math.min(1 + beat.continuationLines.length, 4));
+    const proseRows = dialogueProseRows(beatProse(beat));
     const extraTags = beat.tags.filter(
       (tag) => tag !== findExpressionTag(beat.tags)
     ).length;
@@ -568,7 +607,8 @@ function groupedDialogueHeight(beats: readonly DialogueLineNode[]): number {
     DIALOGUE_CARD_PADDING +
     rows +
     (beats.length - 1) * DIALOGUE_DIVIDER_HEIGHT +
-    DIALOGUE_APPEND_ROW_HEIGHT
+    DIALOGUE_APPEND_ROW_HEIGHT +
+    DIALOGUE_BOTTOM_CLEARANCE
   );
 }
 
@@ -693,7 +733,7 @@ function toLayoutUnit(
     return toLayoutNode(ctx, unit.beat, ownerSection);
   }
   const height = groupedDialogueHeight(unit.beats);
-  const width = SIZE.dialogue.width;
+  const width = SIZE.dialogue.width + DIALOGUE_RIGHT_CLEARANCE;
   ctx.nodes.push({
     id: unit.id,
     type: "dialogue_line",
@@ -728,6 +768,10 @@ function wireChain(
           target: unit.id,
           pillKind: fromPill.kind,
           pillText: fromPill.text,
+          // Orthogonal gutter route: the fork wire drops through the reserved
+          // gap beside its source column instead of shearing diagonally across
+          // whatever the lane happens to contain further down.
+          isConvergence: true,
         });
       } else {
         pushEdge(ctx, {
