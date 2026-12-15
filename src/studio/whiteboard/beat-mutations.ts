@@ -275,6 +275,9 @@ export function setOptionTarget(
       if (!option) {
         return node;
       }
+      if (option.inlineJumpTarget === targetRaw && option.span.dirty) {
+        return node;
+      }
       changed = true;
       const options = node.options.map((entry, index) =>
         index === optionIndex
@@ -311,6 +314,12 @@ export function updateBeatText(
       if (node.kind !== "dialogue_line") {
         return node;
       }
+      // Re-committing identical prose onto an already-dirty beat (e.g. the
+      // blur flush that follows an Enter commit) is invisible: skip it so it
+      // never consumes a history slot or forces a canvas re-render.
+      if (node.text === newText && node.span.dirty) {
+        return node;
+      }
       changed = true;
       return { ...node, text: newText, span: markSpanDirty(node.span) };
     })
@@ -333,6 +342,11 @@ export function updateBranchCondition(
       }
       const branch = node.branches[branchIndex];
       if (!branch || branch.branchKind === "else") {
+        return node;
+      }
+      // Same expression on an already-dirty branch (blur after live typing)
+      // is a no-op — never snapshot it into undo history.
+      if (branch.conditionExpr === conditionExpr && branch.span.dirty) {
         return node;
       }
       changed = true;

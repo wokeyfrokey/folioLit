@@ -52,6 +52,21 @@ const SLASH_TO_KIND: Record<SlashBeatCommand, QuickInsertKind> = {
 
 export type FileUpdater = (file: ScriptFileAST) => ScriptFileAST;
 
+/**
+ * How a mutation should land in undo history. Inline-text streams pass a
+ * `coalesceKey` (their target beat/option uid) so rapid keystrokes collapse
+ * into ONE undo step; structural actions pass nothing and always snapshot.
+ */
+export interface MutationRecordOptions {
+  coalesceKey?: string | null;
+}
+
+/** App's project gatekeeper, widened with an optional history hint. */
+export type ActiveFileGatekeeper = (
+  updater: FileUpdater,
+  record?: MutationRecordOptions
+) => void;
+
 export interface BeatMutationActions {
   /* ------------------------------ inline editing ---------------------------- */
 
@@ -140,29 +155,41 @@ export interface BeatMutationActions {
 }
 
 export function useBeatMutations(
-  mutateActiveFile: (updater: FileUpdater) => void,
+  mutateActiveFile: ActiveFileGatekeeper,
   schema: ProjectSchema | null
 ): BeatMutationActions {
   return useMemo<BeatMutationActions>(
     () => ({
       updateLineText: (beatUid, newText) =>
-        mutateActiveFile((file) => updateBeatText(file, beatUid, newText)),
+        mutateActiveFile((file) => updateBeatText(file, beatUid, newText), {
+          coalesceKey: `text:${beatUid}`,
+        }),
       editDialogue: (beatUid, patch) =>
-        mutateActiveFile((file) => editDialogueBeat(file, beatUid, patch)),
+        mutateActiveFile((file) => editDialogueBeat(file, beatUid, patch), {
+          coalesceKey: `text:${beatUid}`,
+        }),
       editExpression: (beatUid, expression) =>
-        mutateActiveFile((file) => setBeatExpression(file, beatUid, expression)),
+        mutateActiveFile(
+          (file) => setBeatExpression(file, beatUid, expression),
+          { coalesceKey: `expr:${beatUid}` }
+        ),
       addBeatTag: (beatUid, key, value) =>
         mutateActiveFile((file) => addBeatTag(file, beatUid, key, value)),
       removeBeatTag: (beatUid, tagKey) =>
         mutateActiveFile((file) => removeBeatTag(file, beatUid, tagKey)),
       editChoiceOption: (hubUid, optionUid, text) =>
-        mutateActiveFile((file) =>
-          editChoiceOptionText(file, hubUid, optionUid, text)
+        mutateActiveFile(
+          (file) => editChoiceOptionText(file, hubUid, optionUid, text),
+          { coalesceKey: `text:${optionUid}` }
         ),
       editPortalTarget: (beatUid, targetRaw) =>
-        mutateActiveFile((file) => editPortalTarget(file, beatUid, targetRaw)),
+        mutateActiveFile((file) => editPortalTarget(file, beatUid, targetRaw), {
+          coalesceKey: `text:${beatUid}`,
+        }),
       editComment: (beatUid, text) =>
-        mutateActiveFile((file) => editCommentText(file, beatUid, text)),
+        mutateActiveFile((file) => editCommentText(file, beatUid, text), {
+          coalesceKey: `text:${beatUid}`,
+        }),
 
       quickInsert: (sourceNodeId, kind) =>
         mutateActiveFile((file) =>
@@ -181,8 +208,10 @@ export function useBeatMutations(
           removeConditionBranch(file, conditionNodeId, branchIndex)
         ),
       editConditionBranch: (conditionNodeId, branchIndex, expr) =>
-        mutateActiveFile((file) =>
-          updateBranchCondition(file, conditionNodeId, branchIndex, expr)
+        mutateActiveFile(
+          (file) =>
+            updateBranchCondition(file, conditionNodeId, branchIndex, expr),
+          { coalesceKey: `expr:${conditionNodeId}:${branchIndex}` }
         ),
       spliceFunction: (sourceNodeId, fn, callExpression, position) =>
         mutateActiveFile((file) =>

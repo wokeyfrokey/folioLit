@@ -8,6 +8,10 @@ export interface TopBarProps {
   editedCount: number;
   viewMode: "diagram" | "debug" | "split";
   onChangeViewMode: (mode: "diagram" | "debug" | "split") => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
   onToggleSidebar: () => void;
   onRefreshApi: () => void;
   hasUpstreamDrift?: boolean;
@@ -29,6 +33,10 @@ export function TopBar({
   editedCount,
   viewMode,
   onChangeViewMode,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
   onToggleSidebar,
   onRefreshApi,
   hasUpstreamDrift,
@@ -83,6 +91,58 @@ export function TopBar({
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+        <button
+          type="button"
+          onClick={onUndo}
+          disabled={!canUndo}
+          aria-label="Undo"
+          title="Undo (Ctrl+Z)"
+          data-testid="mss-undo"
+          className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border px-2 disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-[30px] sm:min-w-[30px]"
+          style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink)" }}
+        >
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M9 14 4 9l5-5" />
+            <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5 5.5 5.5 0 0 1-5.5 5.5H11" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          onClick={onRedo}
+          disabled={!canRedo}
+          aria-label="Redo"
+          title="Redo (Ctrl+Shift+Z)"
+          data-testid="mss-redo"
+          className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border px-2 disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-[30px] sm:min-w-[30px]"
+          style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink)" }}
+        >
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m15 14 5-5-5-5" />
+            <path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5 5.5 5.5 0 0 0 9.5 20H13" />
+          </svg>
+        </button>
         <div
           className="mss-pill flex items-center border p-0.5 text-xs"
           style={{ borderColor: "var(--mss-border)" }}

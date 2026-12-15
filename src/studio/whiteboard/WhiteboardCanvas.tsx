@@ -51,6 +51,11 @@ export interface WhiteboardCanvasProps {
   onOpenScriptSheet: (title: string) => void;
   onJumpPortal?: (targetRaw: string) => void;
   onTestStoryLogic: () => void;
+  /** Studio-wide undo/redo, passed through from App so canvas UI can expose it. */
+  onUndo: () => void;
+  onRedo: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
 }
 
 /** Deep enough that `Fit View` can show a whole multi-section tree at once. */
@@ -173,6 +178,10 @@ function WhiteboardCanvasInner({
   onOpenScriptSheet,
   onJumpPortal,
   onTestStoryLogic,
+  onUndo,
+  onRedo,
+  canUndo,
+  canRedo,
 }: WhiteboardCanvasProps) {
   const { screenToFlowPosition, zoomTo, getZoom, setCenter, setViewport } =
     useReactFlow();
@@ -632,6 +641,10 @@ function WhiteboardCanvasInner({
       requestFunctionDrop,
       connectingFrom,
       disconnectWire,
+      undo: onUndo,
+      redo: onRedo,
+      canUndo,
+      canRedo,
     }),
     [
       beatActions,
@@ -645,6 +658,10 @@ function WhiteboardCanvasInner({
       requestFunctionDrop,
       connectingFrom,
       disconnectWire,
+      onUndo,
+      onRedo,
+      canUndo,
+      canRedo,
     ]
   );
 

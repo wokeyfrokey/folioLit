@@ -58,6 +58,16 @@ export interface WhiteboardActions {
   connectingFrom: SocketOrigin | null;
   /** Removes ONLY the jump/terminal link a canvas wire represents. */
   disconnectWire: (edgeId: string) => void;
+
+  /* -------------------------------- history -------------------------------- */
+
+  /** Step the active file back one coalesced mutation (no-op when empty). */
+  undo: () => void;
+  /** Step the active file forward again (no-op when empty). */
+  redo: () => void;
+  /** Live stack availability for the active file, shared by every surface. */
+  canUndo: boolean;
+  canRedo: boolean;
 }
 
 const WhiteboardActionsContext = createContext<WhiteboardActions | null>(null);

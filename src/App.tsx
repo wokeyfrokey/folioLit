@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DEFAULT_FOLDER_ID,
   createCustomFolder,
@@ -19,7 +19,8 @@ import { TopBar } from "./studio/topbar/TopBar";
 import { FolderSidebar } from "./studio/sidebar/FolderSidebar";
 import { WhiteboardCanvas } from "./studio/whiteboard/WhiteboardCanvas";
 import { ScriptSheetDrawer } from "./studio/screenplay/ScriptSheetDrawer";
-import { useBeatMutations } from "./studio/whiteboard/useBeatMutations";
+import { useBeatMutations, type MutationRecordOptions } from "./studio/whiteboard/useBeatMutations";
+import { useScriptHistory } from "./studio/hooks/useScriptHistory";
 import { buildConditionHints } from "@core/reflection/condition-hints";
 import {
   applyPublishedBaseline,
@@ -85,25 +86,43 @@ export function App() {
 
   /**
    * The single project-state gatekeeper. Every beat edit from the whiteboard or
-   * the script sheet arrives here as a pure file updater and is applied through
-   * `setProject((prev) => ...)`, so no callback ever closes over a stale project.
-   * An updater that returns the same file keeps React from re-rendering the
-   * canvas at all, and the new AST immediately re-emits the local `.dialogue`
-   * draft (Split / Diff / Script Sheet) without any GitHub write.
+   * the script sheet arrives here as a pure file updater. The updater is run
+   * eagerly against the render-stamped live file so the history layer can
+   * snapshot the pre-edit AST (and skip no-op edits entirely), while
+   * `setProject((prev) => ...)` keeps React from ever applying a stale project.
+   * An unchanged file keeps React from re-rendering the canvas at all, and the
+   * new AST immediately re-emits the local `.dialogue` draft (Split / Diff /
+   * Script Sheet) without any GitHub write.
    */
+  const liveFileRef = useRef<ScriptFileAST | null>(null);
+  const {
+    record: recordHistory,
+    undo: undoStep,
+    redo: redoStep,
+    clear: clearFileHistory,
+    clearAll: clearAllHistory,
+    canUndo,
+    canRedo,
+  } = useScriptHistory(activeFileId);
+
   const mutateActiveFile = useCallback(
-    (updater: (file: ScriptFileAST) => ScriptFileAST) => {
-      if (!activeFileId) return;
+    (
+      updater: (file: ScriptFileAST) => ScriptFileAST,
+      record?: MutationRecordOptions
+    ) => {
+      const before = liveFileRef.current;
+      if (!activeFileId || !before) return;
+      const next = updater(before);
+      if (next === before) return;
+      recordHistory(activeFileId, before, record);
       setProject((prev) => {
-        if (!prev) return prev;
-        const file = prev.files[activeFileId];
-        if (!file) return prev;
-        const next = updater(file);
-        if (next === file) return prev;
+        if (!prev || !prev.files[activeFileId]) return prev;
         return { ...prev, files: { ...prev.files, [activeFileId]: next } };
       });
     },
-    [activeFileId]
+    // recordHistory's identity is stable; only file switches reshape the gate.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeFileId, recordHistory]
   );
 
   /** One memoized action object replaces the old wall of handle* callbacks. */
@@ -125,6 +144,55 @@ export function App() {
 
   const activeFile =
     project && activeFileId ? (project.files[activeFileId] ?? null) : null;
+  // Render-stamp: every user event runs after commit, so the gatekeeper and
+  // undo/redo handlers always see the freshest AST through this ref.
+  liveFileRef.current = activeFile;
+
+  const handleUndo = useCallback(() => {
+    const current = liveFileRef.current;
+    if (!activeFileId || !current) return;
+    const restored = undoStep(activeFileId, current);
+    if (!restored) return;
+    setProject((prev) => {
+      if (!prev || !prev.files[activeFileId]) return prev;
+      return { ...prev, files: { ...prev.files, [activeFileId]: restored } };
+    });
+  }, [activeFileId, undoStep]);
+
+  const handleRedo = useCallback(() => {
+    const current = liveFileRef.current;
+    if (!activeFileId || !current) return;
+    const reapplied = redoStep(activeFileId, current);
+    if (!reapplied) return;
+    setProject((prev) => {
+      if (!prev || !prev.files[activeFileId]) return prev;
+      return { ...prev, files: { ...prev.files, [activeFileId]: reapplied } };
+    });
+  }, [activeFileId, redoStep]);
+
+  /**
+   * Global undo chords. The inline editors are React-controlled and bound to
+   * the CST, so native browser undo (which only knows the textarea's own
+   * buffer) is intercepted everywhere — including inside inputs — and replaced
+   * by the coalesced AST history. Registered on the CAPTURE phase because the
+   * inline editors' `isolateKey` stops keydown propagation before it ever
+   * reaches a bubble listener. Suppressed while a modal owns the screen:
+   * ConnectRepoModal is exactly the `!project` state, PublishModal is tracked.
+   */
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || !project || publishOpen) return;
+      const key = e.key.toLowerCase();
+      const isUndo = key === "z" && !e.shiftKey;
+      const isRedo = (key === "z" && e.shiftKey) || key === "y";
+      if (!isUndo && !isRedo) return;
+      e.preventDefault();
+      if (isUndo) handleUndo();
+      else handleRedo();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [project, publishOpen, handleUndo, handleRedo]);
 
   /**
    * Live local drafts: every visual edit re-emits the `.dialogue` view here, so
@@ -186,6 +254,10 @@ export function App() {
                 editedCount={editedCount}
                 viewMode={viewMode}
                 onChangeViewMode={setViewMode}
+                canUndo={canUndo}
+                canRedo={canRedo}
+                onUndo={handleUndo}
+                onRedo={handleRedo}
                 onToggleSidebar={() => setSidebarOpen((p) => !p)}
                 onRefreshApi={() => {
                   void (async () => {
@@ -212,6 +284,7 @@ export function App() {
                   setSheetOpen(false);
                   setSimulatorOpen(false);
                   setPublishOpen(false);
+                  clearAllHistory();
                 }}
               />
 
@@ -280,6 +353,10 @@ export function App() {
                     onOpenScriptSheet={handleOpenScriptSheet}
                     onJumpPortal={handleJumpPortal}
                     onTestStoryLogic={() => setSimulatorOpen((p) => !p)}
+                    onUndo={handleUndo}
+                    onRedo={handleRedo}
+                    canUndo={canUndo}
+                    canRedo={canRedo}
                   />
                 )}
 
@@ -292,7 +369,10 @@ export function App() {
                     }
                     diagnostics={diagnostics}
                     onJumpToLine={() => setViewMode("diagram")}
-                    onRevertFile={(fileId) =>
+                    onRevertFile={(fileId) => {
+                      // Reverting rewrites the file outside the gatekeeper, so
+                      // the old snapshots no longer describe the edit chain.
+                      clearFileHistory(fileId);
                       setProject((prev) => {
                         if (!prev) return prev;
                         const target = prev.files[fileId];
@@ -317,8 +397,8 @@ export function App() {
                             [fileId]: { ...rebased, baselineText: target.baselineText },
                           },
                         };
-                      })
-                    }
+                       });
+                    }}
                   />
                 )}
 
@@ -349,7 +429,10 @@ export function App() {
                 branchProtected={branchProtected}
                 session={session}
                 onClose={() => setPublishOpen(false)}
-                onPublished={(result) =>
+                onPublished={(result) => {
+                  // The published AST is the new baseline; old undo steps would
+                  // resurrect already-committed drafts against it.
+                  clearAllHistory();
                   setProject((prev) => {
                     if (!prev) return prev;
                     return applyPublishedBaseline(
@@ -357,8 +440,8 @@ export function App() {
                       driverRegistry.getActiveDialect(),
                       result
                     );
-                  })
-                }
+                  });
+                }}
                 onMergeCompleted={(result) =>
                   setProject((prev) => {
                     // Only advance the recorded base when the merge landed on the

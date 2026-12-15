@@ -1,0 +1,156 @@
+/**
+ * Pure unit coverage for the bounded undo/redo engine: cap semantics, redo
+ * clearing, typing coalescing, and per-file stack isolation. The engine is
+ * DOM-free (vitest runs `node`), so these test the real production class.
+ */
+import { describe, expect, it } from "vitest";
+import type { ScriptFileAST } from "@core/ast/narrative-ast";
+import {
+  COALESCE_WINDOW_MS,
+  MAX_HISTORY,
+  ScriptHistoryEngine,
+} from "@studio/hooks/useScriptHistory";
+
+/** Opaque sentinel ASTs — the engine never inspects file contents. */
+const file = (tag: string): ScriptFileAST => ({ __tag: tag } as unknown as ScriptFileAST);
+
+describe("ScriptHistoryEngine", () => {
+  it("caps past at MAX_HISTORY and drops the oldest snapshot first", () => {
+    const h = new ScriptHistoryEngine();
+    const snaps = Array.from({ length: 25 }, (_, i) => file(`v${i}`));
+    snaps.forEach((s) => h.record("a.dlg", s));
+
+    expect(h.depth("a.dlg").past).toBe(MAX_HISTORY);
+    expect(MAX_HISTORY).toBe(20);
+
+    // Undo walks newest → oldest; the 20 retained snapshots are the LAST 20.
+    const restored: string[] = [];
+    let current = file("live");
+    for (let i = 0; i < 25; i++) {
+      const back = h.undo("a.dlg", current);
+      if (!back) break;
+      restored.push((back as unknown as { __tag: string }).__tag);
+      current = back;
+    }
+    expect(restored).toHaveLength(20);
+    expect(restored[0]).toBe("v24");
+    expect(restored[19]).toBe("v5"); // v0..v4 were dropped as too old
+    expect(h.canUndo("a.dlg")).toBe(false);
+  });
+
+  it("caps future at MAX_HISTORY while stepping back", () => {
+    const h = new ScriptHistoryEngine();
+    for (let i = 0; i < 25; i++) h.record("a.dlg", file(`v${i}`));
+    let current = file("live");
+    for (let i = 0; i < MAX_HISTORY; i++) {
+      const back = h.undo("a.dlg", current);
+      expect(back).not.toBeNull();
+      current = back as ScriptFileAST;
+    }
+    expect(h.depth("a.dlg").future).toBe(MAX_HISTORY);
+  });
+
+  it("undo → redo round-trips exactly and a new mutation clears future", () => {
+    const h = new ScriptHistoryEngine();
+    const v1 = file("v1");
+    const v2 = file("v2");
+    h.record("a.dlg", v1);
+    h.record("a.dlg", v2);
+
+    // Current state is v3 (= after v2's mutation). Undo returns v2.
+    const back = h.undo("a.dlg", file("v3"));
+    expect(back).toBe(v2);
+    expect(h.canRedo("a.dlg")).toBe(true);
+
+    // Redo returns the state that was replaced.
+    const fwd = h.redo("a.dlg", v2);
+    expect(fwd).not.toBeNull();
+    expect((fwd as unknown as { __tag: string }).__tag).toBe("v3");
+
+    // New mutation after an undo wipes the redo branch.
+    h.undo("a.dlg", v2);
+    expect(h.canRedo("a.dlg")).toBe(true);
+    h.record("a.dlg", file("branch"));
+    expect(h.canRedo("a.dlg")).toBe(false);
+    expect(h.depth("a.dlg").future).toBe(0);
+  });
+
+  it("coalesces same-beat typing inside the window into ONE step", () => {
+    const h = new ScriptHistoryEngine();
+    const first = file("before-typing");
+    expect(h.record("a.dlg", first, { coalesceKey: "text:b1", now: 1000 })).toBe(
+      "pushed"
+    );
+    // Rapid keystrokes: same key, every 60ms — nothing new retained.
+    for (let t = 1060; t <= 1540; t += 60) {
+      expect(
+        h.record("a.dlg", file(`mid-${t}`), { coalesceKey: "text:b1", now: t })
+      ).toBe("coalesced");
+    }
+    expect(h.depth("a.dlg").past).toBe(1);
+    // The single undo target is the PRE-BURST snapshot, not the last keystroke.
+    expect(h.undo("a.dlg", file("typed"))).toBe(first);
+  });
+
+  it("breaks coalescing across window, key change, structural edits and undo", () => {
+    const h = new ScriptHistoryEngine();
+    h.record("a.dlg", file("s1"), { coalesceKey: "text:b1", now: 0 });
+
+    // Different beat → distinct step.
+    h.record("a.dlg", file("s2"), { coalesceKey: "text:b2", now: 10 });
+    // Structural (no key) → immediate distinct step even right after a burst.
+    h.record("a.dlg", file("s3"), { now: 20 });
+    // Same key again after the structural edit → fresh burst, pushed.
+    h.record("a.dlg", file("s4"), { coalesceKey: "text:b3", now: 30 });
+    // Same key past the window → new snapshot.
+    h.record("a.dlg", file("s5"), {
+      coalesceKey: "text:b3",
+      now: 30 + COALESCE_WINDOW_MS + 1,
+    });
+    expect(h.depth("a.dlg").past).toBe(5);
+
+    // An undo ends any open burst: same key immediately after still pushes.
+    h.undo("a.dlg", file("cur"));
+    expect(
+      h.record("a.dlg", file("s6"), { coalesceKey: "text:b3", now: 0 })
+    ).toBe("pushed");
+  });
+
+  it("isolates stacks per file id", () => {
+    const h = new ScriptHistoryEngine();
+    const a1 = file("a1");
+    const b1 = file("b1");
+    const b2 = file("b2");
+    h.record("a.dlg", a1);
+    h.record("b.dlg", b1);
+    h.record("b.dlg", b2);
+
+    expect(h.depth("a.dlg")).toEqual({ past: 1, future: 0 });
+    expect(h.depth("b.dlg")).toEqual({ past: 2, future: 0 });
+    // Undoing A must not touch (or wipe) B's stacks.
+    expect(h.undo("a.dlg", file("alive"))).toBe(a1);
+    expect(h.depth("b.dlg")).toEqual({ past: 2, future: 0 });
+    expect(h.undo("b.dlg", file("alive"))).toBe(b2);
+    expect(h.depth("a.dlg")).toEqual({ past: 0, future: 1 });
+  });
+
+  it("returns null from empty stacks and clears history on demand", () => {
+    const h = new ScriptHistoryEngine();
+    expect(h.undo("ghost.dlg", file("x"))).toBeNull();
+    expect(h.redo("ghost.dlg", file("x"))).toBeNull();
+    expect(h.canUndo("ghost.dlg")).toBe(false);
+    expect(h.canRedo("ghost.dlg")).toBe(false);
+
+    h.record("a.dlg", file("a1"));
+    h.undo("a.dlg", file("live"));
+    expect(h.canRedo("a.dlg")).toBe(true);
+
+    h.clear("a.dlg");
+    expect(h.depth("a.dlg")).toEqual({ past: 0, future: 0 });
+    h.record("a.dlg", file("a2"));
+    h.record("b.dlg", file("b1"));
+    h.clearAll();
+    expect(h.canUndo("a.dlg")).toBe(false);
+    expect(h.canUndo("b.dlg")).toBe(false);
+  });
+});
