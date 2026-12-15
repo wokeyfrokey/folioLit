@@ -80,9 +80,20 @@ test.describe("Studio authoring flow: spawn, inline edit, layout, contents", () 
     }
 
     // Auto-fit lands readable: zoom inside the 0.65–1.0 contract band.
-    const transform = await viewportTransform(page);
-    const scale = Number(/scale\(([\d.]+)\)/.exec(transform)?.[1] ?? "0");
-    expect(scale).toBeGreaterThanOrEqual(0.65 - 0.01);
+    // The fit-view animation needs one settle beat after the spawn re-render;
+    // poll instead of reading a single in-flight frame.
+    let scale = 0;
+    await expect
+      .poll(
+        async () => {
+          scale = Number(
+            /scale\(([\d.]+)\)/.exec(await viewportTransform(page))?.[1] ?? "0"
+          );
+          return scale >= 0.65 - 0.01;
+        },
+        { timeout: 5000 }
+      )
+      .toBe(true);
     expect(scale).toBeLessThanOrEqual(1.02);
   });
 

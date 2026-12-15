@@ -19,6 +19,12 @@ export interface TopBarProps {
   hasUpstreamDrift?: boolean;
   onRebaseSync?: () => void;
   onDisconnect?: () => void;
+  /**
+   * Optional dedicated sign-out (POST /auth/logout + disconnect). When
+   * omitted, the Disconnect button (data-testid `mss-sign-out`) is expected
+   * to perform the full cookie sign-out itself.
+   */
+  onSignOut?: () => void;
   onPublishClick: () => void;
 }
 
@@ -44,6 +50,7 @@ export function TopBar({
   hasUpstreamDrift,
   onRebaseSync,
   onDisconnect,
+  onSignOut,
   onPublishClick,
 }: TopBarProps) {
   const { theme, setTheme } = useStudioTheme();
@@ -232,8 +239,9 @@ export function TopBar({
         {onDisconnect && (
           <button
             type="button"
-            onClick={onDisconnect}
+            onClick={onSignOut ?? onDisconnect}
             aria-label="Disconnect Repository"
+            data-testid="mss-sign-out"
             className="hidden min-h-[40px] rounded-lg border px-2.5 py-1 text-xs font-medium sm:inline-flex sm:min-h-[28px] sm:items-center"
             style={{ borderColor: "var(--mss-border)" }}
           >

@@ -21,6 +21,10 @@ import {
 import type { ProjectSchema } from "@core/ast/schema-contract";
 import type { RepositorySession } from "@core/ports/repository-driver.port";
 import { driverRegistry } from "@core/registry/driver-registry";
+import {
+  requestCookieLogout,
+  setCookieSessionActive,
+} from "@drivers/repositories/github-octokit/session";
 import { isStagedNodeId, type StagedNode } from "./studio/types/staged-nodes";
 import { ThemeProvider } from "./studio/theme/ThemeProvider";
 import { ConnectRepoModal } from "./studio/onboarding/ConnectRepoModal";
@@ -132,6 +136,12 @@ export function App() {
   const [schema, setSchema] = useState<ProjectSchema | null>(null);
   const [isSandbox, setIsSandbox] = useState(false);
   const [session, setSession] = useState<RepositorySession | null>(null);
+  /**
+   * Bumped whenever the GitHub auth realm changes so `ConnectRepoModal`
+   * remounts with fresh session state (disconnect / sign-out must not reopen
+   * on a stale repo picker, and sign-in must be re-hydrated).
+   */
+  const [authEpoch, setAuthEpoch] = useState(0);
   const [activeFileId, setActiveFileId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 768 : true
@@ -664,6 +674,7 @@ export function App() {
         }}
       >
           <ConnectRepoModal
+            key={authEpoch}
             isOpen={!project}
             onConnected={(payload) => {
               setProject(payload.project);
@@ -719,6 +730,24 @@ export function App() {
                 }}
                 onPublishClick={() => setPublishOpen(true)}
                 onDisconnect={() => {
+                  // Also expire the Worker cookie session so a page reload
+                  // cannot silently re-hydrate an intentionally ended auth.
+                  void requestCookieLogout();
+                  setCookieSessionActive(false);
+                  setAuthEpoch((e) => e + 1);
+                  setProject(null);
+                  setSchema(null);
+                  setSession(null);
+                  setActiveFileId(null);
+                  setSheetOpen(false);
+                  setSimulatorOpen(false);
+                  setPublishOpen(false);
+                  clearAllHistory();
+                }}
+                onSignOut={() => {
+                  void requestCookieLogout();
+                  setCookieSessionActive(false);
+                  setAuthEpoch((e) => e + 1);
                   setProject(null);
                   setSchema(null);
                   setSession(null);

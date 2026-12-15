@@ -22,6 +22,7 @@ import {
   setSessionToken,
   type OctokitLike,
 } from "./auth";
+import { createOctokitSessionClient, isCookieSessionActive } from "./session";
 import {
   checkGitHubUpstreamDrift,
   listGitHubCandidateFolders,
@@ -38,6 +39,7 @@ import {
 } from "./branches";
 
 export * from "./auth";
+export * from "./session";
 export * from "./pull";
 export * from "./push";
 export * from "./branches";
@@ -47,6 +49,11 @@ export const GITHUB_OCTOKIT_DRIVER_ID = "github-octokit" as const;
 export type OctokitClientFactory = (token?: string) => OctokitLike;
 
 export function createOctokitRestClient(token?: string): OctokitLike {
+  // Cookie-session mode: no client-side token exists, so route through the
+  // Worker's authenticated /api/github proxy instead of api.github.com.
+  if (!token && isCookieSessionActive()) {
+    return createOctokitSessionClient();
+  }
   return new Octokit({ auth: token }) as unknown as OctokitLike;
 }
 

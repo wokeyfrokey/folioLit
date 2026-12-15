@@ -8,6 +8,12 @@ import type { ProjectSchema } from "@core/ast/schema-contract";
 import type { AccessibleRepoSummary, RepositorySession } from "@core/ports/repository-driver.port";
 import { driverRegistry } from "@core/registry/driver-registry";
 import {
+  fetchCookieSession,
+  requestCookieLogout,
+  setCookieSessionActive,
+  type CookieSessionStatus,
+} from "@drivers/repositories/github-octokit/session";
+import {
   SANDBOX_SCHEMA,
   createSandboxProject,
 } from "./sandbox-fixture";
@@ -88,10 +94,12 @@ export interface OAuthHandoff {
 }
 
 /**
- * Reads and scrubs the `#github_token=` / `#github_oauth_error=` handoff that the
- * OAuth callback leaves in the address bar. Scrubbing keeps the access token out of
- * the URL, browser history and any later share/screenshot, so the value must be read
- * exactly once per mount and then cached for subsequent effect runs.
+ * Scrubs any legacy `#github_token=` / `#github_oauth_error=` handoff left in
+ * the address bar by older Worker deploys. The token value is DISCARDED (the
+ * Worker now persists sessions as an HttpOnly cookie, so credentials must
+ * never enter JS memory or storage from the URL); only error strings survive
+ * so they can be surfaced. Scrubbing keeps stray values out of history and
+ * screenshots, so this must run exactly once per mount and cache its result.
  */
 export function consumeOAuthHandoff(): OAuthHandoff | null {
   const hash = window.location.hash;
@@ -100,7 +108,7 @@ export function consumeOAuthHandoff(): OAuthHandoff | null {
   }
   const params = new URLSearchParams(hash.replace(/^#/, ""));
   const handoff: OAuthHandoff = {
-    token: params.get("github_token"),
+    token: null,
     error: params.get("github_oauth_error"),
   };
   window.history.replaceState(
@@ -125,6 +133,8 @@ export function ConnectRepoModal({
     "checking" | "enabled" | "unconfigured"
   >("checking");
   const [showOauthGuide, setShowOauthGuide] = useState(false);
+  /** Worker cookie session hydrated on startup (`GET /auth/session`). */
+  const [ghSession, setGhSession] = useState<CookieSessionStatus | null>(null);
   const [repoSlug, setRepoSlug] = useState("wokeyfrokey/folioLit");
   const [branch, setBranch] = useState("main");
   const [targetDir, setTargetDir] = useState("Resources/Dialogue Scripts");
@@ -146,6 +156,13 @@ export function ConnectRepoModal({
   if (oauthHandoffRef.current === null) {
     oauthHandoffRef.current = consumeOAuthHandoff();
   }
+  /**
+   * Same once-per-mount idempotency trick as `oauthHandoffRef`: this effect
+   * re-runs whenever `connectAndHydrate` gets a new identity, and both the
+   * session probe and the "fresh start" reset must not fight each other.
+   */
+  const ghSessionRef = useRef<CookieSessionStatus | null>(null);
+  const sessionProbedRef = useRef(false);
 
   const connectAndHydrate = useCallback(
     async (
@@ -254,34 +271,21 @@ export function ConnectRepoModal({
     // an empty hash and fall through to the "fresh start" branch below, wiping the
     // token or error the first round-trip captured.
     const handoff = oauthHandoffRef.current;
-    if (handoff) {
-      const oauthToken = handoff.token;
-      const oauthError = handoff.error;
-      if (oauthToken) {
-        setToken(oauthToken);
-        setShowToken(false);
-        setErrorInfo(null);
-        if (inviteRepo) {
-          void connectAndHydrate(
-            inviteRepo,
-            inviteBranch ?? "main",
-            inviteDir ?? "Resources/Dialogue Scripts",
-            oauthToken
-          );
-          return;
-        }
-        setStep(2);
-        return;
-      }
-      if (oauthError) {
-        setStep(1);
-        setToken("");
-        setErrorInfo({
-          kind: "other",
-          message: `GitHub OAuth failed: ${oauthError}`,
-        });
-        return;
-      }
+    if (handoff?.error) {
+      setStep(1);
+      setToken("");
+      setErrorInfo({
+        kind: "other",
+        message: `GitHub OAuth failed: ${handoff.error}`,
+      });
+      return;
+    }
+
+    // Hydrated Worker cookie session: keep the repo picker open across the
+    // repeated effect runs instead of stomping back to Step 1.
+    if (ghSessionRef.current) {
+      setStep(2);
+      return;
     }
 
     setStep(1);
@@ -290,6 +294,35 @@ export function ConnectRepoModal({
     setShowPatFallback(false);
     setErrorInfo(null);
     setShowOauthGuide(false);
+  }, [isOpen, connectAndHydrate]);
+
+  // Startup hydration: if the Worker reports a valid HttpOnly session cookie,
+  // move straight into the repo picker (no tokens ever reach this realm).
+  // NOTE: intentionally NOT cancellable via an `active` flag — React 18
+  // StrictMode double-mounts effects in dev, and discarding the first probe's
+  // result while the ref guard blocks re-probing would strand the modal on
+  // Step 1 forever. Applying the session late is idempotent and safe.
+  useEffect(() => {
+    if (!isOpen || sessionProbedRef.current) return;
+    sessionProbedRef.current = true;
+    void fetchCookieSession().then((status) => {
+      if (!status?.authenticated) return;
+      setCookieSessionActive(true);
+      ghSessionRef.current = status;
+      setGhSession(status);
+      setErrorInfo(null);
+      setStep(2);
+      const searchParams = new URLSearchParams(window.location.search);
+      const inviteRepo = searchParams.get("repo");
+      if (inviteRepo) {
+        void connectAndHydrate(
+          inviteRepo,
+          searchParams.get("branch") ?? "main",
+          searchParams.get("dir") ?? "Resources/Dialogue Scripts",
+          ""
+        );
+      }
+    });
   }, [isOpen, connectAndHydrate]);
 
   useEffect(() => {
@@ -310,14 +343,18 @@ export function ConnectRepoModal({
     };
   }, [isOpen]);
 
-  // Auto-load accessible repositories when entering Step 2
+  // Auto-load accessible repositories when entering Step 2 (PAT token or
+  // Worker cookie session — the proxy client needs no token).
   useEffect(() => {
-    if (!isOpen || step !== 2 || !token.trim()) return;
+    if (!isOpen || step !== 2) return;
+    const tokenTrim = token.trim();
+    const sessionMode = Boolean(ghSessionRef.current);
+    if (!tokenTrim && !sessionMode) return;
     let active = true;
     const repoDriver = driverRegistry.getActiveRepository();
     if (!repoDriver.listAccessibleRepos) return;
     repoDriver
-      .listAccessibleRepos(token.trim())
+      .listAccessibleRepos(tokenTrim || undefined)
       .then((repos) => {
         if (active) setAccessibleRepos(repos);
       })
@@ -327,7 +364,7 @@ export function ConnectRepoModal({
     return () => {
       active = false;
     };
-  }, [isOpen, step, token]);
+  }, [isOpen, step, token, ghSession]);
 
   const filteredRepos = useMemo(() => {
     const q = repoSearch.trim().toLowerCase();
@@ -345,6 +382,19 @@ export function ConnectRepoModal({
       isSandbox: true,
       branchProtected: false,
     });
+  };
+
+  /** Sign out: expire the Worker cookie and drop back to the entry screen. */
+  const handleSignOut = async () => {
+    await requestCookieLogout();
+    setCookieSessionActive(false);
+    ghSessionRef.current = null;
+    sessionProbedRef.current = true;
+    setGhSession(null);
+    setAccessibleRepos([]);
+    setToken("");
+    setErrorInfo(null);
+    setStep(1);
   };
 
   const handleContinueStep2 = () => {
@@ -448,7 +498,7 @@ export function ConnectRepoModal({
                   if (oauthStatus === "unconfigured") {
                     setShowOauthGuide(true);
                   } else {
-                    window.location.assign("/api/github/login");
+                    window.location.assign("/auth/login");
                   }
                 }}
                 className="min-h-[44px] w-full rounded-lg px-4 py-2 text-sm font-semibold shadow-sm"
@@ -572,6 +622,29 @@ export function ConnectRepoModal({
           </div>
         ) : (
           <form onSubmit={handleConnect} className="space-y-3">
+            {ghSession && (
+              <div
+                data-testid="mss-session-status"
+                className="flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-xs"
+                style={{
+                  borderColor: "var(--mss-border)",
+                  color: "var(--mss-ink-muted)",
+                }}
+              >
+                <span>
+                  GitHub session active
+                  {ghSession.login ? ` · ${ghSession.login}` : ""}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  className="underline"
+                  style={{ color: "var(--mss-ink-muted)" }}
+                >
+                  Sign out
+                </button>
+              </div>
+            )}
             {accessibleRepos.length > 0 && (
               <div className="space-y-1.5">
                 <input

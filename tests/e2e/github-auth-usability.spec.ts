@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Route } from "@playwright/test";
 
 function b64(text: string): string {
   return Buffer.from(text, "utf-8").toString("base64");
@@ -6,6 +6,32 @@ function b64(text: string): string {
 
 async function openPatFallback(page: Page) {
   await page.getByRole("button", { name: /Using a personal access token instead\?/i }).click();
+}
+
+/**
+ * Emulates an authenticated `mss_gh_session` HttpOnly cookie: `GET /auth/session`
+ * hydrates and `/api/github/*` proxy calls succeed. The raw token is faked
+ * server-side (Worker realm), so nothing here can leak into the page.
+ */
+async function mockCookieSession(page: Page) {
+  await page.route("**/auth/session", async (route) => {
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        authenticated: true,
+        login: "octo-writer",
+        avatarUrl: "https://avatars.githubusercontent.test/u/7",
+      }),
+    });
+  });
+  await page.route("**/auth/logout", async (route) => {
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true }),
+    });
+  });
 }
 
 async function mockGitHubSuccess(page: Page) {
@@ -41,7 +67,7 @@ async function mockGitHubSuccess(page: Page) {
     ].join("\n"),
   };
 
-  await page.route("https://api.github.com/**", async (route) => {
+  const handler = async (route: Route) => {
     const url = route.request().url();
     if (url.includes("/user/repos")) {
       return route.fulfill({
@@ -114,7 +140,11 @@ async function mockGitHubSuccess(page: Page) {
       });
     }
     return route.fulfill({ status: 404, body: JSON.stringify({ message: "Not Found" }) });
-  });
+  };
+
+  await page.route("https://api.github.com/**", handler);
+  // Worker cookie-session proxy: same GitHub payloads under /api/github/*.
+  await page.route(/\/api\/github\/(?!config)/, handler);
 }
 
 test.describe("GitHub Authentication & Repository Sync Usability", () => {
@@ -278,15 +308,17 @@ test.describe("GitHub Authentication & Repository Sync Usability", () => {
     await expect(page.getByRole("button", { name: "Continue with GitHub" })).toBeVisible();
   });
 
-  test("AUTH-07: Returning with /#github_token=... scrubs URL hash, loads repo picker, and leaks 0 bytes", async ({
+  test("AUTH-07: Worker cookie session hydrates the repo picker; legacy #github_token is scrubbed and never used", async ({
     page,
   }) => {
     await mockGitHubSuccess(page);
-    const oauthToken = "gho_mockOAuthToken987";
-    await page.goto(`/#github_token=${oauthToken}`);
+    await mockCookieSession(page);
+    const legacyToken = "gho_legacyShouldBeDiscarded";
+    await page.goto(`/#github_token=${legacyToken}`);
 
-    // Repo picker appears with AlaineMagz/Across-The-Table
+    // Repo picker appears from the HttpOnly cookie hydration (no token given).
     await expect(page.getByRole("button", { name: /AlaineMagz\/Across-The-Table/i })).toBeVisible();
+    await expect(page.getByTestId("mss-session-status")).toContainText("octo-writer");
     expect(await page.evaluate(() => window.location.hash)).toBe("");
 
     const leaked = await page.evaluate((tok) => {
@@ -295,7 +327,7 @@ test.describe("GitHub Authentication & Repository Sync Usability", () => {
         JSON.stringify(window.sessionStorage).includes(tok) ||
         document.cookie.includes(tok)
       );
-    }, oauthToken);
+    }, legacyToken);
     expect(leaked).toBe(false);
   });
 
@@ -326,12 +358,13 @@ test.describe("GitHub Authentication & Repository Sync Usability", () => {
     expect(await page.evaluate(() => window.location.hash)).toBe("");
   });
 
-  test("AUTH-09: Shareable invite link (?repo=...&branch=main) skips Step 2 after OAuth return", async ({
+  test("AUTH-09: Shareable invite link (?repo=...&branch=main) auto-connects via Worker cookie session", async ({
     page,
   }) => {
     await mockGitHubSuccess(page);
+    await mockCookieSession(page);
     await page.goto(
-      "/?repo=AlaineMagz/Across-The-Table&branch=main&dir=Resources/Dialogue+Scripts#github_token=gho_inviteTok1"
+      "/?repo=AlaineMagz/Across-The-Table&branch=main&dir=Resources/Dialogue+Scripts"
     );
     await expect(page.getByText("AlaineMagz/Across-The-Table")).toBeVisible();
     await expect(page.getByText("Gab's Old Diary (Week1).dialogue")).toBeVisible();
