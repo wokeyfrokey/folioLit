@@ -98,8 +98,12 @@ describe("Beat-Card Split & Merge (#5b Text-Morphism)", () => {
     const dialogueCards = graph.nodes.filter((n) => n.type === "dialogue_line");
     expect(dialogueCards).toHaveLength(1);
     expect(dialogueCards[0]!.data.beats).toHaveLength(4);
-    expect(dialogueCards[0]!.data.beats?.[0]!.tags).toEqual([{ key: "calm", value: "" }]);
-    expect(dialogueCards[0]!.data.beats?.[2]!.tags).toEqual([{ key: "tense", value: "" }]);
+    // Value-less `[#x]` tags are expression/stage-direction rows per the
+    // canvas-graph row contract (see rowForBeat), not rendered tag chips.
+    expect(dialogueCards[0]!.data.beats?.[0]!.expression).toBe("calm");
+    expect(dialogueCards[0]!.data.beats?.[2]!.expression).toBe("tense");
+    expect(dialogueCards[0]!.data.beats?.[0]!.tags).toEqual([]);
+    expect(dialogueCards[0]!.data.beats?.[2]!.tags).toEqual([]);
 
     // Outgoing wire to END terminal remains intact
     const endNode = graph.nodes.find((n) => n.type === "end_terminal");
