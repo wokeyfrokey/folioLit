@@ -32,7 +32,11 @@ import { TopBar } from "./studio/topbar/TopBar";
 import { FolderSidebar } from "./studio/sidebar/FolderSidebar";
 import { WhiteboardCanvas } from "./studio/whiteboard/WhiteboardCanvas";
 import { ScriptSheetDrawer } from "./studio/screenplay/ScriptSheetDrawer";
-import { useBeatMutations, type MutationRecordOptions } from "./studio/whiteboard/useBeatMutations";
+import {
+  useBeatMutations,
+  type MutationNotificationEvent,
+  type MutationRecordOptions,
+} from "./studio/whiteboard/useBeatMutations";
 import { useScriptHistory } from "./studio/hooks/useScriptHistory";
 import { buildConditionHints } from "@core/reflection/condition-hints";
 import {
@@ -43,6 +47,79 @@ import {
 import { DebugDiffWorkspace } from "./studio/debug/DebugDiffWorkspace";
 import { SimulatorDrawer } from "./studio/simulator/SimulatorDrawer";
 import { PublishModal } from "./studio/topbar/PublishModal";
+import { useChangeNotifications } from "./studio/notifications/useChangeNotifications";
+import {
+  ChangeToastStack,
+  type TeleportRequest,
+} from "./studio/notifications/ChangeToastStack";
+
+/** Estimates the 1-based line number of a beat in the compiled `.dialogue` text. */
+function estimateBeatLineNumber(
+  file: ScriptFileAST,
+  beatUid?: string
+): number | undefined {
+  const dialect = driverRegistry.getActiveDialect();
+  const lines = dialect.emitFile(file).split(/\r?\n/);
+  if (!beatUid) {
+    return lines.length > 0 ? 1 : undefined;
+  }
+  const titleMatch = /^title_(.+)$/.exec(beatUid);
+  if (titleMatch) {
+    const sec = file.sections.find((s) => s.uid === titleMatch[1]);
+    if (sec) {
+      const idx = lines.findIndex((l) => l.trim().startsWith(`~ ${sec.title}`));
+      return idx >= 0 ? idx + 1 : 1;
+    }
+  }
+  let needle = "";
+  const findBeat = (nodes: readonly BeatNode[]): boolean => {
+    for (const n of nodes) {
+      if (n.uid === beatUid) {
+        if (!n.span.dirty && n.span.startLine > 0) {
+          needle = `__LINE__:${n.span.startLine}`;
+          return true;
+        }
+        if (n.kind === "dialogue_line") {
+          needle = n.text.trim() || n.speaker;
+        } else if (n.kind === "function_call") {
+          needle = n.rawExpression.trim();
+        } else if (n.kind === "portal_jump") {
+          needle = `=> ${n.targetRaw}`;
+        } else if (n.kind === "comment_trivia") {
+          needle = `#${n.text}`;
+        } else if (n.kind === "condition") {
+          needle = n.branches[0]?.conditionExpr || "if ";
+        } else if (n.kind === "choice_hub") {
+          needle = n.options[0]?.text || "-";
+        } else if (n.kind === "end_terminal") {
+          needle = "=> END";
+        }
+        return true;
+      }
+      if (n.kind === "choice_hub") {
+        for (const opt of n.options) {
+          if (findBeat(opt.body)) return true;
+        }
+      } else if (n.kind === "condition") {
+        for (const br of n.branches) {
+          if (findBeat(br.body)) return true;
+        }
+      }
+    }
+    return false;
+  };
+  for (const sec of file.sections) {
+    if (findBeat(sec.body)) break;
+  }
+  if (needle.startsWith("__LINE__:")) {
+    return Number(needle.slice("__LINE__:".length)) || 1;
+  }
+  if (needle) {
+    const idx = lines.findIndex((l) => l.includes(needle));
+    if (idx >= 0) return idx + 1;
+  }
+  return 1;
+}
 
 /** Folder slug a file currently lives in (needed when re-parsing on revert). */
 function fileFolderSlug(
@@ -152,11 +229,25 @@ export function App() {
   const [publishOpen, setPublishOpen] = useState(false);
   const [branchProtected, setBranchProtected] = useState(false);
   const [viewMode, setViewMode] = useState<"diagram" | "debug" | "split">("diagram");
-  /** Beat touched by the last Undo/Redo step; nonce replays the arrival ring. */
+  /** Beat touched by Undo/Redo or notification teleport; nonce replays the arrival ring. */
   const [arrivalBeat, setArrivalBeat] = useState<{
     uid: string;
     nonce: number;
+    centerCamera?: boolean;
   } | null>(null);
+  const [focusDebugLine, setFocusDebugLine] = useState<{
+    lineNumber: number;
+    nonce: number;
+  } | null>(null);
+  const pendingTeleportRef = useRef<TeleportRequest | null>(null);
+
+  const {
+    notifications,
+    notify,
+    pause: pauseNotification,
+    resume: resumeNotification,
+    dismiss: dismissNotification,
+  } = useChangeNotifications();
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -251,8 +342,106 @@ export function App() {
     [activeFileId, recordSnapshot]
   );
 
+  const handleMutationNotify = useCallback(
+    (event: MutationNotificationEvent) => {
+      const lineNumber = estimateBeatLineNumber(event.file, event.beatUid);
+      notify({
+        kind: event.kind,
+        title: event.title,
+        ...(event.detail !== undefined ? { detail: event.detail } : {}),
+        ...(event.undoable !== undefined ? { undoable: event.undoable } : {}),
+        ...(event.coalesceKey !== undefined
+          ? { coalesceKey: event.coalesceKey }
+          : {}),
+        ...(event.debounceMs !== undefined
+          ? { debounceMs: event.debounceMs }
+          : {}),
+        target: {
+          repoPath: event.file.repoPath,
+          ...(event.beatUid ? { beatUid: event.beatUid } : {}),
+          ...(lineNumber !== undefined ? { lineNumber } : {}),
+        },
+      });
+    },
+    [notify]
+  );
+
+  const teleportToTarget = useCallback(
+    (req: TeleportRequest) => {
+      if (req.openView) {
+        setViewMode((prev) => {
+          if (req.openView === "split" || req.openView === "debug") {
+            return prev === "diagram" ? req.openView : prev;
+          }
+          return prev === "debug" ? "diagram" : prev;
+        });
+      }
+      if (req.lineNumber !== undefined) {
+        setFocusDebugLine({ lineNumber: req.lineNumber, nonce: Date.now() });
+      }
+      const targetFile = project
+        ? Object.values(project.files).find((f) => f.repoPath === req.repoPath)
+        : undefined;
+      if (!targetFile) return;
+
+      const resolveUid = (f: ScriptFileAST): string | null => {
+        if (req.beatUid) return req.beatUid;
+        if (req.sectionTitle) {
+          const sec = f.sections.find((s) => s.title === req.sectionTitle);
+          if (sec) return `title_${sec.uid}`;
+        }
+        const firstSec = f.sections[0];
+        return firstSec ? `title_${firstSec.uid}` : null;
+      };
+
+      if (targetFile.fileId !== activeFileId) {
+        pendingTeleportRef.current = req;
+        setActiveFileId(targetFile.fileId);
+        return;
+      }
+
+      const uid = resolveUid(targetFile);
+      if (uid) {
+        setArrivalBeat({ uid, nonce: Date.now(), centerCamera: true });
+      }
+    },
+    [project, activeFileId]
+  );
+
+  useEffect(() => {
+    const req = pendingTeleportRef.current;
+    if (!req || !project || !activeFileId) return;
+    const current = project.files[activeFileId];
+    if (!current || current.repoPath !== req.repoPath) return;
+    pendingTeleportRef.current = null;
+
+    if (req.lineNumber !== undefined) {
+      setFocusDebugLine({ lineNumber: req.lineNumber, nonce: Date.now() });
+    }
+    const uid =
+      req.beatUid ??
+      (req.sectionTitle
+        ? (() => {
+            const sec = current.sections.find(
+              (s) => s.title === req.sectionTitle
+            );
+            return sec ? `title_${sec.uid}` : null;
+          })()
+        : null) ??
+      (current.sections[0] ? `title_${current.sections[0].uid}` : null);
+    if (uid) {
+      requestAnimationFrame(() => {
+        setArrivalBeat({ uid, nonce: Date.now(), centerCamera: true });
+      });
+    }
+  }, [project, activeFileId]);
+
   /** One memoized action object replaces the old wall of handle* callbacks. */
-  const beatActions = useBeatMutations(mutateActiveFile, schema);
+  const beatActions = useBeatMutations(
+    mutateActiveFile,
+    schema,
+    handleMutationNotify
+  );
   /** Combobox sources for the inline speaker + expression editors. */
   const knownSpeakers = useMemo(
     () => (schema ? schema.characters.map((c) => c.speaker) : []),
@@ -344,8 +533,15 @@ export function App() {
         ...prev,
         [activeFileId]: [...(prev[activeFileId] ?? []), newStaged],
       }));
+      notify({
+        kind: "staged",
+        title: "Detached to staging",
+        detail: result.sourceLabel,
+        undoable: true,
+        target: { repoPath: before.repoPath },
+      });
     },
-    [activeFileId, recordSnapshot]
+    [activeFileId, recordSnapshot, notify]
   );
 
   const handlePromoteStagedNode = useCallback(
@@ -373,8 +569,18 @@ export function App() {
         ...prev,
         [activeFileId]: (prev[activeFileId] ?? []).filter((s) => s.id !== stagedId),
       }));
+      notify({
+        kind: "created",
+        title: "Promoted staged card",
+        detail: target.sourceLabel,
+        target: {
+          repoPath: nextAst.repoPath,
+          beatUid: target.beats[0]?.uid,
+          lineNumber: estimateBeatLineNumber(nextAst, target.beats[0]?.uid),
+        },
+      });
     },
-    [activeFileId, recordSnapshot]
+    [activeFileId, recordSnapshot, notify]
   );
 
   const handleUpdateStagedNode = useCallback(
@@ -613,13 +819,20 @@ export function App() {
           ),
         }));
       }
+      const totalDeleted = res.deletedCount + removedStagedCount;
+      notify({
+        kind: "deleted",
+        title: `Deleted ${totalDeleted} ${totalDeleted === 1 ? "node" : "nodes"}`,
+        undoable: true,
+        target: { repoPath: before.repoPath },
+      });
       return {
-        deletedCount: res.deletedCount + removedStagedCount,
+        deletedCount: totalDeleted,
         nestedBeatsDeleted: res.nestedBeatsDeleted,
         skippedProtectedStart: res.skippedProtectedStart,
       };
     },
-    [activeFileId, recordSnapshot]
+    [activeFileId, recordSnapshot, notify]
   );
 
   /**
@@ -853,6 +1066,7 @@ export function App() {
                       activeFile ? draftTexts[activeFile.fileId] ?? "" : ""
                     }
                     diagnostics={diagnostics}
+                    focusLine={focusDebugLine}
                     onJumpToLine={() => setViewMode("diagram")}
                     onRevertFile={(fileId) => {
                       // Reverting rewrites the file outside the gatekeeper, so
@@ -940,6 +1154,14 @@ export function App() {
               />
             </>
           )}
+        <ChangeToastStack
+          notifications={notifications}
+          onTeleport={teleportToTarget}
+          onUndo={handleUndo}
+          onDismiss={dismissNotification}
+          onPause={pauseNotification}
+          onResume={resumeNotification}
+        />
       </div>
     </ThemeProvider>
   );

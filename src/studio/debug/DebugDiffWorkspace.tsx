@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ScriptFileAST } from "@core/ast/narrative-ast";
 import type { LintDiagnostic } from "@core/ast/schema-contract";
 import { computeDialogueFileDiff } from "./diff-engine";
@@ -9,6 +9,7 @@ export interface DebugDiffWorkspaceProps {
   baseRawText: string;
   compiledRawText: string;
   diagnostics: readonly LintDiagnostic[];
+  focusLine?: { lineNumber: number; nonce: number } | null;
   onJumpToLine?: (lineNumber: number) => void;
   onRevertFile?: (fileId: string) => void;
 }
@@ -18,17 +19,49 @@ export function DebugDiffWorkspace({
   baseRawText,
   compiledRawText,
   diagnostics,
+  focusLine,
   onJumpToLine,
   onRevertFile,
 }: DebugDiffWorkspaceProps) {
   const [tab, setTab] = useState<"unified" | "split" | "raw">("unified");
   const [showCstSpans, setShowCstSpans] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [highlightedLine, setHighlightedLine] = useState<number | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   const summary = useMemo(() => {
     if (!file) return null;
     return computeDialogueFileDiff(file.repoPath, baseRawText, compiledRawText);
   }, [file, baseRawText, compiledRawText]);
+
+  useEffect(() => {
+    if (!focusLine || !file) return;
+    const lineNum = focusLine.lineNumber;
+    const inUnified =
+      tab !== "raw" &&
+      Boolean(
+        summary?.hunks.some((h) =>
+          h.lines.some((l) => (l.newLineNumber ?? l.oldLineNumber) === lineNum)
+        )
+      );
+    if (!inUnified && tab !== "raw") {
+      setTab("raw");
+    }
+    const frame = requestAnimationFrame(() => {
+      const el = scrollContainerRef.current?.querySelector<HTMLElement>(
+        `[data-debug-line="${lineNum}"]`
+      );
+      if (el) {
+        el.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
+      setHighlightedLine(lineNum);
+    });
+    const timer = window.setTimeout(() => setHighlightedLine(null), 2200);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [focusLine, file, summary, tab]);
 
   if (!file || !summary) {
     return (
@@ -146,18 +179,23 @@ export function DebugDiffWorkspace({
         </div>
       </div>
 
-      <div className="flex-1 overflow-auto p-4 font-mono text-xs leading-relaxed">
+      <div ref={scrollContainerRef} className="flex-1 overflow-auto p-4 font-mono text-xs leading-relaxed">
         {tab === "raw" ? (
           <div className="space-y-0.5">
             {compiledRawText.split(/\r?\n/).map((line, idx) => {
               const lineNum = idx + 1;
               const diag = fileDiagnostics.find((d) => d.line === lineNum);
               const tokens = tokenizeDialogueLine(line);
+              const isFocused = highlightedLine === lineNum;
               return (
                 <div
                   key={lineNum}
+                  data-debug-line={lineNum}
+                  data-highlighted={isFocused ? "true" : undefined}
                   onDoubleClick={() => onJumpToLine?.(lineNum)}
-                  className="flex items-start gap-3 rounded px-2 py-0.5 hover:bg-black/5"
+                  className={`flex items-start gap-3 rounded px-2 py-0.5 hover:bg-black/5 ${
+                    isFocused ? "ring-2 ring-indigo-500 bg-indigo-500/15" : ""
+                  }`}
                 >
                   <span className="w-8 shrink-0 select-none text-right opacity-50">
                     {lineNum}
@@ -217,10 +255,15 @@ export function DebugDiffWorkspace({
                   >
                     {hunk.header}
                   </div>
-                  {hunk.lines.map((l, idx) => (
+                  {hunk.lines.map((l, idx) => {
+                    const lineNum = l.newLineNumber ?? l.oldLineNumber ?? undefined;
+                    const isFocused = lineNum !== undefined && highlightedLine === lineNum;
+                    return (
                     <div
                       key={idx}
                       data-diff-kind={l.kind}
+                      data-debug-line={lineNum}
+                      data-highlighted={isFocused ? "true" : undefined}
                       data-testid={
                         l.kind === "add"
                           ? "mss-diff-line-add"
@@ -237,7 +280,7 @@ export function DebugDiffWorkspace({
                           : l.kind === "remove"
                             ? "mss-diff-del line-through"
                             : "border-l-2 border-transparent"
-                      }`}
+                      } ${isFocused ? "ring-2 ring-indigo-500 bg-indigo-500/15" : ""}`}
                     >
                       <span
                         className={`w-6 shrink-0 select-none text-right ${
@@ -286,7 +329,8 @@ export function DebugDiffWorkspace({
                         </span>
                       )}
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ))
             )}

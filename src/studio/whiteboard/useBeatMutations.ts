@@ -13,6 +13,10 @@ import type { ScriptFileAST } from "@core/ast/narrative-ast";
 import type { ProjectSchema, ReflectedFunction } from "@core/ast/schema-contract";
 import { parseCallExpression } from "@core/reflection/typed-params";
 import {
+  INLINE_EDIT_DEBOUNCE_MS,
+  type ChangeNotificationKind,
+} from "../notifications/useChangeNotifications";
+import {
   createMissingSection as createMissingSectionCore,
   deleteChoiceOptionSafely,
   deleteNodeSafely,
@@ -190,47 +194,193 @@ export interface BeatMutationActions {
   disconnectConnection: (connection: SocketConnection) => void;
 }
 
+export interface MutationNotificationEvent {
+  kind: ChangeNotificationKind;
+  title: string;
+  detail?: string;
+  file: ScriptFileAST;
+  beatUid?: string;
+  undoable?: boolean;
+  coalesceKey?: string;
+  debounceMs?: number;
+}
+
+const KIND_LABELS: Record<QuickInsertKind, string> = {
+  dialogue_line: "Dialogue Line",
+  choice_hub: "Player Choice",
+  condition: "Condition Gate",
+  function_call: "Game Function",
+  portal_jump: "Jump Portal",
+  end_terminal: "End Terminal",
+  comment_trivia: "Comment",
+};
+
 export function useBeatMutations(
   mutateActiveFile: ActiveFileGatekeeper,
-  schema: ProjectSchema | null
+  schema: ProjectSchema | null,
+  onNotify?: (event: MutationNotificationEvent) => void
 ): BeatMutationActions {
   return useMemo<BeatMutationActions>(
     () => ({
       updateLineText: (beatUid, newText) =>
-        mutateActiveFile((file) => updateBeatText(file, beatUid, newText), {
-          coalesceKey: `text:${beatUid}`,
-        }),
+        mutateActiveFile(
+          (file) => {
+            const next = updateBeatText(file, beatUid, newText);
+            if (next !== file) {
+              onNotify?.({
+                kind: "edited",
+                title: "Edited dialogue line",
+                detail: newText,
+                file: next,
+                beatUid,
+                coalesceKey: `edit:${next.repoPath}:${beatUid}`,
+                debounceMs: INLINE_EDIT_DEBOUNCE_MS,
+              });
+            }
+            return next;
+          },
+          { coalesceKey: `text:${beatUid}` }
+        ),
       editDialogue: (beatUid, patch) =>
-        mutateActiveFile((file) => editDialogueBeat(file, beatUid, patch), {
-          coalesceKey: `text:${beatUid}`,
-        }),
+        mutateActiveFile(
+          (file) => {
+            const next = editDialogueBeat(file, beatUid, patch);
+            if (next !== file) {
+              onNotify?.({
+                kind: "edited",
+                title:
+                  patch.speaker !== undefined && patch.text === undefined
+                    ? "Updated speaker"
+                    : "Edited dialogue line",
+                detail: patch.text ?? patch.speaker,
+                file: next,
+                beatUid,
+                coalesceKey: `edit:${next.repoPath}:${beatUid}`,
+                debounceMs: INLINE_EDIT_DEBOUNCE_MS,
+              });
+            }
+            return next;
+          },
+          { coalesceKey: `text:${beatUid}` }
+        ),
       editExpression: (beatUid, expression) =>
         mutateActiveFile(
-          (file) => setBeatExpression(file, beatUid, expression),
+          (file) => {
+            const next = setBeatExpression(file, beatUid, expression);
+            if (next !== file) {
+              onNotify?.({
+                kind: "edited",
+                title: "Updated expression",
+                detail: expression ? `[#${expression}]` : "Cleared",
+                file: next,
+                beatUid,
+                coalesceKey: `edit:${next.repoPath}:${beatUid}`,
+                debounceMs: INLINE_EDIT_DEBOUNCE_MS,
+              });
+            }
+            return next;
+          },
           { coalesceKey: `expr:${beatUid}` }
         ),
       addBeatTag: (beatUid, key, value) =>
-        mutateActiveFile((file) => addBeatTag(file, beatUid, key, value)),
+        mutateActiveFile((file) => {
+          const next = addBeatTag(file, beatUid, key, value);
+          if (next !== file) {
+            onNotify?.({
+              kind: "edited",
+              title: "Added tag",
+              detail: value ? `[#${key}:${value}]` : `[#${key}]`,
+              file: next,
+              beatUid,
+            });
+          }
+          return next;
+        }),
       removeBeatTag: (beatUid, tagKey) =>
-        mutateActiveFile((file) => removeBeatTag(file, beatUid, tagKey)),
+        mutateActiveFile((file) => {
+          const next = removeBeatTag(file, beatUid, tagKey);
+          if (next !== file) {
+            onNotify?.({
+              kind: "edited",
+              title: "Removed tag",
+              detail: `[#${tagKey}]`,
+              file: next,
+              beatUid,
+            });
+          }
+          return next;
+        }),
       editChoiceOption: (hubUid, optionUid, text) =>
         mutateActiveFile(
-          (file) => editChoiceOptionText(file, hubUid, optionUid, text),
+          (file) => {
+            const next = editChoiceOptionText(file, hubUid, optionUid, text);
+            if (next !== file) {
+              onNotify?.({
+                kind: "edited",
+                title: "Edited choice option",
+                detail: text,
+                file: next,
+                beatUid: hubUid,
+                coalesceKey: `edit:${next.repoPath}:${optionUid}`,
+                debounceMs: INLINE_EDIT_DEBOUNCE_MS,
+              });
+            }
+            return next;
+          },
           { coalesceKey: `text:${optionUid}` }
         ),
       editPortalTarget: (beatUid, targetRaw) =>
-        mutateActiveFile((file) => editPortalTarget(file, beatUid, targetRaw), {
-          coalesceKey: `text:${beatUid}`,
-        }),
+        mutateActiveFile(
+          (file) => {
+            const next = editPortalTarget(file, beatUid, targetRaw);
+            if (next !== file) {
+              onNotify?.({
+                kind: "edited",
+                title: "Updated jump target",
+                detail: `=> ${targetRaw}`,
+                file: next,
+                beatUid,
+                coalesceKey: `edit:${next.repoPath}:${beatUid}`,
+                debounceMs: INLINE_EDIT_DEBOUNCE_MS,
+              });
+            }
+            return next;
+          },
+          { coalesceKey: `text:${beatUid}` }
+        ),
       editComment: (beatUid, text) =>
-        mutateActiveFile((file) => editCommentText(file, beatUid, text), {
-          coalesceKey: `text:${beatUid}`,
-        }),
+        mutateActiveFile(
+          (file) => {
+            const next = editCommentText(file, beatUid, text);
+            if (next !== file) {
+              onNotify?.({
+                kind: "edited",
+                title: "Edited comment",
+                detail: text,
+                file: next,
+                beatUid,
+                coalesceKey: `edit:${next.repoPath}:${beatUid}`,
+                debounceMs: INLINE_EDIT_DEBOUNCE_MS,
+              });
+            }
+            return next;
+          },
+          { coalesceKey: `text:${beatUid}` }
+        ),
 
       quickInsert: (sourceNodeId, kind) =>
-        mutateActiveFile((file) =>
-          createQuickInsertBeat(file, sourceNodeId, kind, schema)
-        ),
+        mutateActiveFile((file) => {
+          const next = createQuickInsertBeat(file, sourceNodeId, kind, schema);
+          if (next !== file) {
+            onNotify?.({
+              kind: "created",
+              title: `Added ${KIND_LABELS[kind]}`,
+              file: next,
+              beatUid: sourceNodeId,
+            });
+          }
+          return next;
+        }),
       quickInsertAtTarget: (target, kind, onCreated) => {
         let createdUid: string | null = null;
         mutateActiveFile((file) => {
@@ -241,6 +391,14 @@ export function useBeatMutations(
             schema
           );
           createdUid = result.createdBeatUid;
+          if (result.file !== file) {
+            onNotify?.({
+              kind: "created",
+              title: `Added ${KIND_LABELS[kind]}`,
+              file: result.file,
+              ...(createdUid ? { beatUid: createdUid } : {}),
+            });
+          }
           return result.file;
         });
         if (createdUid && onCreated) {
@@ -248,40 +406,124 @@ export function useBeatMutations(
         }
       },
       addChoiceOption: (hubNodeId) =>
-        mutateActiveFile((file) => appendChoiceOption(file, hubNodeId)),
+        mutateActiveFile((file) => {
+          const next = appendChoiceOption(file, hubNodeId);
+          if (next !== file) {
+            onNotify?.({
+              kind: "created",
+              title: "Added choice option",
+              file: next,
+              beatUid: hubNodeId,
+            });
+          }
+          return next;
+        }),
       addConditionBranch: (conditionNodeId) =>
-        mutateActiveFile((file) => appendConditionBranch(file, conditionNodeId)),
+        mutateActiveFile((file) => {
+          const next = appendConditionBranch(file, conditionNodeId);
+          if (next !== file) {
+            onNotify?.({
+              kind: "created",
+              title: "Added condition branch",
+              file: next,
+              beatUid: conditionNodeId,
+            });
+          }
+          return next;
+        }),
       addConditionBranchOfType: (conditionNodeId, keyword) =>
-        mutateActiveFile((file) =>
-          appendConditionBranch(file, conditionNodeId, keyword)
-        ),
+        mutateActiveFile((file) => {
+          const next = appendConditionBranch(file, conditionNodeId, keyword);
+          if (next !== file) {
+            onNotify?.({
+              kind: "created",
+              title: `Added ${keyword} branch`,
+              file: next,
+              beatUid: conditionNodeId,
+            });
+          }
+          return next;
+        }),
       removeConditionBranch: (conditionNodeId, branchIndex) =>
-        mutateActiveFile((file) =>
-          removeConditionBranch(file, conditionNodeId, branchIndex)
-        ),
+        mutateActiveFile((file) => {
+          const next = removeConditionBranch(file, conditionNodeId, branchIndex);
+          if (next !== file) {
+            onNotify?.({
+              kind: "deleted",
+              title: "Deleted condition branch",
+              file: next,
+              beatUid: conditionNodeId,
+              undoable: true,
+            });
+          }
+          return next;
+        }),
       editConditionBranch: (conditionNodeId, branchIndex, expr) =>
         mutateActiveFile(
-          (file) =>
-            updateBranchCondition(file, conditionNodeId, branchIndex, expr),
+          (file) => {
+            const next = updateBranchCondition(
+              file,
+              conditionNodeId,
+              branchIndex,
+              expr
+            );
+            if (next !== file) {
+              onNotify?.({
+                kind: "edited",
+                title: "Edited condition",
+                detail: expr,
+                file: next,
+                beatUid: conditionNodeId,
+                coalesceKey: `edit:${next.repoPath}:${conditionNodeId}:${branchIndex}`,
+                debounceMs: INLINE_EDIT_DEBOUNCE_MS,
+              });
+            }
+            return next;
+          },
           { coalesceKey: `expr:${conditionNodeId}:${branchIndex}` }
         ),
       spliceFunction: (sourceNodeId, fn, callExpression, position) =>
-        mutateActiveFile((file) =>
-          createFunctionCallBeat(
+        mutateActiveFile((file) => {
+          const next = createFunctionCallBeat(
             file,
             sourceNodeId,
             fn,
             callExpression,
             position ?? "after"
-          )
-        ),
+          );
+          if (next !== file) {
+            onNotify?.({
+              kind: "created",
+              title: `Added ${fn.singleton}.${fn.name}`,
+              detail: callExpression,
+              file: next,
+              beatUid: sourceNodeId,
+            });
+          }
+          return next;
+        }),
       replaceFunction: (beatUid, callExpression) => {
         const parsed = parseCallExpression(callExpression);
         if (!parsed) return;
         const callee = parsed.owner ? `${parsed.owner}.${parsed.name}` : parsed.name;
-        mutateActiveFile((file) =>
-          updateFunctionCall(file, beatUid, callee, parsed.args)
-        );
+        mutateActiveFile((file) => {
+          const next = updateFunctionCall(
+            file,
+            beatUid,
+            callee,
+            parsed.args
+          );
+          if (next !== file) {
+            onNotify?.({
+              kind: "edited",
+              title: "Updated function call",
+              detail: callExpression,
+              file: next,
+              beatUid,
+            });
+          }
+          return next;
+        });
       },
       insertSlashBeat: (sectionTitle, cmd) => {
         const kind = SLASH_TO_KIND[cmd];
@@ -289,15 +531,44 @@ export function useBeatMutations(
           const section = file.sections.find((s) => s.title === sectionTitle);
           const lastBeat = section?.body[section.body.length - 1];
           if (!lastBeat) return file;
-          return createQuickInsertBeat(file, lastBeat.uid, kind, schema);
+          const next = createQuickInsertBeat(file, lastBeat.uid, kind, schema);
+          if (next !== file) {
+            onNotify?.({
+              kind: "created",
+              title: `Added ${KIND_LABELS[kind]}`,
+              file: next,
+              beatUid: lastBeat.uid,
+            });
+          }
+          return next;
         });
       },
       appendDialogueLine: (lastBeatUid) =>
-        mutateActiveFile((file) =>
-          createAppendedDialogueBeat(file, lastBeatUid)
-        ),
+        mutateActiveFile((file) => {
+          const next = createAppendedDialogueBeat(file, lastBeatUid);
+          if (next !== file) {
+            onNotify?.({
+              kind: "created",
+              title: "Added Dialogue Line",
+              file: next,
+              beatUid: lastBeatUid,
+            });
+          }
+          return next;
+        }),
       removeDialogueLine: (beatUid) =>
-        mutateActiveFile((file) => removeBeat(file, beatUid)),
+        mutateActiveFile((file) => {
+          const next = removeBeat(file, beatUid);
+          if (next !== file) {
+            onNotify?.({
+              kind: "deleted",
+              title: "Deleted dialogue line",
+              file: next,
+              undoable: true,
+            });
+          }
+          return next;
+        }),
       splitDialogueLine: (beatUid, cursorOffset, selectionEnd, onCreated) => {
         let createdUid: string | null = null;
         mutateActiveFile((file) => {
@@ -309,6 +580,12 @@ export function useBeatMutations(
           );
           if (result.split) {
             createdUid = result.newBeatUid;
+            onNotify?.({
+              kind: "created",
+              title: "Split dialogue line",
+              file: result.file,
+              ...(createdUid ? { beatUid: createdUid } : {}),
+            });
           }
           return result.file;
         });
@@ -322,21 +599,106 @@ export function useBeatMutations(
           if (onFeedback) {
             onFeedback(result);
           }
+          if (result.protectedStart) {
+            onNotify?.({
+              kind: "warning",
+              title: "~ start cannot be deleted",
+              detail: "The script entry section is protected.",
+              file,
+            });
+          } else if (result.deleted) {
+            const label =
+              result.deletedKind === "choice_hub"
+                ? "Choice"
+                : result.deletedKind === "condition"
+                  ? "Condition"
+                  : result.deletedKind === "section"
+                    ? "Section"
+                    : result.deletedKind === "dialogue_line"
+                      ? "Dialogue"
+                      : result.deletedKind === "function_call"
+                        ? "Function"
+                        : "Block";
+            const noun = result.nestedBeatsDeleted === 1 ? "beat" : "beats";
+            const title =
+              result.nestedBeatsDeleted > 0
+                ? `Deleted ${label} + ${result.nestedBeatsDeleted} nested ${noun}`
+                : `Deleted ${label}`;
+            onNotify?.({
+              kind: "deleted",
+              title,
+              file: result.file,
+              undoable: true,
+            });
+          }
           return result.file;
         }),
       removeChoiceOption: (hubUid, optionUidOrIndex) =>
-        mutateActiveFile((file) =>
-          deleteChoiceOptionSafely(file, hubUid, optionUidOrIndex).file
-        ),
+        mutateActiveFile((file) => {
+          const next = deleteChoiceOptionSafely(file, hubUid, optionUidOrIndex).file;
+          if (next !== file) {
+            onNotify?.({
+              kind: "deleted",
+              title: "Deleted choice option",
+              file: next,
+              beatUid: hubUid,
+              undoable: true,
+            });
+          }
+          return next;
+        }),
       createMissingSection: (sectionTitle) =>
-        mutateActiveFile((file) => createMissingSectionCore(file, sectionTitle)),
+        mutateActiveFile((file) => {
+          const next = createMissingSectionCore(file, sectionTitle);
+          if (next !== file) {
+            onNotify?.({
+              kind: "created",
+              title: `Created ~ ${sectionTitle}`,
+              file: next,
+            });
+          }
+          return next;
+        }),
       rewireConnection: (connection) =>
-        mutateActiveFile((file) => rewireConnection(file, connection)),
+        mutateActiveFile((file) => {
+          const next = rewireConnection(file, connection);
+          if (next !== file) {
+            onNotify?.({
+              kind: "rewired",
+              title: "Rewired connection",
+              file: next,
+              beatUid: connection.sourceNodeId,
+            });
+          }
+          return next;
+        }),
       disconnectConnection: (connection) =>
-        mutateActiveFile((file) => disconnectConnection(file, connection)),
+        mutateActiveFile((file) => {
+          const next = disconnectConnection(file, connection);
+          if (next !== file) {
+            onNotify?.({
+              kind: "rewired",
+              title: "Disconnected wire",
+              file: next,
+              beatUid: connection.sourceNodeId,
+            });
+          }
+          return next;
+        }),
       revertBeat: (beatUid) =>
-        mutateActiveFile((file) => revertBeatMutation(file, beatUid)),
+        mutateActiveFile((file) => {
+          const next = revertBeatMutation(file, beatUid);
+          if (next !== file) {
+            onNotify?.({
+              kind: "info",
+              title: "Reverted beat to synced baseline",
+              file: next,
+              beatUid,
+            });
+          }
+          return next;
+        }),
     }),
-    [mutateActiveFile, schema]
+    [mutateActiveFile, schema, onNotify]
   );
 }

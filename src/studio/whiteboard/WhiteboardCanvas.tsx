@@ -104,7 +104,7 @@ export interface WhiteboardCanvasProps {
    * Undo/Redo arrival cue: the beat uid touched by the last history step and a
    * monotonically increasing nonce so repeated hits on the same beat re-pulse.
    */
-  arrivalBeat?: { uid: string; nonce: number } | null;
+  arrivalBeat?: { uid: string; nonce: number; centerCamera?: boolean } | null;
 }
 
 /** Deep enough that `Fit View` can show a whole multi-section tree at once. */
@@ -368,16 +368,6 @@ function WhiteboardCanvasInner({
   /** Beat the writer teleported to: ringed briefly, then marked active. */
   const [flashNodeId, setFlashNodeId] = useState<string | null>(null);
   const [activeNodeId, setActiveNodeId] = useState<string | null>(null);
-  const [undoToast, setUndoToast] = useState<{ message: string } | null>(null);
-  const undoToastTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (undoToastTimerRef.current !== null) {
-        window.clearTimeout(undoToastTimerRef.current);
-      }
-    };
-  }, []);
 
   /**
    * Live HTML5 drag-and-drop state. `dropHint` is the glowing insertion hairline
@@ -597,7 +587,15 @@ function WhiteboardCanvasInner({
     }
     setActiveNodeId(hit.id);
     pulseNode(hit.id);
-  }, [arrivalBeat, pulseNode]);
+    if (arrivalBeat.centerCamera) {
+      const zoom = Math.max(getZoom(), TOC_MIN_ZOOM);
+      void setCenter(
+        hit.position.x + hit.width / 2,
+        hit.position.y + hit.height / 2,
+        { zoom, duration: 350 }
+      );
+    }
+  }, [arrivalBeat, pulseNode, getZoom, setCenter]);
 
   /**
    * TOC navigation: pan + zoom the camera onto a card, ring it for a moment and
@@ -1002,30 +1000,7 @@ function WhiteboardCanvasInner({
 
   const deleteNode = useCallback(
     (targetUid: string) => {
-      beatActions.deleteNode(targetUid, (result) => {
-        if (!result.deleted || result.nestedBeatsDeleted <= 0) {
-          return;
-        }
-        const label =
-          result.deletedKind === "choice_hub"
-            ? "Choice"
-            : result.deletedKind === "condition"
-              ? "Condition"
-              : result.deletedKind === "section"
-                ? "Section"
-                : "Block";
-        const noun = result.nestedBeatsDeleted === 1 ? "beat" : "beats";
-        setUndoToast({
-          message: `Deleted ${label} + ${result.nestedBeatsDeleted} nested ${noun}`,
-        });
-        if (undoToastTimerRef.current !== null) {
-          window.clearTimeout(undoToastTimerRef.current);
-        }
-        undoToastTimerRef.current = window.setTimeout(() => {
-          setUndoToast(null);
-          undoToastTimerRef.current = null;
-        }, 6000);
-      });
+      beatActions.deleteNode(targetUid);
     },
     [beatActions]
   );
@@ -2115,9 +2090,7 @@ function WhiteboardCanvasInner({
         return (
           <div
             data-testid="mss-selection-actions"
-            className={`mss-frosted mss-pill absolute left-1/2 z-40 flex -translate-x-1/2 items-center gap-1.5 border px-3 py-1.5 text-xs shadow-lg ${
-              undoToast ? "bottom-28" : "bottom-16"
-            }`}
+            className="mss-frosted mss-pill absolute bottom-16 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1.5 border px-3 py-1.5 text-xs shadow-lg"
             style={{
               borderColor: "var(--mss-border)",
               color: "var(--mss-ink)",
@@ -2185,42 +2158,6 @@ function WhiteboardCanvasInner({
           </div>
         );
       })()}
-
-      {undoToast && (
-        <div
-          role="status"
-          data-testid="mss-delete-undo-toast"
-          className="mss-frosted mss-pill absolute bottom-16 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 border px-3.5 py-1.5 text-xs shadow-lg"
-          style={{
-            borderColor: "var(--mss-border)",
-            color: "var(--mss-ink)",
-          }}
-        >
-          <span>{undoToast.message}</span>
-          <button
-            type="button"
-            onClick={() => {
-              onUndo();
-              setUndoToast(null);
-            }}
-            className="mss-pill px-2.5 py-0.5 text-xs font-semibold"
-            style={{
-              background: "var(--mss-cta)",
-              color: "var(--mss-cta-ink)",
-            }}
-          >
-            Undo
-          </button>
-          <button
-            type="button"
-            aria-label="Dismiss undo notification"
-            onClick={() => setUndoToast(null)}
-            className="text-xs opacity-60 hover:opacity-100"
-          >
-            ×
-          </button>
-        </div>
-      )}
 
       {quickCreateSource && (
         <NodeQuickCreateMenu
