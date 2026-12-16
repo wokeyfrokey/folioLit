@@ -128,8 +128,42 @@ async function dragCard(
   await page.waitForTimeout(120);
 }
 
-/** Wait until every card transform settles (no rAF frame moves them). */
-async function waitForLayoutSettled(page: Page) {
+/** First pane pixel (in a ring around a grab point) that is empty canvas. */
+async function findEmptyPanePoint(page: Page, x: number, y: number) {
+  return page.evaluate(
+    ({ sx, sy }) => {
+      for (let r = 140; r < 900; r += 40) {
+        for (let a = 0; a < 360; a += 30) {
+          const px = Math.round(sx + Math.cos((a * Math.PI) / 180) * r);
+          const py = Math.round(sy + Math.sin((a * Math.PI) / 180) * r);
+          if (px < 20 || py < 80 || px > innerWidth - 20 || py > innerHeight - 80) {
+            continue;
+          }
+          if (document.elementFromPoint(px, py)?.classList.contains("react-flow__pane")) {
+            return { px, py };
+          }
+        }
+      }
+      return { px: Math.min(innerWidth - 60, sx + 180), py: Math.min(innerHeight - 60, sy + 160) };
+    },
+    { sx: x, sy: y }
+  );
+}
+
+async function dragSocketToEmptySpace(page: Page, socket: Locator) {
+  await socket.scrollIntoViewIfNeeded();
+  const box = (await socket.boundingBox())!;
+  const grabX = box.x + box.width / 2;
+  const grabY = box.y + box.height / 2;
+  const drop = await findEmptyPanePoint(page, grabX, grabY);
+  await page.mouse.move(grabX, grabY);
+  await page.mouse.down();
+  await page.mouse.move(drop.px, drop.py, { steps: 12 });
+  await expect(page.locator(".react-flow__connection")).toBeVisible();
+  await page.mouse.up();
+}
+
+/** Wait until every card transform settles (no rAF frame moves them). */async function waitForLayoutSettled(page: Page) {
   await expect
     .poll(
       async () => {
@@ -233,5 +267,46 @@ test.describe("Movable nodes & Sugiyama Rearranger (#7)", () => {
     expect(end).toBeTruthy();
     expect(headerAfter.x).toBeLessThan(beatAfter.x);
     expect(beatAfter.x).toBeLessThan(end.x);
+  });
+
+  test("MN-03: a node created after Rearranger lands near its parent with zero overlap", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await enterSandbox(page);
+    await waitForCameraSettled(page);
+
+    // Relocate the whole graph away from its deterministic coordinates.
+    await page.getByTestId("mss-rearranger").click();
+    await waitForLayoutSettled(page);
+    const before = await allFlowBoxes(page);
+    expect(overlappingPairs(before)).toEqual([]);
+
+    // Quick-create a Condition card off the hub's option-0 socket: a fresh
+    // node type that cannot merge into an existing card via run-grouping.
+    const hub = page
+      .locator(".react-flow__node")
+      .filter({ has: page.locator('input[value="Offer the token."]') });
+    await expect(hub).toHaveCount(1);
+    await dragSocketToEmptySpace(page, hub.locator('[data-handleid="option-0"]'));
+    await expect(page.getByTestId("mss-quick-create-menu")).toBeVisible();
+    await page.getByTestId("mss-quick-create-option-condition").click();
+    await waitForLayoutSettled(page);
+
+    const after = await allFlowBoxes(page);
+
+    // The brand-new card has NO manual override: it must have inherited a
+    // parent-anchored position instead of stale deterministic coordinates.
+    expect(overlappingPairs(after)).toEqual([]);
+    const beforeIds = new Set(before.map((b) => b.id));
+    const fresh = after.find((b) => !beforeIds.has(b.id));
+    expect(fresh).toBeTruthy();
+
+    // It sits beside the cluster it belongs to (not parked hundreds of px
+    // away at a raw tree-layout slot).
+    const nearest = Math.min(
+      ...before.map((b) => Math.hypot(fresh!.x - b.x, fresh!.y - b.y))
+    );
+    expect(nearest).toBeLessThan(520);
   });
 });

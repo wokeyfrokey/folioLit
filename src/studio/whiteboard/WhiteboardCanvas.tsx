@@ -321,6 +321,11 @@ function WhiteboardCanvasInner({
     { x: number; y: number }
   > | null>(null);
   const rearrangeRafRef = useRef<number | null>(null);
+  /** Node ids already projected for the current file (see memo below). */
+  const knownNodeIdsRef = useRef<{ file: string | null; ids: Set<string> }>({
+    file: null,
+    ids: new Set(),
+  });
   const [selectionMode, setSelectionMode] = useState<"box" | "lasso">("box");
   const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
   const [lassoPoints, setLassoPoints] = useState<Point2D[]>([]);
@@ -1101,6 +1106,85 @@ function WhiteboardCanvasInner({
   const { nodes, edges } = useMemo(() => {
     const dataCache = nodeDataCacheRef.current;
     const seenNodeIds = new Set<string>();
+
+    /**
+     * Freshly created beats (Quick-Insert, wire-drop, extend) arrive with no
+     * manual override, so their raw deterministic coordinates would collide
+     * with a canvas whose other cards were moved by lasso/Rearranger. When any
+     * override exists, unplaced nodes instead inherit the deterministic
+     * parent→child OFFSET around their parent's final position, then nudge
+     * downward until the zero-overlap invariant holds.
+     */
+    const adjustedPositions: Record<string, { x: number; y: number }> = {};
+    // Nodes already projected at least once keep their deterministic slot —
+    // only genuinely NEW ids (Quick-Insert, wire-drop, …) get parent-anchored
+    // placement, so dropping one card never makes untouched cards jump away.
+    const known = knownNodeIdsRef.current;
+    if (known.file !== fileId) {
+      known.file = fileId;
+      known.ids = new Set(graph.nodes.map((s) => s.id));
+    }
+    if (Object.keys(manualPositions).length > 0) {
+      const specById = new Map(graph.nodes.map((s) => [s.id, s]));
+      const parentOf = new Map<string, string>();
+      for (const e of graph.edges) {
+        if (!parentOf.has(e.target)) parentOf.set(e.target, e.source);
+      }
+      interface PlacedBox {
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+      }
+      const boxes: PlacedBox[] = [];
+      const boxById = new Map<string, PlacedBox>();
+      // Seed immovable obstacles FIRST: every overridden card at its manual
+      // slot and every already-known card at its deterministic slot, so an
+      // inherited position can never be judged free against cards processed
+      // later in graph order.
+      for (const s of graph.nodes) {
+        const manual = manualPositions[s.id];
+        const at = manual ?? (known.ids.has(s.id) ? s.position : null);
+        if (!at) continue;
+        const box = { x: at.x, y: at.y, w: s.width, h: s.height };
+        boxes.push(box);
+        boxById.set(s.id, box);
+      }
+      const collides = (s: (typeof graph.nodes)[number], x: number, y: number) =>
+        boxes.some(
+          (b) =>
+            x < b.x + b.w - 1 &&
+            b.x < x + s.width - 1 &&
+            y < b.y + b.h - 1 &&
+            b.y < y + s.height - 1
+        );
+      for (const s of graph.nodes) {
+        if (manualPositions[s.id] || known.ids.has(s.id)) continue;
+        const parentId = parentOf.get(s.id);
+        const parentSpec = parentId ? specById.get(parentId) : undefined;
+        // Parents precede children in graph order; only offset when the
+        // parent has already been resolved (manual or inherited).
+        const anchor = parentSpec ? boxById.get(parentSpec.id) : undefined;
+        let px = s.position.x;
+        let py = s.position.y;
+        if (parentSpec && anchor) {
+          px = anchor.x + (s.position.x - parentSpec.position.x);
+          py = anchor.y + (s.position.y - parentSpec.position.y);
+        }
+        let guard = 0;
+        while (guard < 40 && collides(s, px, py)) {
+          py += 56;
+          guard += 1;
+        }
+        adjustedPositions[s.id] = { x: px, y: py };
+        const box = { x: px, y: py, w: s.width, h: s.height };
+        boxes.push(box);
+        boxById.set(s.id, box);
+      }
+    }
+
+    for (const s of graph.nodes) known.ids.add(s.id);
+
     const decorated: Node<StudioNodeData>[] = graph.nodes.map((spec) => {
       seenNodeIds.add(spec.id);
       const highlighted = flashNodeId === spec.id;
@@ -1117,10 +1201,12 @@ function WhiteboardCanvasInner({
         id: spec.id,
         type: spec.type,
         // Free-form movable nodes: the Rearranger tween wins mid-animation,
-        // then per-file manual drops, then the deterministic tree layout.
+        // then per-file manual drops, then parent-inherited placement for
+        // nodes created after moves, then the deterministic tree layout.
         position:
           rearrangeTween?.[spec.id] ??
           manualPositions[spec.id] ??
+          adjustedPositions[spec.id] ??
           spec.position,
         selected: selectedIdSet.has(spec.id),
         // The layout engine measured this card, so the DOM gets exactly that box.
