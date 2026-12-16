@@ -44,6 +44,7 @@ import { NodeQuickCreateMenu, type QuickCreateSource } from "./NodeQuickCreateMe
 import { AnimatePresence, m } from "motion/react";
 import {
   DRAWER_TRANSITION,
+  EASE_OUT_EXPO,
   HOVER_LIFT,
   PANEL_LEFT_VARIANTS,
   SPRING_TACTILE,
@@ -169,10 +170,14 @@ export function CanvasZoomControls({
 }) {
   const percent = Math.round(zoom * 100);
   return (
-    <div
+    <m.div
       role="group"
       aria-label="Canvas zoom controls"
       data-testid="mss-zoom-widget"
+      initial={{ y: 36, opacity: 0 }}
+      animate={{ y: 0, opacity: 1 }}
+      exit={{ y: 36, opacity: 0 }}
+      transition={{ duration: 0.22, ease: EASE_OUT_EXPO }}
       className="mss-frosted mss-pill absolute bottom-20 left-4 z-30 flex items-center gap-1 border px-2 py-1.5 shadow-lg"
       style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink)" }}
     >
@@ -235,7 +240,7 @@ export function CanvasZoomControls({
       >
         Fit View
       </m.button>
-    </div>
+    </m.div>
   );
 }
 
@@ -363,6 +368,9 @@ function WhiteboardCanvasInner({
    */
   const [railNarrow, setRailNarrow] = useState(false);
   const [railForced, setRailForced] = useState(false);
+  // #13 Focus / Zen mode: hides canvas-overlay chrome ONLY. Strictly ephemeral
+  // React state — never persisted, never touches the AST or `.dialogue` bytes.
+  const [zenMode, setZenMode] = useState(false);
   useEffect(() => {
     const host = canvasHostRef.current;
     if (!host) {
@@ -460,6 +468,13 @@ function WhiteboardCanvasInner({
       } else if ((e.metaKey || e.ctrlKey) && e.key === "-") {
         e.preventDefault();
         void zoomTo(clampZoom(getZoom() / ZOOM_STEP), { duration: 160 });
+      } else if ((e.metaKey || e.ctrlKey) && (e.key === "\\" || e.code === "Backslash")) {
+        // #13 Zen toggle. The isTyping() guard already bails inside editors or
+        // focused dialogs; also skip while any modal is mounted at all.
+        e.preventDefault();
+        if (!document.querySelector('[role="dialog"]')) {
+          setZenMode((zen) => !zen);
+        }
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -1899,7 +1914,7 @@ function WhiteboardCanvasInner({
         to a chip so it never sits on top of the dialogue cards.
       */}
       <AnimatePresence initial={false} mode="wait">
-        {railNarrow && !railForced ? (
+        {zenMode ? null : railNarrow && !railForced ? (
           <m.button
             key="rail-collapsed"
             type="button"
@@ -2067,28 +2082,49 @@ function WhiteboardCanvasInner({
             background: "var(--mss-surface-elevated)",
             border: "1px solid var(--mss-border)",
             borderRadius: 12,
+            transition: `opacity 200ms cubic-bezier(${EASE_OUT_EXPO.join(",")}), transform 200ms cubic-bezier(${EASE_OUT_EXPO.join(",")})`,
+            // Zen: glide down-right and stop swallowing pointer events so the
+            // freed corner belongs entirely to the canvas.
+            ...(zenMode
+              ? {
+                  opacity: 0,
+                  transform: "translate(16px, 20px) scale(0.94)",
+                  pointerEvents: "none",
+                }
+              : null),
           }}
         />
       </ReactFlow>
 
-      <CanvasZoomControls
-        zoom={zoom}
-        onZoomIn={handleZoomIn}
-        onZoomOut={handleZoomOut}
-        onFitView={handleFit}
-        onResetZoom={() =>
-          void zoomTo(1, { duration: prefersReducedMotion() ? 0 : 200 })
-        }
-      />
+      <AnimatePresence initial={false}>
+        {!zenMode && (
+          <CanvasZoomControls
+            zoom={zoom}
+            onZoomIn={handleZoomIn}
+            onZoomOut={handleZoomOut}
+            onFitView={handleFit}
+            onResetZoom={() =>
+              void zoomTo(1, { duration: prefersReducedMotion() ? 0 : 200 })
+            }
+          />
+        )}
+      </AnimatePresence>
 
       {/* Floating Bottom Canvas Dock */}
-      <div
-        className="mss-frosted mss-pill absolute bottom-4 left-1/2 z-20 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-1.5 overflow-x-auto border px-3 py-1.5 shadow-lg whitespace-nowrap"
-        style={{
-          borderColor: "var(--mss-border)",
-          color: "var(--mss-ink)",
-        }}
-      >
+      <AnimatePresence initial={false}>
+        {!zenMode && (
+          <m.div
+            key="canvas-dock"
+            initial={{ y: 36, x: "-50%", opacity: 0 }}
+            animate={{ y: 0, x: "-50%", opacity: 1 }}
+            exit={{ y: 36, x: "-50%", opacity: 0 }}
+            transition={{ duration: 0.22, ease: EASE_OUT_EXPO }}
+            className="mss-frosted mss-pill absolute bottom-4 left-1/2 z-20 flex max-w-[calc(100%-2rem)] items-center gap-1.5 overflow-x-auto border px-3 py-1.5 shadow-lg whitespace-nowrap"
+            style={{
+              borderColor: "var(--mss-border)",
+              color: "var(--mss-ink)",
+            }}
+          >
         <m.button
           type="button"
           aria-label="Select tool"
@@ -2226,13 +2262,66 @@ function WhiteboardCanvasInner({
         >
           ▶ Test Story Logic
         </m.button>
-      </div>
-
-      {stagedNodes.length > 0 && (
-        <div
-          data-testid="mss-staged-counter"
-          className="mss-frosted mss-pill absolute right-4 top-4 z-30 flex items-center gap-2 border border-amber-500/70 bg-amber-50/90 px-3 py-1 text-xs font-semibold text-amber-900 shadow-md dark:bg-amber-950/90 dark:text-amber-200"
+        <m.button
+          type="button"
+          aria-label="Focus mode: hide canvas UI"
+          title="Focus Mode — Hide canvas UI (Ctrl+\)"
+          data-testid="mss-zen-toggle"
+          onClick={() => setZenMode(true)}
+          whileHover={HOVER_LIFT}
+          whileTap={TAP_DETENT}
+          transition={SPRING_TACTILE}
+          className="mss-pill px-2.5 py-1 text-xs font-medium"
         >
+          ◎ Focus
+        </m.button>
+          </m.div>
+        )}
+      </AnimatePresence>
+
+      {/*
+        #13 Zen return pill: the chrome is gone, so this low-profile glass pill
+        is the summon handle. Same `mss-zen-toggle` testid, bottom-left safe
+        corner, fades up to full opacity on hover.
+      */}
+      <AnimatePresence initial={false}>
+        {zenMode && (
+          <m.button
+            key="zen-pill"
+            type="button"
+            aria-label="Show tools and canvas UI"
+            title="Show Tools (Ctrl+\)"
+            data-testid="mss-zen-toggle"
+            onClick={() => setZenMode(false)}
+            initial={{ y: 24, opacity: 0 }}
+            animate={{ y: 0, opacity: 0.65 }}
+            exit={{ y: 24, opacity: 0 }}
+            transition={SPRING_TACTILE}
+            whileHover={{ scale: 1.04, opacity: 1 }}
+            whileTap={TAP_DETENT}
+            className="mss-frosted mss-pill absolute bottom-4 left-4 z-30 flex items-center gap-1.5 border px-3 py-1 text-xs font-semibold shadow-md"
+            style={{
+              borderColor: "var(--mss-border)",
+              color: "var(--mss-ink)",
+            }}
+          >
+            ◎ Show Tools
+            <kbd className="rounded border px-1 text-[9px] opacity-80">Ctrl+\</kbd>
+          </m.button>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence initial={false}>
+        {!zenMode && stagedNodes.length > 0 && (
+          <m.div
+            key="staged-counter"
+            data-testid="mss-staged-counter"
+            initial={{ y: -10, x: 16, scale: 0.94, opacity: 0 }}
+            animate={{ y: 0, x: 0, scale: 1, opacity: 1 }}
+            exit={{ y: 20, x: 16, scale: 0.94, opacity: 0 }}
+            transition={{ duration: 0.2, ease: EASE_OUT_EXPO }}
+            className="mss-frosted mss-pill absolute right-4 top-4 z-30 flex items-center gap-2 border border-amber-500/70 bg-amber-50/90 px-3 py-1 text-xs font-semibold text-amber-900 shadow-md dark:bg-amber-950/90 dark:text-amber-200"
+          >
           <span>{stagedNodes.length} staged · not in .dialogue</span>
           {onClearStagedNodes && (
             <button
@@ -2243,10 +2332,12 @@ function WhiteboardCanvasInner({
               Clear Staged
             </button>
           )}
-        </div>
-      )}
+          </m.div>
+        )}
+      </AnimatePresence>
 
-      {selectedNodeIds.length >= 1 && (() => {
+      <AnimatePresence initial={false}>
+        {!zenMode && selectedNodeIds.length >= 1 && (() => {
         const selectedItems = nodes.filter((n) => selectedIdSet.has(n.id));
         if (selectedItems.length === 0) return null;
         const onlyProtectedStart =
@@ -2264,9 +2355,14 @@ function WhiteboardCanvasInner({
           "~ start is the script entry point and cannot be deleted or detached";
 
         return (
-          <div
+          <m.div
+            key="selection-actions"
             data-testid="mss-selection-actions"
-            className={`mss-frosted mss-pill absolute left-1/2 z-40 flex -translate-x-1/2 items-center gap-1.5 border px-3 py-1.5 text-xs shadow-lg ${
+            initial={{ y: 36, x: "-50%", opacity: 0 }}
+            animate={{ y: 0, x: "-50%", opacity: 1 }}
+            exit={{ y: 36, x: "-50%", opacity: 0 }}
+            transition={{ duration: 0.22, ease: EASE_OUT_EXPO }}
+            className={`mss-frosted mss-pill absolute left-1/2 z-40 flex items-center gap-1.5 border px-3 py-1.5 text-xs shadow-lg ${
               undoToast ? "bottom-28" : "bottom-16"
             }`}
             style={{
@@ -2333,9 +2429,10 @@ function WhiteboardCanvasInner({
             >
               Delete
             </button>
-          </div>
+          </m.div>
         );
       })()}
+      </AnimatePresence>
 
       {undoToast && (
         <div
