@@ -1,7 +1,8 @@
 import React from "react";
-import { Handle, Position, type NodeProps } from "@xyflow/react";
+import { Position, type NodeProps } from "@xyflow/react";
 import type { BeatNode } from "@core/ast/narrative-ast";
 import { markSpanDirty } from "@core/ast/source-span";
+import { TactileSocketHandle } from "../TactileSocketHandle";
 import { useWhiteboardActions } from "../WhiteboardActionsContext";
 import type { StudioNode } from "./node-types";
 import { EDIT_CLASS, baseCardStyle, isolateKey } from "./inline-editors";
@@ -55,11 +56,11 @@ export const StagedNodeCard = React.memo(function StagedNodeCard({
       }}
     >
       {/* Only a target handle: real CST outputs wire IN to promote; ephemeral->ephemeral is blocked */}
-      <Handle
+      <TactileSocketHandle
+        nodeId={id}
         type="target"
         position={Position.Left}
-        className="mss-socket-hot"
-        style={{ background: "#F59E0B" }}
+        variant="staged"
       />
 
       <div className="mb-2 flex items-center justify-between gap-2">

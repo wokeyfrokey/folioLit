@@ -5,8 +5,9 @@
  * `branch-<n>` source handle.
  */
 import React from "react";
-import { Handle, Position, type NodeProps } from "@xyflow/react";
+import { Position, type NodeProps } from "@xyflow/react";
 import { useWhiteboardActions } from "../WhiteboardActionsContext";
+import { TactileSocketHandle } from "../TactileSocketHandle";
 import { SocketTargetHandle } from "./SocketTargetHandle";
 import type { StudioNode } from "./node-types";
 import {
@@ -128,7 +129,7 @@ export const ConditionNode = React.memo(function ConditionNode({
           return (
             <li
               key={branch.handleId}
-              className="relative space-y-1 rounded border px-2 py-1.5 font-mono text-[11px]"
+              className="relative space-y-1 rounded border py-1.5 pl-2 pr-5 font-mono text-[11px]"
               style={OPTION_ROW_STYLE}
               data-testid={`mss-branch-row-${branch.handleId}`}
             >
@@ -188,11 +189,12 @@ export const ConditionNode = React.memo(function ConditionNode({
                 </span>
               )}
               {/* One dedicated source handle per branch index (branch-0, branch-1, ...) */}
-              <Handle
+              <TactileSocketHandle
+                nodeId={id}
                 id={branch.handleId}
                 type="source"
                 position={Position.Right}
-                style={{ top: "50%", right: -9 }}
+                style={{ top: "50%", right: -13 }}
               />
             </li>
           );

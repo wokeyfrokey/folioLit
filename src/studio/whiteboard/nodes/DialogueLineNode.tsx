@@ -16,9 +16,10 @@
  * before Publish.
  */
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Handle, Position, type NodeProps } from "@xyflow/react";
+import { Position, type NodeProps } from "@xyflow/react";
 import { AnimatePresence, m } from "motion/react";
 import type { DialogueBeatRow } from "../canvas-graph";
+import { TactileSocketHandle } from "../TactileSocketHandle";
 import { dialogueProseRows } from "../canvas-graph";
 import {
   HOVER_LIFT,
@@ -431,7 +432,7 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
         SHELL stays overflow-visible, so perimeter controls (right + circle,
         next-line pill) and sockets can protrude without being sliced off.
       */}
-      <div className="overflow-hidden rounded-[inherit]">
+      <div className="overflow-hidden rounded-[inherit] px-1.5">
         <AnimatePresence initial={false}>
           {rows.map((row, index) => (
             <m.div
@@ -559,7 +560,7 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
         whileHover={HOVER_LIFT}
         whileTap={TAP_DETENT}
         transition={SPRING_TACTILE}
-        className="nodrag nopan absolute -right-3.5 bottom-3 z-20 flex h-6 w-6 items-center justify-center rounded-full border text-xs font-bold shadow-sm"
+        className="nodrag nopan absolute -right-3.5 bottom-1 z-20 flex h-6 w-6 items-center justify-center rounded-full border text-xs font-bold shadow-sm"
         style={{
           background: "var(--mss-cta)",
           color: "var(--mss-cta-ink)",
@@ -569,7 +570,7 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
         +
       </m.button>
 
-      <Handle type="source" position={Position.Right} />
+      <TactileSocketHandle nodeId={id} type="source" position={Position.Right} />
     </div>
   );
 });

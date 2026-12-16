@@ -144,7 +144,7 @@
   }
 }
 
-.react-flow__handle.mss-socket-hot {
+.mss-socket-beacon {
   animation: mss-socket-beacon 1300ms ease-in-out infinite;
 }
 
@@ -195,7 +195,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .mss-arrival-ring,
-  .react-flow__handle.mss-socket-hot,
+  .mss-socket-beacon,
   .mss-edge-flow,
   .mss-edge-active,
   .mss-dirty-dot,

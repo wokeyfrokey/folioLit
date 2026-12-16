@@ -1,0 +1,258 @@
+/**
+ * Unified 32px × 32px tactile socket handle for all whiteboard nodes.
+ *
+ * The outer React Flow `<Handle>` owns the full 32px × 32px transparent hitbox
+ * (`nodrag`, `cursor-grab active:cursor-grabbing`) so `onConnect`,
+ * `onConnectStart`, `onConnectEnd`, and wire-drop Quick-Create fire reliably
+ * anywhere inside the 32px zone without accidentally dragging the parent card.
+ *
+ * Inside, an `m.span` renders the crisp 10px visual dot with:
+ *  - hover/focus scale-up + semantic accent halo + eager micro-vibration wiggle
+ *    (oscillation suppressed under `MotionConfig reducedMotion="user"`);
+ *  - live connection-drag choreography from `WhiteboardActionsContext`:
+ *    originator locks at 1.55x, compatible targets pulse as magnetic beacons
+ *    (snapping brighter to 1.7x on pointer entry), and incompatible sockets dim.
+ */
+import React, { useState } from "react";
+import { Handle, type Position } from "@xyflow/react";
+import { m, useReducedMotion, type TargetAndTransition, type Transition } from "motion/react";
+import { isStagedNodeId } from "@studio/types/staged-nodes";
+import { SPRING_TACTILE } from "../ui/motion-tokens";
+import { useWhiteboardActions } from "./WhiteboardActionsContext";
+
+export interface TactileSocketHandleProps {
+  nodeId: string;
+  type: "source" | "target";
+  position: Position;
+  id?: string;
+  className?: string;
+  style?: React.CSSProperties;
+  /** "staged" renders amber styling for ephemeral workbench cards. */
+  variant?: "default" | "staged";
+  "data-testid"?: string;
+}
+
+const OUTPUT_HALO =
+  "0 0 0 2px var(--mss-card-bg), 0 0 0 5px rgba(99, 102, 241, 0.48)";
+const INPUT_HALO =
+  "0 0 0 2px var(--mss-card-bg), 0 0 0 5px rgba(16, 185, 129, 0.48)";
+const INPUT_SNAP_HALO =
+  "0 0 0 2px var(--mss-card-bg), 0 0 0 7px rgba(16, 185, 129, 0.65)";
+const STAGED_HALO =
+  "0 0 0 2px var(--mss-card-bg), 0 0 0 5px rgba(245, 158, 11, 0.52)";
+const STAGED_SNAP_HALO =
+  "0 0 0 2px var(--mss-card-bg), 0 0 0 7px rgba(245, 158, 11, 0.72)";
+
+export const TactileSocketHandle = React.memo(function TactileSocketHandle({
+  nodeId,
+  type,
+  position,
+  id,
+  className,
+  style,
+  variant = "default",
+  "data-testid": testId,
+}: TactileSocketHandleProps) {
+  const { connectingFrom } = useWhiteboardActions();
+  const shouldReduceMotion = useReducedMotion();
+  const [isHovered, setIsHovered] = useState(false);
+  const [isFocused, setIsFocused] = useState(false);
+
+  const isConnecting = connectingFrom !== null;
+  const normalizedId = id ?? null;
+
+  let isOrigin = false;
+  let isCompatibleTarget = false;
+  let isIncompatible = false;
+
+  if (connectingFrom) {
+    isOrigin =
+      connectingFrom.nodeId === nodeId &&
+      (connectingFrom.handleId ?? null) === normalizedId &&
+      (connectingFrom.handleType === null || connectingFrom.handleType === type);
+
+    if (!isOrigin) {
+      const isOppositeType =
+        connectingFrom.handleType === "source"
+          ? type === "target"
+          : connectingFrom.handleType === "target"
+            ? type === "source"
+            : type === "target";
+      const notSelf = connectingFrom.nodeId !== nodeId;
+      const notEphemeralPair = !(
+        isStagedNodeId(connectingFrom.nodeId) && isStagedNodeId(nodeId)
+      );
+      isCompatibleTarget = isOppositeType && notSelf && notEphemeralPair;
+      isIncompatible = !isCompatibleTarget;
+    }
+  }
+
+  const semanticHalo =
+    variant === "staged"
+      ? STAGED_HALO
+      : type === "source"
+        ? OUTPUT_HALO
+        : INPUT_HALO;
+  const targetSnapHalo =
+    variant === "staged"
+      ? STAGED_SNAP_HALO
+      : type === "target"
+        ? INPUT_SNAP_HALO
+        : OUTPUT_HALO;
+
+  const socketState = isOrigin
+    ? "origin"
+    : isCompatibleTarget
+      ? isHovered
+        ? "target-hover"
+        : "target-beacon"
+      : isIncompatible
+        ? "dimmed"
+        : isHovered || isFocused
+          ? "hover"
+          : "rest";
+
+  let animateTarget: TargetAndTransition;
+  let animateTransition: Transition = SPRING_TACTILE;
+
+  if (isOrigin) {
+    animateTarget = {
+      scale: 1.55,
+      opacity: 1,
+      x: 0,
+      rotate: 0,
+      boxShadow: semanticHalo,
+    };
+  } else if (isCompatibleTarget) {
+    if (isHovered) {
+      animateTarget = {
+        scale: 1.7,
+        opacity: 1,
+        x: 0,
+        rotate: 0,
+        boxShadow: targetSnapHalo,
+      };
+    } else if (shouldReduceMotion) {
+      animateTarget = {
+        scale: 1.4,
+        opacity: 1,
+        x: 0,
+        rotate: 0,
+        boxShadow: semanticHalo,
+      };
+    } else {
+      animateTarget = {
+        scale: [1.25, 1.55, 1.25],
+        opacity: 1,
+        x: 0,
+        rotate: 0,
+        boxShadow: semanticHalo,
+      };
+      animateTransition = {
+        scale: {
+          duration: 1.3,
+          repeat: Infinity,
+          ease: "easeInOut",
+        },
+        opacity: SPRING_TACTILE,
+      };
+    }
+  } else if (isIncompatible) {
+    animateTarget = {
+      scale: 0.85,
+      opacity: 0.3,
+      x: 0,
+      rotate: 0,
+      boxShadow: "none",
+    };
+  } else if (isHovered || isFocused) {
+    if (shouldReduceMotion || !isHovered) {
+      animateTarget = {
+        scale: 1.5,
+        opacity: 1,
+        x: 0,
+        rotate: 0,
+        boxShadow: semanticHalo,
+      };
+    } else {
+      animateTarget = {
+        scale: 1.5,
+        opacity: 1,
+        x: [0, -1.5, 1.5, -1, 1, 0],
+        rotate: [0, -8, 8, -5, 5, 0],
+        boxShadow: semanticHalo,
+      };
+      animateTransition = {
+        ...SPRING_TACTILE,
+        x: { duration: 0.34, ease: "easeInOut" },
+        rotate: { duration: 0.34, ease: "easeInOut" },
+      };
+    }
+  } else {
+    animateTarget = {
+      scale: 1,
+      opacity: 0.92,
+      x: 0,
+      rotate: 0,
+      boxShadow: "none",
+    };
+  }
+
+  const dotBackground =
+    variant === "staged"
+      ? "#F59E0B"
+      : isCompatibleTarget && isHovered
+        ? type === "target"
+          ? "#10B981"
+          : "var(--mss-cta)"
+        : "var(--mss-cta)";
+
+  const handleClasses = [
+    "nodrag",
+    "flex",
+    "h-8",
+    "w-8",
+    "items-center",
+    "justify-center",
+    "cursor-grab",
+    "active:cursor-grabbing",
+    isCompatibleTarget ? "mss-socket-hot" : "",
+    className ?? "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  return (
+    <Handle
+      id={id}
+      type={type}
+      position={position}
+      data-testid={testId ?? "mss-socket-handle"}
+      data-socket-state={socketState}
+      data-socket-connecting={isConnecting ? "true" : "false"}
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
+      onFocus={() => setIsFocused(true)}
+      onBlur={() => setIsFocused(false)}
+      className={handleClasses}
+      style={{
+        background: "transparent",
+        border: "none",
+        ...style,
+      }}
+    >
+      <m.span
+        data-testid="mss-socket-dot"
+        aria-hidden="true"
+        animate={animateTarget}
+        transition={animateTransition}
+        className={`pointer-events-none block h-2.5 w-2.5 rounded-full ring-2 ring-white dark:ring-slate-900 ${
+          isCompatibleTarget && !isHovered && !shouldReduceMotion
+            ? "mss-socket-beacon"
+            : ""
+        }`}
+        style={{ background: dotBackground }}
+      />
+    </Handle>
+  );
+});

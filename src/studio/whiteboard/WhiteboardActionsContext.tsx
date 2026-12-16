@@ -17,6 +17,7 @@ import type { QuickCreateSource } from "./NodeQuickCreateMenu";
 export interface SocketOrigin {
   nodeId: string;
   handleId: string | null;
+  handleType: "source" | "target" | null;
 }
 
 export interface WhiteboardActions {

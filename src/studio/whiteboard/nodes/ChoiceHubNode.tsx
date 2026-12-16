@@ -3,8 +3,9 @@
  * own `option-<n>` source handle, plus the `+` button that appends a row.
  */
 import React from "react";
-import { Handle, Position, type NodeProps } from "@xyflow/react";
+import { Position, type NodeProps } from "@xyflow/react";
 import type { CanvasNodeData } from "../canvas-graph";
+import { TactileSocketHandle } from "../TactileSocketHandle";
 import { useWhiteboardActions } from "../WhiteboardActionsContext";
 import { SocketTargetHandle } from "./SocketTargetHandle";
 import type { StudioNode } from "./node-types";
@@ -17,10 +18,12 @@ import {
 
 /** One `- option` row of a choice hub: label is editable, handle is fixed. */
 const OptionRow = React.memo(function OptionRow({
+  nodeId,
   hubUid,
   option,
   canRemove,
 }: {
+  nodeId: string;
   hubUid: string;
   option: NonNullable<CanvasNodeData["options"]>[number];
   canRemove: boolean;
@@ -31,7 +34,7 @@ const OptionRow = React.memo(function OptionRow({
   );
   return (
     <li
-      className="relative rounded border px-2 py-1"
+      className="relative rounded border py-1 pl-2 pr-5"
       style={OPTION_ROW_STYLE}
       data-testid={`mss-option-row-${option.handleId}`}
     >
@@ -77,11 +80,12 @@ const OptionRow = React.memo(function OptionRow({
         </span>
       )}
       {/* One dedicated source handle per option index (option-0, option-1, ...) */}
-      <Handle
+      <TactileSocketHandle
+        nodeId={nodeId}
         id={option.handleId}
         type="source"
         position={Position.Right}
-        style={{ top: "50%", right: -9 }}
+        style={{ top: "50%", right: -13 }}
       />
     </li>
   );
@@ -179,6 +183,7 @@ export const ChoiceHubNode = React.memo(function ChoiceHubNode({
         {rows.map((option) => (
           <OptionRow
             key={option.handleId}
+            nodeId={id}
             hubUid={hubUid}
             option={option}
             canRemove={rows.length > 1}

@@ -157,56 +157,26 @@
   display: none;
 }
 
-.react-flow__handle {
-  width: 10px;
-  height: 10px;
-  border: 2px solid var(--mss-card-bg);
-  background: var(--mss-cta);
-  opacity: 0.9;
-  /* Halo ring keeps sockets readable against the cards' dashed dividers. */
-  box-shadow: 0 0 0 2px var(--mss-card-bg);
-  transition:
-    transform 120ms ease,
-    box-shadow 120ms ease,
-    opacity 120ms ease;
+.react-flow__handle,
+.react-flow__handle.connectionindicator {
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  cursor: grab;
 }
 
-/* Subtle hover swell — must restate React Flow's centering translate, plain
-   scale() would knock the socket off the card edge. */
-.react-flow__handle-left:hover {
-  transform: translate(-50%, -50%) scale(1.18);
-  opacity: 1;
-}
-.react-flow__handle-right:hover {
-  transform: translate(50%, -50%) scale(1.18);
-  opacity: 1;
+.react-flow__handle:active,
+.react-flow__handle.connectionindicator:active {
+  cursor: grabbing;
 }
 
 .react-flow__minimap {
   overflow: hidden;
-}
-
-/* ---- Blender-style socket rewiring affordances ---- */
-
-/* A receiving socket while a wire is being dragged toward it. Side-specific so
-   the glow-swell keeps React Flow's edge-centering translate. */
-.react-flow__handle-left.mss-socket-hot,
-.react-flow__handle-left:hover.mss-socket-hot {
-  transform: translate(-50%, -50%) scale(1.25);
-  border-color: var(--accent);
-  box-shadow:
-    0 0 0 2px var(--mss-card-bg),
-    0 0 0 5px var(--accent-glow);
-  opacity: 1;
-}
-.react-flow__handle-right.mss-socket-hot,
-.react-flow__handle-right:hover.mss-socket-hot {
-  transform: translate(50%, -50%) scale(1.25);
-  border-color: var(--accent);
-  box-shadow:
-    0 0 0 2px var(--mss-card-bg),
-    0 0 0 5px var(--accent-glow);
-  opacity: 1;
 }
 
 /* Live connection noodle should read above cards, never under them. */

@@ -4,8 +4,9 @@
  * and unparsed raw blocks.
  */
 import React from "react";
-import { Handle, Position, type NodeProps } from "@xyflow/react";
+import { Position, type NodeProps } from "@xyflow/react";
 import { useWhiteboardActions } from "../WhiteboardActionsContext";
+import { TactileSocketHandle } from "../TactileSocketHandle";
 import { SocketTargetHandle } from "./SocketTargetHandle";
 import type { StudioNode } from "./node-types";
 import {
@@ -37,7 +38,7 @@ export const TitleNode = React.memo(function TitleNode({
     >
       <SocketTargetHandle nodeId={id} />
       <div className="flex items-center justify-between gap-2">
-        <div className="truncate text-xs font-bold tracking-tight">
+        <div className="min-w-0 flex-1 truncate text-xs font-bold tracking-tight">
           ~ {data.label}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
@@ -51,19 +52,6 @@ export const TitleNode = React.memo(function TitleNode({
               }}
             >
               ▶ start
-            </span>
-          )}
-          {!data.isStart && data.isUnreachable && (
-            <span
-              data-testid="mss-unreachable-pill"
-              className="mss-pill border px-1.5 py-0.5 text-[9px] font-medium"
-              style={{
-                borderColor: "var(--mss-border)",
-                color: "var(--mss-ink-muted)",
-              }}
-              title="No incoming => jumps in this file (still callable from GDScript)"
-            >
-              No incoming jumps
             </span>
           )}
           <button
@@ -138,12 +126,32 @@ export const TitleNode = React.memo(function TitleNode({
           )}
         </div>
       </div>
-      <div className="text-[10px]" style={{ color: "var(--mss-ink-muted)" }}>
-        {isExpanded
-          ? `${data.beatCount ?? 0} beats · 📄 opens Script Sheet`
-          : `${data.beatCount ?? 0} beats collapsed · + expands`}
+      <div
+        className="mt-0.5 flex items-center gap-1.5 text-[10px]"
+        style={{ color: "var(--mss-ink-muted)" }}
+      >
+        <span className="truncate">
+          {isExpanded
+            ? `${data.beatCount ?? 0} beats · 📄 opens Script Sheet`
+            : `${data.beatCount ?? 0} beats collapsed · + expands`}
+        </span>
+        {!data.isStart && data.isUnreachable && (
+          <span
+            data-testid="mss-unreachable-pill"
+            className="mss-pill shrink-0 border px-1.5 py-0.5 text-[9px] font-medium"
+            style={{
+              borderColor: "var(--mss-border)",
+              color: "var(--mss-ink-muted)",
+            }}
+            title="No incoming => jumps in this file (still callable from GDScript)"
+          >
+            No incoming jumps
+          </span>
+        )}
       </div>
-      {isExpanded && <Handle type="source" position={Position.Right} />}
+      {isExpanded && (
+        <TactileSocketHandle nodeId={id} type="source" position={Position.Right} />
+      )}
     </div>
   );
 });
@@ -161,7 +169,7 @@ export const FunctionNode = React.memo(function FunctionNode({
   return (
     <div
       data-beat-uid={beatUid}
-      className={`flex h-full w-full items-center gap-1.5 overflow-visible rounded-xl border px-3 py-2 shadow-sm ${
+      className={`flex h-full w-full items-center gap-1.5 overflow-visible rounded-xl border px-5 py-2 shadow-sm ${
         data.isHighlighted ? "mss-arrival-ring ring-2 ring-indigo-500" : ""
       }`}
       style={baseCardStyle}
@@ -229,7 +237,7 @@ export const FunctionNode = React.memo(function FunctionNode({
       >
         ×
       </button>
-      <Handle type="source" position={Position.Right} />
+      <TactileSocketHandle nodeId={id} type="source" position={Position.Right} />
     </div>
   );
 });
@@ -247,7 +255,7 @@ export const PortalNode = React.memo(function PortalNode({
   return (
     <div
       data-beat-uid={beatUid}
-      className={`flex h-full w-full flex-col justify-center gap-1 overflow-visible rounded-xl border px-3 py-2 shadow-sm ${
+      className={`flex h-full w-full flex-col justify-center gap-1 overflow-visible rounded-xl border px-5 py-2 shadow-sm ${
         data.isHighlighted ? "mss-arrival-ring ring-2 ring-indigo-500" : ""
       }`}
       style={{
@@ -353,7 +361,7 @@ export const PortalNode = React.memo(function PortalNode({
           </button>
         </div>
       )}
-      <Handle type="source" position={Position.Right} />
+      <TactileSocketHandle nodeId={id} type="source" position={Position.Right} />
     </div>
   );
 });
@@ -368,7 +376,7 @@ export const EndTerminalNode = React.memo(function EndTerminalNode({
     <div
       data-beat-uid={beatUid}
       data-testid="mss-end-terminal"
-      className={`mss-pill flex h-full w-full items-center justify-center gap-1.5 border px-3.5 py-1.5 text-xs font-bold shadow-sm ${
+      className={`mss-pill flex h-full w-full items-center justify-center gap-1.5 border px-5 py-1.5 text-xs font-bold shadow-sm ${
         data.isHighlighted ? "mss-arrival-ring ring-2 ring-indigo-500" : ""
       }`}
       style={{
@@ -426,7 +434,7 @@ export const CommentNode = React.memo(function CommentNode({
   return (
     <div
       data-beat-uid={beatUid}
-      className={`flex h-full w-full items-center gap-1 overflow-hidden rounded-lg border px-2.5 py-1 text-[11px] shadow-sm ${
+      className={`flex h-full w-full items-center gap-1 overflow-visible rounded-lg border px-5 py-1 text-[11px] shadow-sm ${
         isMistake ? "font-semibold not-italic" : "border-dashed italic"
       } ${data.isHighlighted ? "mss-arrival-ring ring-2 ring-indigo-500" : ""}`}
       style={
@@ -482,7 +490,7 @@ export const CommentNode = React.memo(function CommentNode({
       >
         ×
       </button>
-      <Handle type="source" position={Position.Right} />
+      <TactileSocketHandle nodeId={id} type="source" position={Position.Right} />
     </div>
   );
 });
@@ -514,7 +522,7 @@ export const RawBlockNode = React.memo(function RawBlockNode({
   return (
     <div
       data-beat-uid={beatUid}
-      className={`h-full w-full overflow-hidden rounded-xl border p-2.5 font-mono text-[11px] shadow-sm ${
+      className={`h-full w-full overflow-visible rounded-xl border px-5 py-2.5 font-mono text-[11px] shadow-sm ${
         data.isHighlighted ? "mss-arrival-ring ring-2 ring-indigo-500" : ""
       }`}
       style={baseCardStyle}
@@ -556,7 +564,7 @@ export const RawBlockNode = React.memo(function RawBlockNode({
         </div>
       </div>
       <pre className="line-clamp-4 whitespace-pre-wrap">{data.label}</pre>
-      <Handle type="source" position={Position.Right} />
+      <TactileSocketHandle nodeId={id} type="source" position={Position.Right} />
     </div>
   );
 });

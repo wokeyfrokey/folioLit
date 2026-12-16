@@ -510,6 +510,7 @@ function WhiteboardCanvasInner({
   const [connectingFrom, setConnectingFrom] = useState<{
     nodeId: string;
     handleId: string | null;
+    handleType: "source" | "target" | null;
   } | null>(null);
   const connectingOriginRef = useRef<{
     nodeId: string;
@@ -1977,6 +1978,7 @@ function WhiteboardCanvasInner({
           setConnectingFrom({
             nodeId: origin.nodeId,
             handleId: origin.handleId,
+            handleType: origin.handleType,
           });
         }}
         onConnectEnd={handleConnectEnd}
@@ -1988,6 +1990,7 @@ function WhiteboardCanvasInner({
           setConnectingFrom({
             nodeId: edge.source,
             handleId: edge.sourceHandle ?? null,
+            handleType: "source",
           });
         }}
         onReconnectEnd={handleReconnectEnd}

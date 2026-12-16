@@ -1,21 +1,19 @@
 /**
  * The receiving socket every card exposes on its left edge.
  *
- * While the writer drags a wire from another node's socket, this handle lights
- * up (`mss-socket-hot`) so legal landing spots are obvious Blender-style — the
- * glow reads live drag state from `WhiteboardActionsContext` instead of
- * `node.data`, keeping React Flow's node objects pure display data.
+ * Delegates to `<TactileSocketHandle />` so every target socket shares the
+ * 32px × 32px transparent hitbox, hover scale/wiggle, and magnetic beacon
+ * choreography.
  */
-import { Handle, Position } from "@xyflow/react";
-import { useSocketTargetGlow } from "../WhiteboardActionsContext";
+import { Position } from "@xyflow/react";
+import { TactileSocketHandle } from "../TactileSocketHandle";
 
 export function SocketTargetHandle({ nodeId }: { nodeId: string }) {
-  const linking = useSocketTargetGlow(nodeId);
   return (
-    <Handle
+    <TactileSocketHandle
+      nodeId={nodeId}
       type="target"
       position={Position.Left}
-      className={linking ? "mss-socket-hot" : undefined}
     />
   );
 }
