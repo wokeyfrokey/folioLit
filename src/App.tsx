@@ -307,16 +307,6 @@ export function App() {
     [stagedNodesByFile]
   );
 
-  useEffect(() => {
-    if (totalStagedCount <= 0) return;
-    const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = "";
-    };
-    window.addEventListener("beforeunload", onBeforeUnload);
-    return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [totalStagedCount]);
-
   const {
     recordSnapshot,
     undoSnapshot,
@@ -877,6 +867,16 @@ export function App() {
     [project]
   );
   const editedCount = changesIndex.editedFileCount;
+
+  useEffect(() => {
+    if (totalStagedCount <= 0 && editedCount <= 0) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [totalStagedCount, editedCount]);
   const diagnostics = useMemo(() => {
     if (!project || !schema) return [];
     return driverRegistry.getActiveDialect().lintWorkspace(project, schema);

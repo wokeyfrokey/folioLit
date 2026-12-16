@@ -207,6 +207,57 @@ async function fetchGitHubIdentity(
   }
 }
 
+const SEG = "[A-Za-z0-9._-]+";
+const GITHUB_PROXY_ALLOWLIST: ReadonlyArray<{
+  method: string;
+  pattern: RegExp;
+}> = [
+  { method: "GET", pattern: /^\/user$/ },
+  { method: "GET", pattern: /^\/user\/repos$/ },
+  { method: "GET", pattern: new RegExp(`^/repos/${SEG}/${SEG}$`) },
+  { method: "GET", pattern: new RegExp(`^/repos/${SEG}/${SEG}/branches$`) },
+  { method: "GET", pattern: new RegExp(`^/repos/${SEG}/${SEG}/branches/.+$`) },
+  { method: "POST", pattern: new RegExp(`^/repos/${SEG}/${SEG}/merge-upstream$`) },
+  { method: "GET", pattern: new RegExp(`^/repos/${SEG}/${SEG}/git/blobs/${SEG}$`) },
+  { method: "POST", pattern: new RegExp(`^/repos/${SEG}/${SEG}/git/blobs$`) },
+  { method: "GET", pattern: new RegExp(`^/repos/${SEG}/${SEG}/git/trees/${SEG}$`) },
+  { method: "POST", pattern: new RegExp(`^/repos/${SEG}/${SEG}/git/trees$`) },
+  { method: "GET", pattern: new RegExp(`^/repos/${SEG}/${SEG}/git/commits/${SEG}$`) },
+  { method: "POST", pattern: new RegExp(`^/repos/${SEG}/${SEG}/git/commits$`) },
+  { method: "GET", pattern: new RegExp(`^/repos/${SEG}/${SEG}/git/ref/.+$`) },
+  { method: "POST", pattern: new RegExp(`^/repos/${SEG}/${SEG}/git/refs$`) },
+  { method: "PATCH", pattern: new RegExp(`^/repos/${SEG}/${SEG}/git/refs/.+$`) },
+  { method: "GET", pattern: new RegExp(`^/repos/${SEG}/${SEG}/pulls$`) },
+  { method: "POST", pattern: new RegExp(`^/repos/${SEG}/${SEG}/pulls$`) },
+  { method: "GET", pattern: new RegExp(`^/repos/${SEG}/${SEG}/pulls/\\d+$`) },
+  { method: "PUT", pattern: new RegExp(`^/repos/${SEG}/${SEG}/pulls/\\d+/merge$`) },
+];
+
+export function isAllowedGitHubProxyRequest(
+  method: string,
+  upstreamPath: string
+): boolean {
+  let decoded = upstreamPath;
+  try {
+    decoded = decodeURIComponent(upstreamPath);
+  } catch {
+    return false;
+  }
+  if (
+    !upstreamPath.startsWith("/") ||
+    upstreamPath.includes("..") ||
+    decoded.includes("..") ||
+    decoded.includes("\\") ||
+    upstreamPath.includes("//")
+  ) {
+    return false;
+  }
+  const upperMethod = method.toUpperCase();
+  return GITHUB_PROXY_ALLOWLIST.some(
+    (rule) => rule.method === upperMethod && rule.pattern.test(upstreamPath)
+  );
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -411,12 +462,19 @@ export default {
 
     if (url.pathname.startsWith("/api/github/") && request.method !== "OPTIONS") {
       // config/login/callback are handled above; anything else under this
-      // namespace is a GitHub REST proxy that requires the sealed cookie.
+      // namespace is a GitHub REST proxy that requires the sealed cookie
+      // and must match the strict studio endpoint allowlist.
       const session = await readSession(request, env);
       if (!session) {
         return jsonResponse({ error: "unauthenticated" }, 401);
       }
       const upstreamPath = url.pathname.slice("/api/github".length);
+      if (
+        /(\.\.|%2e%2e)/i.test(request.url) ||
+        !isAllowedGitHubProxyRequest(request.method, upstreamPath)
+      ) {
+        return jsonResponse({ error: "forbidden_github_endpoint" }, 403);
+      }
       const upstream = await fetch(
         `https://api.github.com${upstreamPath}${url.search}`,
         {

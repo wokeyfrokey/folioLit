@@ -5,7 +5,11 @@
  * never see it.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import worker, { resetSessionKeyCache, type Env } from "../src/worker";
+import worker, {
+  isAllowedGitHubProxyRequest,
+  resetSessionKeyCache,
+  type Env,
+} from "../src/worker";
 
 const SESSION_COOKIE = "mss_gh_session";
 const STATE_COOKIE = "gh_oauth_state";
@@ -289,6 +293,48 @@ describe("Worker /api/github/* proxy", () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.oauthEnabled).toBe(true);
+  }, 20000);
+
+  it("blocks disallowed GitHub API methods, endpoints, and path traversal with 403", async () => {
+    const env = makeEnv();
+    const calls = mockGitHubUpstream();
+    const cbRes = await runHandshake(env, calls);
+    const sealedCookie = cookieValue(setCookies(cbRes), SESSION_COOKIE) as string;
+
+    const blockedRequests = [
+      new Request(`${ORIGIN}/api/github/repos/octo/story`, {
+        method: "DELETE",
+        headers: { Cookie: `${SESSION_COOKIE}=${sealedCookie}` },
+      }),
+      new Request(`${ORIGIN}/api/github/user/emails`, {
+        method: "GET",
+        headers: { Cookie: `${SESSION_COOKIE}=${sealedCookie}` },
+      }),
+      new Request(`${ORIGIN}/api/github/repos/octo/story/hooks`, {
+        method: "POST",
+        headers: { Cookie: `${SESSION_COOKIE}=${sealedCookie}` },
+      }),
+      new Request(`${ORIGIN}/api/github/orgs/acme/repos`, {
+        method: "GET",
+        headers: { Cookie: `${SESSION_COOKIE}=${sealedCookie}` },
+      }),
+    ];
+
+    for (const req of blockedRequests) {
+      const res = await worker.fetch(req, env);
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ error: "forbidden_github_endpoint" });
+    }
+    expect(
+      isAllowedGitHubProxyRequest(
+        "GET",
+        "/repos/octo/story/%2e%2e/%2e%2e/user/emails"
+      )
+    ).toBe(false);
+    expect(isAllowedGitHubProxyRequest("GET", "/repos/octo/story")).toBe(true);
+    expect(
+      isAllowedGitHubProxyRequest("PATCH", "/repos/octo/story/git/refs/heads/main")
+    ).toBe(true);
   }, 20000);
 });
 

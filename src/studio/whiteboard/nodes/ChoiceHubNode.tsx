@@ -34,7 +34,7 @@ const OptionRow = React.memo(function OptionRow({
   );
   return (
     <li
-      className="relative rounded border py-1 pl-2 pr-5"
+      className="relative min-h-[34px] rounded border py-1 pl-2 pr-5"
       style={OPTION_ROW_STYLE}
       data-testid={`mss-option-row-${option.handleId}`}
     >

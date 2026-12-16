@@ -120,7 +120,7 @@ export const ConditionNode = React.memo(function ConditionNode({
       </div>
       <ul className="space-y-1.5 text-xs">
         {rows.length === 0 && (
-          <li className="rounded border px-2 py-1 font-mono opacity-60" style={OPTION_ROW_STYLE}>
+          <li className="min-h-[34px] rounded border px-2 py-1 font-mono opacity-60" style={OPTION_ROW_STYLE}>
             {data.conditionExpr || "if ..."}
           </li>
         )}
@@ -129,7 +129,7 @@ export const ConditionNode = React.memo(function ConditionNode({
           return (
             <li
               key={branch.handleId}
-              className="relative space-y-1 rounded border py-1.5 pl-2 pr-5 font-mono text-[11px]"
+              className="relative min-h-[34px] space-y-1 rounded border py-1.5 pl-2 pr-5 font-mono text-[11px]"
               style={OPTION_ROW_STYLE}
               data-testid={`mss-branch-row-${branch.handleId}`}
             >
