@@ -62,7 +62,9 @@ test.describe("Change Notification Toast Stack & Cross-File Teleport (#11)", () 
 
     // Switch to another script in the sidebar (if available) or create a new script
     await page.getByRole("button", { name: "+ Script" }).click();
-    await expect(page.getByText(/NewScript/i).first()).toBeVisible();
+    // The root "+ Script" button names files `Script_N.dialogue`
+    // (FolderSidebar line ~188); only folder-scoped "+" uses `NewScript_`.
+    await expect(page.getByText(/Script_\d+\.dialogue|NewScript_/i).first()).toBeVisible();
 
     // Click the toast body to teleport back to Intro.dialogue and spotlight the node
     await toast.click();
