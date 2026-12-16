@@ -48,11 +48,17 @@ test.describe("Beat-Card Split & Merge Morphing (#5b)", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await enterSandbox(page);
 
+    // The sandbox intro has no pre-grouped multi-row card (every dialogue
+    // block is single-row), so extend the first dialogue card once to get a
+    // splittable 2-row card (same recipe as undo-redo.spec).
+    const card = page.locator(".react-flow__node-dialogue_line").first();
+    await card.getByTestId("mss-dialogue-extend").click();
+
     const initialCards = await page.getByTestId("mss-beat-card").count();
     const initialRows = await page.getByTestId("mss-dialogue-row").count();
 
-    // Ensure a multi-row card is available (Intro.dialogue already has a 3-row card in jas_branch)
-    const splitBtn = page.getByTestId("mss-split-card-at-row").first();
+    // A ✂ Split Card Here pill now sits on the divider between the two rows
+    const splitBtn = card.getByTestId("mss-split-card-at-row").first();
     await expect(splitBtn).toBeVisible();
     await splitBtn.click();
 
