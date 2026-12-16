@@ -30,7 +30,7 @@ import { ThemeProvider } from "./studio/theme/ThemeProvider";
 import { ConnectRepoModal } from "./studio/onboarding/ConnectRepoModal";
 import { TopBar } from "./studio/topbar/TopBar";
 import { FolderSidebar } from "./studio/sidebar/FolderSidebar";
-import { WhiteboardCanvas } from "./studio/whiteboard/WhiteboardCanvas";
+import { WhiteboardCanvas, type TeleportRequest } from "./studio/whiteboard/WhiteboardCanvas";
 import { ScriptSheetDrawer } from "./studio/screenplay/ScriptSheetDrawer";
 import { useBeatMutations, type MutationRecordOptions } from "./studio/whiteboard/useBeatMutations";
 import { useScriptHistory } from "./studio/hooks/useScriptHistory";
@@ -38,8 +38,9 @@ import { buildConditionHints } from "@core/reflection/condition-hints";
 import {
   applyPublishedBaseline,
   collectDraftTexts,
-  countEditedFiles,
 } from "./studio/topbar/publish-baseline";
+import { buildWorkspaceChangesIndex } from "./studio/utils/workspace-changes";
+import type { TeleportTarget } from "./studio/topbar/ChangesPopover";
 import { DebugDiffWorkspace } from "./studio/debug/DebugDiffWorkspace";
 import { SimulatorDrawer } from "./studio/simulator/SimulatorDrawer";
 import { PublishModal } from "./studio/topbar/PublishModal";
@@ -655,14 +656,78 @@ export function App() {
     if (!project) return {};
     return collectDraftTexts(project, driverRegistry.getActiveDialect());
   }, [project]);
-  const editedCount = useMemo(() => {
-    if (!project) return 0;
-    return countEditedFiles(project, driverRegistry.getActiveDialect());
-  }, [project]);
+  const changesIndex = useMemo(
+    () => buildWorkspaceChangesIndex(project, driverRegistry.getActiveDialect()),
+    [project]
+  );
+  const editedCount = changesIndex.editedFileCount;
   const diagnostics = useMemo(() => {
     if (!project || !schema) return [];
     return driverRegistry.getActiveDialect().lintWorkspace(project, schema);
   }, [project, schema]);
+
+  const teleportNonceRef = useRef(0);
+  const [teleportRequest, setTeleportRequest] = useState<TeleportRequest | null>(
+    null
+  );
+
+  const handleTeleportToTarget = useCallback(
+    (target: TeleportTarget) => {
+      if (!project) return;
+      const normalize = (p: string) =>
+        p.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+      const wanted = normalize(target.repoPath);
+      const match = Object.values(project.files).find(
+        (f) => normalize(f.repoPath) === wanted
+      );
+      if (!match) return;
+      setActiveFileId(match.fileId);
+      if (viewMode === "debug") {
+        setViewMode("diagram");
+      }
+      teleportNonceRef.current += 1;
+      setTeleportRequest({
+        fileId: match.fileId,
+        beatUid: target.beatUid,
+        sectionTitle: target.sectionTitle,
+        lineNumber: target.lineNumber,
+        nonce: teleportNonceRef.current,
+      });
+    },
+    [project, viewMode]
+  );
+
+  const handleRevertFile = useCallback(
+    (fileId: string) => {
+      // Reverting rewrites the file outside the gatekeeper, so
+      // the old snapshots no longer describe the edit chain.
+      clearFileHistory(fileId);
+      setProject((prev) => {
+        if (!prev) return prev;
+        const target = prev.files[fileId];
+        if (!target || target.baselineText === undefined) {
+          return prev;
+        }
+        const rebased = driverRegistry.getActiveDialect().parseFile({
+          fileId,
+          folderId: target.folderId || DEFAULT_FOLDER_ID,
+          folderSlug: fileFolderSlug(prev, target),
+          fileName: target.fileName,
+          repoPath: target.repoPath,
+          baseBlobSha: target.baseBlobSha,
+          rawText: target.baselineText,
+        });
+        return {
+          ...prev,
+          files: {
+            ...prev.files,
+            [fileId]: { ...rebased, baselineText: target.baselineText },
+          },
+        };
+      });
+    },
+    [clearFileHistory]
+  );
 
   return (
     <ThemeProvider>
@@ -705,6 +770,9 @@ export function App() {
                 branch={project.branch}
                 isSandbox={isSandbox}
                 editedCount={editedCount}
+                changesIndex={changesIndex}
+                onTeleportToTarget={handleTeleportToTarget}
+                onRevertFile={handleRevertFile}
                 viewMode={viewMode}
                 onChangeViewMode={setViewMode}
                 canUndo={canUndo}
@@ -842,6 +910,7 @@ export function App() {
                     onBatchDetach={handleBatchDetach}
                     onBatchDelete={handleBatchDelete}
                     arrivalBeat={arrivalBeat}
+                    teleportRequest={teleportRequest}
                   />
                 )}
 
@@ -854,36 +923,7 @@ export function App() {
                     }
                     diagnostics={diagnostics}
                     onJumpToLine={() => setViewMode("diagram")}
-                    onRevertFile={(fileId) => {
-                      // Reverting rewrites the file outside the gatekeeper, so
-                      // the old snapshots no longer describe the edit chain.
-                      clearFileHistory(fileId);
-                      setProject((prev) => {
-                        if (!prev) return prev;
-                        const target = prev.files[fileId];
-                        if (!target || target.baselineText === undefined) {
-                          return prev;
-                        }
-                        const rebased = driverRegistry
-                          .getActiveDialect()
-                          .parseFile({
-                            fileId,
-                            folderId: target.folderId || DEFAULT_FOLDER_ID,
-                            folderSlug: fileFolderSlug(prev, target),
-                            fileName: target.fileName,
-                            repoPath: target.repoPath,
-                            baseBlobSha: target.baseBlobSha,
-                            rawText: target.baselineText,
-                          });
-                        return {
-                          ...prev,
-                          files: {
-                            ...prev.files,
-                            [fileId]: { ...rebased, baselineText: target.baselineText },
-                          },
-                        };
-                       });
-                    }}
+                    onRevertFile={handleRevertFile}
                   />
                 )}
 

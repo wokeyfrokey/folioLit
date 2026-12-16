@@ -1,6 +1,9 @@
-import { m } from "motion/react";
+import { useEffect, useRef, useState } from "react";
+import { AnimatePresence, m } from "motion/react";
 import { useStudioTheme, type StudioTheme } from "../theme/ThemeProvider";
 import { AccentMenu } from "./AccentMenu";
+import { ChangesPopover, type TeleportTarget } from "./ChangesPopover";
+import type { WorkspaceChangesIndex } from "../utils/workspace-changes";
 import { TAP_DETENT, SPRING_TACTILE } from "../ui/motion-tokens";
 
 export interface TopBarProps {
@@ -8,6 +11,9 @@ export interface TopBarProps {
   branch: string;
   isSandbox: boolean;
   editedCount: number;
+  changesIndex?: WorkspaceChangesIndex;
+  onTeleportToTarget?: (target: TeleportTarget) => void;
+  onRevertFile?: (fileId: string) => void;
   viewMode: "diagram" | "debug" | "split";
   onChangeViewMode: (mode: "diagram" | "debug" | "split") => void;
   canUndo: boolean;
@@ -34,11 +40,21 @@ const THEME_LABELS: Record<StudioTheme, string> = {
   "soft-slate": "Slate",
 };
 
+const EMPTY_CHANGES_INDEX: WorkspaceChangesIndex = {
+  editedFileCount: 0,
+  totalAdded: 0,
+  totalRemoved: 0,
+  files: [],
+};
+
 export function TopBar({
   repoSlug,
   branch,
   isSandbox,
   editedCount,
+  changesIndex,
+  onTeleportToTarget,
+  onRevertFile,
   viewMode,
   onChangeViewMode,
   canUndo,
@@ -54,6 +70,30 @@ export function TopBar({
   onPublishClick,
 }: TopBarProps) {
   const { theme, setTheme } = useStudioTheme();
+  const [changesOpen, setChangesOpen] = useState(false);
+  const changesWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!changesOpen) {
+      return;
+    }
+    const onDocMouseDown = (e: MouseEvent) => {
+      if (!changesWrapRef.current?.contains(e.target as Node)) {
+        setChangesOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setChangesOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [changesOpen]);
 
   return (
     <header
@@ -77,15 +117,60 @@ export function TopBar({
         <span className="truncate text-sm font-semibold tracking-tight max-w-[120px] sm:max-w-none">
           {repoSlug}
         </span>
-        <span
-          className="mss-pill hidden border px-2.5 py-0.5 text-xs font-medium md:inline-flex"
-          style={{
-            borderColor: "var(--mss-border)",
-            color: "var(--mss-ink-muted)",
-          }}
-        >
-          {branch} · {editedCount > 0 ? `${editedCount} edited` : "Synced ✓"}
-        </span>
+        <div ref={changesWrapRef} className="relative hidden md:inline-flex">
+          <m.button
+            type="button"
+            data-testid="mss-changes-pill"
+            aria-expanded={changesOpen}
+            aria-haspopup="dialog"
+            aria-label={
+              editedCount > 0
+                ? `${branch}: ${editedCount} edited files — inspect changes`
+                : `${branch}: workspace synced — inspect changes`
+            }
+            onClick={() => setChangesOpen((v) => !v)}
+            whileTap={TAP_DETENT}
+            transition={SPRING_TACTILE}
+            className="mss-pill inline-flex min-h-[28px] items-center gap-1.5 border px-2.5 py-0.5 text-xs font-medium transition-colors"
+            style={{
+              borderColor: editedCount > 0 ? "var(--mss-cta)" : "var(--mss-border)",
+              color: editedCount > 0 ? "var(--mss-ink)" : "var(--mss-ink-muted)",
+              background: "var(--mss-card-bg)",
+            }}
+          >
+            <span>
+              {branch} · {editedCount > 0 ? `${editedCount} edited` : "Synced ✓"}
+            </span>
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 12 12"
+              fill="none"
+              aria-hidden="true"
+              className={`transition-transform duration-150 ${changesOpen ? "rotate-180" : ""}`}
+            >
+              <path
+                d="M3 4.5 6 7.5 9 4.5"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </m.button>
+
+          <AnimatePresence>
+            {changesOpen && (
+              <ChangesPopover
+                branch={branch}
+                changesIndex={changesIndex ?? EMPTY_CHANGES_INDEX}
+                onTeleportToTarget={(target) => onTeleportToTarget?.(target)}
+                onRevertFile={onRevertFile}
+                onClose={() => setChangesOpen(false)}
+              />
+            )}
+          </AnimatePresence>
+        </div>
         {isSandbox && (
           <span
             className="mss-pill hidden px-2.5 py-0.5 text-xs font-medium lg:inline-flex"

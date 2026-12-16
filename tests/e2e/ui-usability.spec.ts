@@ -119,19 +119,25 @@ test.describe("Master Script Studio — Empirical UI/UX & Usability Audit", () =
       .click({ timeout: 10000 });
     await expect(page.getByTestId("mss-show-dialogue")).toBeVisible();
 
-    // Verify Script Sheet does not obscure TopBar and fits within 1024px
-    const layoutCheck = await page.evaluate(() => {
-      const header = document.querySelector("header")?.getBoundingClientRect();
-      const sheet = document.querySelector("aside:last-of-type")?.getBoundingClientRect();
-      return {
-        headerBottom: header?.bottom ?? 0,
-        sheetTop: sheet?.top ?? 0,
-        sheetRight: sheet?.right ?? 0,
-        viewportWidth: window.innerWidth,
-      };
-    });
-    expect(layoutCheck.sheetTop).toBeGreaterThanOrEqual(layoutCheck.headerBottom - 1);
-    expect(layoutCheck.sheetRight).toBeLessThanOrEqual(layoutCheck.viewportWidth + 1);
+    // Verify Script Sheet does not obscure TopBar and fits within 1024px once slide-in settles
+    await expect
+      .poll(async () => {
+        const layoutCheck = await page.evaluate(() => {
+          const header = document.querySelector("header")?.getBoundingClientRect();
+          const sheet = document.querySelector("aside:last-of-type")?.getBoundingClientRect();
+          return {
+            headerBottom: header?.bottom ?? 0,
+            sheetTop: sheet?.top ?? 0,
+            sheetRight: sheet?.right ?? 0,
+            viewportWidth: window.innerWidth,
+          };
+        });
+        return (
+          layoutCheck.sheetTop >= layoutCheck.headerBottom - 1 &&
+          layoutCheck.sheetRight <= layoutCheck.viewportWidth + 1
+        );
+      })
+      .toBe(true);
 
     // Edit line to trigger dirty state and verify Revert button appears
     const textarea = page.locator("aside textarea").first();

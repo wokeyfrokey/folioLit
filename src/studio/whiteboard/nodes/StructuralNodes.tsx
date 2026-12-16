@@ -40,7 +40,7 @@ export const TitleNode = React.memo(function TitleNode({
         <div className="truncate text-xs font-bold tracking-tight">
           ~ {data.label}
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1.5">
           {data.isStart && (
             <span
               data-testid="mss-start-badge"

@@ -1,0 +1,450 @@
+import type {
+  BeatNode,
+  NarrativeProjectAST,
+  ScriptFileAST,
+  SemanticUid,
+} from "@core/ast/narrative-ast";
+import type { SourceSpan } from "@core/ast/source-span";
+import {
+  diffLineTexts,
+  groupLineHunks,
+  splitDiffLines,
+  type LineDiffHunk,
+  type LineDiffRow,
+} from "@core/diff/line-diff";
+import type { DialectDriver } from "@core/ports/dialect-driver.port";
+
+export interface WorkspaceChangeEntry {
+  /** Stable key for React rendering & selection. */
+  id: string;
+  fileId: string;
+  repoPath: string;
+  /** Nearest `~ section` title above the edit, or null if in preamble. */
+  sectionTitle: string | null;
+  /** 1-based line number in the live draft `.dialogue`. */
+  lineNumber: number;
+  /** Resolved CST beat/section UID if determinable, else null. */
+  beatUid: SemanticUid | null;
+  /** Human-readable change summary (e.g. "Edited line", "Added dialogue"). */
+  summary: string;
+  /** Compact single-line preview of removed text, if any. */
+  removedLine: string | null;
+  /** Compact single-line preview of added text, if any. */
+  addedLine: string | null;
+}
+
+export interface WorkspaceEditedFile {
+  fileId: string;
+  repoPath: string;
+  fileName: string;
+  folderPath: string;
+  addedCount: number;
+  removedCount: number;
+  pendingDelete: boolean;
+  changes: WorkspaceChangeEntry[];
+}
+
+export interface WorkspaceChangesIndex {
+  editedFileCount: number;
+  totalAdded: number;
+  totalRemoved: number;
+  files: WorkspaceEditedFile[];
+}
+
+interface FlatBeatRef {
+  uid: SemanticUid;
+  kind: BeatNode["kind"] | "title_section";
+  sectionTitle: string | null;
+  span: SourceSpan;
+  beat: BeatNode | null;
+}
+
+function extractFolderPath(repoPath: string): string {
+  const normalized = repoPath.replace(/\\/g, "/");
+  const lastSlash = normalized.lastIndexOf("/");
+  return lastSlash > 0 ? normalized.slice(0, lastSlash) : "";
+}
+
+function isNonSyntheticSpan(span: SourceSpan): boolean {
+  return span.rawText !== "" || span.startLine > 0 || span.endLine > 0;
+}
+
+function flattenFileBeats(file: ScriptFileAST): FlatBeatRef[] {
+  const refs: FlatBeatRef[] = [];
+
+  const visitBeats = (
+    beats: readonly BeatNode[],
+    sectionTitle: string | null
+  ): void => {
+    for (const beat of beats) {
+      if (beat.span.deleted) {
+        continue;
+      }
+      refs.push({
+        uid: beat.uid,
+        kind: beat.kind,
+        sectionTitle,
+        span: beat.span,
+        beat,
+      });
+      if (beat.kind === "choice_hub") {
+        for (const option of beat.options) {
+          visitBeats(option.body, sectionTitle);
+        }
+      } else if (beat.kind === "condition") {
+        for (const branch of beat.branches) {
+          visitBeats(branch.body, sectionTitle);
+        }
+      }
+    }
+  };
+
+  visitBeats(file.preamble, null);
+  for (const section of file.sections) {
+    refs.push({
+      uid: section.uid,
+      kind: "title_section",
+      sectionTitle: section.title,
+      span: section.span,
+      beat: null,
+    });
+    visitBeats(section.body, section.title);
+  }
+
+  return refs;
+}
+
+/**
+ * Finds the nearest `~ section` header above (or on) `draftLineNumber` (1-based).
+ */
+function findNearestSectionTitle(
+  draftLines: readonly string[],
+  draftLineNumber: number
+): string | null {
+  const startIdx = Math.min(
+    Math.max(0, draftLineNumber - 1),
+    draftLines.length - 1
+  );
+  for (let i = startIdx; i >= 0; i -= 1) {
+    const line = draftLines[i] ?? "";
+    const match = /^\s*~\s+(.+?)\s*$/.exec(line);
+    if (match && match[1]) {
+      return match[1].trim();
+    }
+  }
+  return null;
+}
+
+function beatMatchesLineText(beat: BeatNode, lineText: string): boolean {
+  const trimmed = lineText.trim();
+  if (!trimmed) return false;
+  switch (beat.kind) {
+    case "dialogue_line":
+      return trimmed.includes(beat.text) || (beat.speaker !== "" && trimmed.startsWith(`${beat.speaker}:`));
+    case "portal_jump":
+      return trimmed.includes(beat.targetRaw);
+    case "function_call":
+      return trimmed.includes(beat.callee);
+    case "condition":
+      return (
+        trimmed.startsWith("if ") ||
+        trimmed.startsWith("elif ") ||
+        trimmed === "else:" ||
+        trimmed.startsWith("%")
+      );
+    case "choice_hub":
+      return beat.options.some((opt) => opt.text && trimmed.includes(opt.text));
+    case "end_terminal":
+      return trimmed.startsWith("=> END");
+    default:
+      return false;
+  }
+}
+
+function resolveBeatRefForHunk(
+  refs: readonly FlatBeatRef[],
+  sectionTitle: string | null,
+  oldLineNumber: number | null,
+  newLineNumber: number,
+  addedLines: readonly string[]
+): FlatBeatRef | null {
+  // 1. Prefer an exact non-synthetic SourceSpan match (prefer innermost beat over container/section).
+  const candidateZeroLines: number[] = [];
+  if (oldLineNumber !== null && oldLineNumber > 0) {
+    candidateZeroLines.push(oldLineNumber - 1);
+  }
+  if (newLineNumber > 0) {
+    candidateZeroLines.push(newLineNumber - 1);
+  }
+
+  for (const zeroLine of candidateZeroLines) {
+    let best: FlatBeatRef | null = null;
+    for (const ref of refs) {
+      if (!isNonSyntheticSpan(ref.span)) continue;
+      if (zeroLine >= ref.span.startLine && zeroLine <= ref.span.endLine) {
+        // Prefer leaf beats over title_section or container beats (tighter span).
+        if (
+          !best ||
+          (best.kind === "title_section" && ref.kind !== "title_section") ||
+          ref.span.endLine - ref.span.startLine <=
+            best.span.endLine - best.span.startLine
+        ) {
+          best = ref;
+        }
+      }
+    }
+    if (best) {
+      return best;
+    }
+  }
+
+  // 2. Fallback for newly inserted synthetic beats (span 0..0): match dirty beats in same section.
+  const primaryAdded = addedLines.find((l) => l.trim() !== "") ?? "";
+  if (primaryAdded) {
+    for (const ref of refs) {
+      if (ref.sectionTitle !== sectionTitle || !ref.beat) continue;
+      if (ref.span.dirty && beatMatchesLineText(ref.beat, primaryAdded)) {
+        return ref;
+      }
+    }
+  }
+
+  // 3. Last resort: if we know the sectionTitle, resolve to the section header itself.
+  if (sectionTitle) {
+    const sectionRef = refs.find(
+      (ref) => ref.kind === "title_section" && ref.sectionTitle === sectionTitle
+    );
+    if (sectionRef) {
+      return sectionRef;
+    }
+  }
+
+  return null;
+}
+
+function summarizeHunk(
+  addedLines: readonly string[],
+  removedLines: readonly string[],
+  matchedRef: FlatBeatRef | null
+): string {
+  const firstAdded = addedLines.find((l) => l.trim() !== "")?.trim() ?? "";
+  const firstRemoved = removedLines.find((l) => l.trim() !== "")?.trim() ?? "";
+  const kind = matchedRef?.kind ?? null;
+
+  if (removedLines.length > 0 && addedLines.length > 0) {
+    if (kind === "portal_jump" || firstAdded.startsWith("=> ")) {
+      return "Rewired jump";
+    }
+    if (
+      kind === "condition" ||
+      /^(if|elif|else:|%)/.test(firstAdded)
+    ) {
+      return "Edited condition";
+    }
+    if (kind === "function_call" || firstAdded.startsWith("do ")) {
+      return "Edited function";
+    }
+    if (kind === "choice_hub" || firstAdded.startsWith("- ")) {
+      return "Edited choice";
+    }
+    return "Edited line";
+  }
+
+  if (addedLines.length > 0) {
+    if (firstAdded.startsWith("~ ")) {
+      return "Added section";
+    }
+    if (kind === "portal_jump" || firstAdded.startsWith("=> ")) {
+      return "Added jump";
+    }
+    if (
+      kind === "condition" ||
+      /^(if|elif|else:|%)/.test(firstAdded)
+    ) {
+      return "Added condition";
+    }
+    if (kind === "function_call" || firstAdded.startsWith("do ")) {
+      return "Added function";
+    }
+    if (kind === "choice_hub" || firstAdded.startsWith("- ")) {
+      return "Added choice";
+    }
+    return "Added dialogue";
+  }
+
+  if (firstRemoved.startsWith("~ ")) {
+    return "Removed section";
+  }
+  if (firstRemoved.startsWith("=> ")) {
+    return "Removed jump";
+  }
+  if (/^(if|elif|else:|%)/.test(firstRemoved)) {
+    return "Removed condition";
+  }
+  return "Removed line";
+}
+
+function pickPreviewLine(lines: readonly string[]): string | null {
+  if (lines.length === 0) return null;
+  const nonEmpty = lines.find((line) => line.trim() !== "");
+  return (nonEmpty ?? lines[0] ?? "").trim();
+}
+
+/**
+ * Computes the nearest 1-based draft line number for each hunk, including pure
+ * deletion hunks whose own rows have `newLineNumber === null`.
+ */
+function resolveDraftLineForHunk(
+  hunk: LineDiffHunk,
+  allRows: readonly LineDiffRow[],
+  draftLineCount: number
+): number {
+  const direct = hunk.rows.find((r) => r.newLineNumber !== null)?.newLineNumber;
+  if (direct !== null && direct !== undefined) {
+    return direct;
+  }
+  const firstRow = hunk.rows[0];
+  const idx = firstRow ? allRows.indexOf(firstRow) : -1;
+  if (idx >= 0) {
+    for (let i = idx - 1; i >= 0; i -= 1) {
+      const candidate = allRows[i]?.newLineNumber;
+      if (candidate !== null && candidate !== undefined) {
+        return Math.min(Math.max(1, draftLineCount), candidate + 1);
+      }
+    }
+  }
+  return 1;
+}
+
+/**
+ * Pure, single-source-of-truth indexer of all local edits across the entire
+ * workspace (live CST / emitted draft vs. synced baseline).
+ */
+export function buildWorkspaceChangesIndex(
+  project: NarrativeProjectAST | null,
+  dialect: DialectDriver
+): WorkspaceChangesIndex {
+  if (!project) {
+    return {
+      editedFileCount: 0,
+      totalAdded: 0,
+      totalRemoved: 0,
+      files: [],
+    };
+  }
+
+  const editedFiles: WorkspaceEditedFile[] = [];
+  let totalAdded = 0;
+  let totalRemoved = 0;
+
+  const sortedFiles = Object.values(project.files).sort((a, b) =>
+    a.repoPath.localeCompare(b.repoPath)
+  );
+
+  for (const file of sortedFiles) {
+    if (file.pendingDelete) {
+      const baselineLines = splitDiffLines(file.baselineText ?? "");
+      const removedCount = baselineLines.length;
+      totalRemoved += removedCount;
+      editedFiles.push({
+        fileId: file.fileId,
+        repoPath: file.repoPath,
+        fileName: file.fileName,
+        folderPath: extractFolderPath(file.repoPath),
+        addedCount: 0,
+        removedCount,
+        pendingDelete: true,
+        changes: [
+          {
+            id: `${file.fileId}::pending_delete`,
+            fileId: file.fileId,
+            repoPath: file.repoPath,
+            sectionTitle: null,
+            lineNumber: 1,
+            beatUid: null,
+            summary: "Deleted script",
+            removedLine: pickPreviewLine(baselineLines),
+            addedLine: null,
+          },
+        ],
+      });
+      continue;
+    }
+
+    const draftText = dialect.emitNonDestructiveFile(file, project);
+    const baselineText =
+      file.baselineText !== undefined
+        ? file.baselineText
+        : file.dirty
+          ? ""
+          : draftText;
+
+    const diff = diffLineTexts(baselineText, draftText);
+    if (diff.unchanged) {
+      continue;
+    }
+
+    const draftLines = splitDiffLines(draftText);
+    const hunks = groupLineHunks(diff, 0);
+    const beatRefs = flattenFileBeats(file);
+
+    const changes: WorkspaceChangeEntry[] = hunks.map((hunk) => {
+      const addedLines = hunk.rows
+        .filter((r) => r.kind === "add")
+        .map((r) => r.content);
+      const removedLines = hunk.rows
+        .filter((r) => r.kind === "remove")
+        .map((r) => r.content);
+
+      const lineNumber = resolveDraftLineForHunk(
+        hunk,
+        diff.rows,
+        draftLines.length
+      );
+      const oldLineNumber =
+        hunk.rows.find((r) => r.oldLineNumber !== null)?.oldLineNumber ?? null;
+
+      const sectionTitle = findNearestSectionTitle(draftLines, lineNumber);
+      const matchedRef = resolveBeatRefForHunk(
+        beatRefs,
+        sectionTitle,
+        oldLineNumber,
+        lineNumber,
+        addedLines
+      );
+
+      return {
+        id: `${file.fileId}::${hunk.id}`,
+        fileId: file.fileId,
+        repoPath: file.repoPath,
+        sectionTitle,
+        lineNumber,
+        beatUid: matchedRef?.uid ?? null,
+        summary: summarizeHunk(addedLines, removedLines, matchedRef),
+        removedLine: pickPreviewLine(removedLines),
+        addedLine: pickPreviewLine(addedLines),
+      };
+    });
+
+    totalAdded += diff.additions;
+    totalRemoved += diff.deletions;
+
+    editedFiles.push({
+      fileId: file.fileId,
+      repoPath: file.repoPath,
+      fileName: file.fileName,
+      folderPath: extractFolderPath(file.repoPath),
+      addedCount: diff.additions,
+      removedCount: diff.deletions,
+      pendingDelete: false,
+      changes,
+    });
+  }
+
+  return {
+    editedFileCount: editedFiles.length,
+    totalAdded,
+    totalRemoved,
+    files: editedFiles,
+  };
+}

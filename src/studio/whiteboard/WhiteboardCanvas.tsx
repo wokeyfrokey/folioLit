@@ -21,7 +21,7 @@ import type { ReflectedFunction } from "@core/ast/schema-contract";
 import { isStagedNodeId, type StagedNode } from "@studio/types/staged-nodes";
 import { LassoSelectionOverlay } from "./LassoSelectionOverlay";
 import { findNodesInLasso, type Point2D } from "./lasso-geometry";
-import { buildTableOfContents, buildCanvasGraph, type CanvasEdgeSpec } from "./canvas-graph";
+import { buildTableOfContents, buildCanvasGraph, titleNodeId, type CanvasEdgeSpec } from "./canvas-graph";
 import { TableOfContentsPanel } from "./TableOfContentsPanel";
 import {
   studioNodeTypes,
@@ -105,6 +105,18 @@ export interface WhiteboardCanvasProps {
    * monotonically increasing nonce so repeated hits on the same beat re-pulse.
    */
   arrivalBeat?: { uid: string; nonce: number } | null;
+  /**
+   * Cross-file / workspace-changes camera teleport request.
+   */
+  teleportRequest?: TeleportRequest | null;
+}
+
+export interface TeleportRequest {
+  fileId: string;
+  beatUid: string | null;
+  sectionTitle: string | null;
+  lineNumber: number | null;
+  nonce: number;
 }
 
 /** Deep enough that `Fit View` can show a whole multi-section tree at once. */
@@ -256,6 +268,7 @@ function WhiteboardCanvasInner({
   onBatchDetach,
   onBatchDelete,
   arrivalBeat,
+  teleportRequest,
 }: WhiteboardCanvasProps) {
   const { screenToFlowPosition, zoomTo, getZoom, setCenter, setViewport } =
     useReactFlow();
@@ -263,6 +276,7 @@ function WhiteboardCanvasInner({
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const flashTimer = useRef<number | null>(null);
   const flashRaf = useRef<number | null>(null);
+  const handledTeleportNonceRef = useRef<number | null>(null);
   /** Latest laid-out nodes, so `frameGraph` works from camera-only callbacks. */
   const graphNodesRef = useRef<Node<StudioNodeData>[]>([]);
   /**
@@ -530,6 +544,13 @@ function WhiteboardCanvasInner({
     if (!fileId || graph.nodes.length === 0) {
       return;
     }
+    if (
+      teleportRequest &&
+      teleportRequest.fileId === fileId &&
+      handledTeleportNonceRef.current !== teleportRequest.nonce
+    ) {
+      return;
+    }
     // React Flow needs one frame to register the new node dimensions.
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => frameGraph());
@@ -598,6 +619,103 @@ function WhiteboardCanvasInner({
     setActiveNodeId(hit.id);
     pulseNode(hit.id);
   }, [arrivalBeat, pulseNode]);
+
+  /**
+   * Cross-file or workspace-changes teleport: resolve the target node in the
+   * active graph, expand its section if collapsed, center the camera in the
+   * unobstructed viewport (to the right of the left rail), and ring it.
+   */
+  useEffect(() => {
+    if (
+      !teleportRequest ||
+      !fileId ||
+      teleportRequest.fileId !== fileId ||
+      handledTeleportNonceRef.current === teleportRequest.nonce ||
+      graph.nodes.length === 0
+    ) {
+      return;
+    }
+
+    let hit: (typeof graph.nodes)[number] | undefined;
+    if (teleportRequest.beatUid) {
+      hit = graph.nodes.find((node) => {
+        const data = node.data as StudioNodeData;
+        return (
+          data.beatUid === teleportRequest.beatUid ||
+          node.id === teleportRequest.beatUid ||
+          data.lastBeatUid === teleportRequest.beatUid ||
+          Boolean(data.beats?.some((row) => row.uid === teleportRequest.beatUid))
+        );
+      });
+    }
+
+    if (!hit && teleportRequest.sectionTitle && activeFile) {
+      const section = activeFile.sections.find(
+        (s) => s.title === teleportRequest.sectionTitle
+      );
+      if (section) {
+        if (collapsedSections.has(section.uid)) {
+          setCollapsedSections((prev) => {
+            const next = new Set(prev);
+            next.delete(section.uid);
+            return next;
+          });
+          return;
+        }
+        hit =
+          graph.nodes.find((node) => node.id === titleNodeId(section.uid)) ??
+          graph.nodes.find(
+            (node) => (node.data as StudioNodeData).ownerSection === section.uid
+          );
+      }
+    }
+
+    if (!hit) {
+      hit = graph.nodes[0];
+    }
+    if (!hit) {
+      return;
+    }
+
+    const ownerSection = (hit.data as StudioNodeData).ownerSection;
+    if (ownerSection && collapsedSections.has(ownerSection)) {
+      setCollapsedSections((prev) => {
+        const next = new Set(prev);
+        next.delete(ownerSection);
+        return next;
+      });
+      return;
+    }
+
+    handledTeleportNonceRef.current = teleportRequest.nonce;
+    const targetNode = hit;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        const zoom = Math.max(getZoom(), TOC_MIN_ZOOM);
+        const hostW = canvasHostRef.current?.clientWidth ?? 0;
+        const inset = hostW >= 900 ? RAIL_INSET : 0;
+        const centerX =
+          targetNode.position.x + targetNode.width / 2 - inset / (2 * zoom);
+        const centerY = targetNode.position.y + targetNode.height / 2;
+        void setCenter(centerX, centerY, {
+          zoom,
+          duration: prefersReducedMotion() ? 0 : 320,
+        });
+        setActiveNodeId(targetNode.id);
+        pulseNode(targetNode.id);
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [
+    teleportRequest,
+    fileId,
+    activeFile,
+    graph.nodes,
+    collapsedSections,
+    getZoom,
+    setCenter,
+    pulseNode,
+  ]);
 
   /**
    * TOC navigation: pan + zoom the camera onto a card, ring it for a moment and
