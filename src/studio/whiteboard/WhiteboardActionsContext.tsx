@@ -20,6 +20,21 @@ export interface SocketOrigin {
   handleType: "source" | "target" | null;
 }
 
+/**
+ * One-shot tactile cue for #14. A `reject` fires when a dragged wire is
+ * released on an illegal socket (self-loop, output→output, blocked
+ * ephemeral→ephemeral) so the failure shakes instead of silently vanishing;
+ * a `snap` fires when a wire locks into a legal target (or a wire-drop
+ * Quick-Create completes). Carries a monotonic `nonce` so repeated cues on
+ * the same socket re-trigger rather than being de-duplicated.
+ */
+export interface SocketCue {
+  kind: "reject" | "snap";
+  nodeId: string;
+  handleId: string | null;
+  nonce: number;
+}
+
 export interface WhiteboardActions {
   /** Every beat mutation, owned by App through the mutateActiveFile gatekeeper. */
   mutations: BeatMutationActions;
@@ -61,6 +76,8 @@ export interface WhiteboardActions {
    * never churn mid-drag.
    */
   connectingFrom: SocketOrigin | null;
+  /** Non-null for ~one animation cycle after a socket rejection-shake / snap-pulse (#14). */
+  socketCue: SocketCue | null;
   /** Scope-aware deletion with Undo toast feedback when nested beats are cascade-deleted. */
   deleteNode: (targetUid: string) => void;
   /** 1-click quick-fix for a dangling `=> missing_section` portal. */

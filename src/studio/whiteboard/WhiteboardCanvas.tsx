@@ -532,6 +532,38 @@ function WhiteboardCanvasInner({
     handleId: string | null;
     handleType: "source" | "target" | null;
   } | null>(null);
+  // #14: monotonic nonce so identical successive cues on one socket replay.
+  const socketCueSeq = useRef(0);
+  const socketCueTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [socketCue, setSocketCue] = useState<{
+    kind: "reject" | "snap";
+    nodeId: string;
+    handleId: string | null;
+    nonce: number;
+  } | null>(null);
+  const flashSocketCue = useCallback(
+    (kind: "reject" | "snap", nodeId: string, handleId: string | null) => {
+      socketCueSeq.current += 1;
+      setSocketCue({ kind, nodeId, handleId, nonce: socketCueSeq.current });
+      if (socketCueTimer.current) clearTimeout(socketCueTimer.current);
+      // Clear just past the longest cue (snap 0.5s) so a stale cue never
+      // re-animates a socket that remounts (e.g. after the node re-groups).
+      socketCueTimer.current = setTimeout(() => setSocketCue(null), 620);
+    },
+    []
+  );
+  useEffect(
+    () => () => {
+      if (socketCueTimer.current) clearTimeout(socketCueTimer.current);
+    },
+    []
+  );
+  // Remembers the wire-drop origin so a completed Quick-Create can snap-pulse
+  // the socket the drop started from.
+  const quickCreateOriginRef = useRef<{
+    nodeId: string;
+    handleId: string | null;
+  } | null>(null);
   const [quickCreateSource, setQuickCreateSource] =
     useState<QuickCreateSource | null>(null);
   const [pendingFocusBeatUid, setPendingFocusBeatUid] = useState<string | null>(
@@ -894,12 +926,14 @@ function WhiteboardCanvasInner({
       return;
     }
     if (isStagedNodeId(connection.target)) {
+      flashSocketCue("snap", connection.target, connection.targetHandle ?? null);
       onPromoteStagedNode?.(connection.target, {
         sourceBeatUid: beatOriginOf(connection.source, connection.sourceHandle),
         sourceHandle: connection.sourceHandle ?? null,
       });
       return;
     }
+    flashSocketCue("snap", connection.target, connection.targetHandle ?? null);
     beatActions.rewireConnection({
       sourceNodeId: beatOriginOf(connection.source, connection.sourceHandle),
       sourceHandle: connection.sourceHandle ?? null,
@@ -919,6 +953,11 @@ function WhiteboardCanvasInner({
     const moved =
       oldEdge.source !== newConnection.source ||
       (oldEdge.sourceHandle ?? null) !== (newConnection.sourceHandle ?? null);
+    flashSocketCue(
+      "snap",
+      newConnection.target,
+      newConnection.targetHandle ?? null
+    );
     if (moved) {
       beatActions.disconnectConnection({
         sourceNodeId: beatOriginOf(oldEdge.source, oldEdge.sourceHandle),
@@ -1003,13 +1042,42 @@ function WhiteboardCanvasInner({
       if (!origin || origin.handleType !== "source" || !origin.nodeId) {
         return;
       }
-      if (connectionState?.isValid || connectionState?.toNode) {
+      if (connectionState?.isValid) {
+        return;
+      }
+      if (connectionState?.toNode) {
+        // Illegal landing (self-loop, output→output, ephemeral pair, end
+        // terminal…): shake the socket that refused the wire.
+        const handleEl =
+          event.target instanceof Element
+            ? event.target.closest(".react-flow__handle")
+            : null;
+        const csHandleId = (
+          connectionState as { toHandle?: { id?: string | null } }
+        ).toHandle?.id;
+        const toNodeId =
+          handleEl?.getAttribute("data-nodeid") ??
+          (connectionState.toNode as { id?: string }).id ??
+          null;
+        if (toNodeId) {
+          flashSocketCue(
+            "reject",
+            toNodeId,
+            csHandleId !== undefined
+              ? csHandleId ?? null
+              : handleEl?.getAttribute("data-handleid") ?? null
+          );
+        }
         return;
       }
       const target = resolveQuickCreateTarget(origin.nodeId, origin.handleId);
       if (!target) {
         return;
       }
+      quickCreateOriginRef.current = {
+        nodeId: origin.nodeId,
+        handleId: origin.handleId ?? null,
+      };
 
       const touch =
         "changedTouches" in event && event.changedTouches.length > 0
@@ -1063,11 +1131,18 @@ function WhiteboardCanvasInner({
               };
 
       setQuickCreateSource(null);
+      const origin = quickCreateOriginRef.current;
+      quickCreateOriginRef.current = null;
       beatActions.quickInsertAtTarget(target, kind, (createdUid) => {
         setPendingFocusBeatUid(createdUid);
+        // The wire locked into the freshly created card: confirm with a
+        // snap pulse back on the socket the drop started from.
+        if (origin) {
+          flashSocketCue("snap", origin.nodeId, origin.handleId);
+        }
       });
     },
-    [quickCreateSource, beatActions]
+    [quickCreateSource, beatActions, flashSocketCue]
   );
 
   useEffect(() => {
@@ -1218,6 +1293,7 @@ function WhiteboardCanvasInner({
       openQuickCreate: setQuickCreateSource,
       requestFunctionDrop,
       connectingFrom,
+      socketCue,
       deleteNode,
       createMissingSection: beatActions.createMissingSection,
       detachNode,
@@ -1242,6 +1318,7 @@ function WhiteboardCanvasInner({
       configureFunction,
       requestFunctionDrop,
       connectingFrom,
+      socketCue,
       deleteNode,
       detachNode,
       onUpdateStagedNode,

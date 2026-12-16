@@ -13,12 +13,20 @@
  *    originator locks at 1.55x, compatible targets pulse as magnetic beacons
  *    (snapping brighter to 1.7x on pointer entry), and incompatible sockets dim.
  */
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Handle, type Position } from "@xyflow/react";
 import { m, useReducedMotion, type TargetAndTransition, type Transition } from "motion/react";
 import { isStagedNodeId } from "@studio/types/staged-nodes";
-import { SPRING_TACTILE } from "../ui/motion-tokens";
-import { useWhiteboardActions } from "./WhiteboardActionsContext";
+import {
+  SOCKET_REJECT_SHAKE_KEYFRAMES,
+  SOCKET_REJECT_TRANSITION,
+  SOCKET_SNAP_PULSE_KEYFRAMES,
+  SOCKET_SNAP_TRANSITION,
+  SOCKET_WIGGLE_KEYFRAMES,
+  SOCKET_WIGGLE_TRANSITION,
+  SPRING_TACTILE,
+} from "../ui/motion-tokens";
+import { useWhiteboardActions, type SocketCue } from "./WhiteboardActionsContext";
 
 export interface TactileSocketHandleProps {
   nodeId: string;
@@ -42,6 +50,8 @@ const STAGED_HALO =
   "0 0 0 2px var(--mss-card-bg), 0 0 0 5px rgba(245, 158, 11, 0.52)";
 const STAGED_SNAP_HALO =
   "0 0 0 2px var(--mss-card-bg), 0 0 0 7px rgba(245, 158, 11, 0.72)";
+const REJECT_HALO =
+  "0 0 0 2px var(--mss-card-bg), 0 0 0 6px rgba(225, 29, 72, 0.55)";
 
 export const TactileSocketHandle = React.memo(function TactileSocketHandle({
   nodeId,
@@ -53,13 +63,36 @@ export const TactileSocketHandle = React.memo(function TactileSocketHandle({
   variant = "default",
   "data-testid": testId,
 }: TactileSocketHandleProps) {
-  const { connectingFrom } = useWhiteboardActions();
+  const { connectingFrom, socketCue } = useWhiteboardActions();
   const shouldReduceMotion = useReducedMotion();
   const [isHovered, setIsHovered] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
 
   const isConnecting = connectingFrom !== null;
   const normalizedId = id ?? null;
+
+  // #14: capture one-shot rejection-shake / snap-pulse cues aimed at THIS
+  // socket. The nonce guards against replaying a cue after remount.
+  const [activeCue, setActiveCue] = useState<SocketCue | null>(null);
+  const seenCueNonce = useRef(0);
+  useEffect(() => {
+    if (!socketCue || socketCue.nonce === seenCueNonce.current) {
+      return;
+    }
+    if (socketCue.nodeId !== nodeId || (socketCue.handleId ?? null) !== (id ?? null)) {
+      return;
+    }
+    seenCueNonce.current = socketCue.nonce;
+    setActiveCue(socketCue);
+  }, [socketCue, nodeId, id]);
+  useEffect(() => {
+    if (!activeCue) {
+      return;
+    }
+    // Longest cue is the 0.5s snap pulse; a hair of slack avoids a visual cut.
+    const timer = setTimeout(() => setActiveCue(null), 640);
+    return () => clearTimeout(timer);
+  }, [activeCue]);
 
   let isOrigin = false;
   let isCompatibleTarget = false;
@@ -115,7 +148,37 @@ export const TactileSocketHandle = React.memo(function TactileSocketHandle({
   let animateTarget: TargetAndTransition;
   let animateTransition: Transition = SPRING_TACTILE;
 
-  if (isOrigin) {
+  if (activeCue?.kind === "reject") {
+    // Physical "no" for an illegal drop. Reduced motion keeps the red ring +
+    // swell but drops the oscillating x shake.
+    animateTarget = shouldReduceMotion
+      ? {
+          scale: 1.15,
+          opacity: 1,
+          x: 0,
+          rotate: 0,
+          boxShadow: REJECT_HALO,
+        }
+      : {
+          ...SOCKET_REJECT_SHAKE_KEYFRAMES,
+          scale: 1.1,
+          opacity: 1,
+          rotate: 0,
+          boxShadow: REJECT_HALO,
+        };
+    animateTransition = SOCKET_REJECT_TRANSITION;
+  } else if (activeCue?.kind === "snap") {
+    // Arrival pulse confirming the wire locked in (~500ms). Pure scale, so it
+    // is reduced-motion friendly; ring reuses the magnetic snap halo.
+    animateTarget = {
+      ...SOCKET_SNAP_PULSE_KEYFRAMES,
+      opacity: 1,
+      x: 0,
+      rotate: 0,
+      boxShadow: targetSnapHalo,
+    };
+    animateTransition = SOCKET_SNAP_TRANSITION;
+  } else if (isOrigin) {
     animateTarget = {
       scale: 1.55,
       opacity: 1,
@@ -178,14 +241,12 @@ export const TactileSocketHandle = React.memo(function TactileSocketHandle({
       animateTarget = {
         scale: 1.5,
         opacity: 1,
-        x: [0, -1.5, 1.5, -1, 1, 0],
-        rotate: [0, -8, 8, -5, 5, 0],
+        ...SOCKET_WIGGLE_KEYFRAMES,
         boxShadow: semanticHalo,
       };
       animateTransition = {
         ...SPRING_TACTILE,
-        x: { duration: 0.34, ease: "easeInOut" },
-        rotate: { duration: 0.34, ease: "easeInOut" },
+        ...SOCKET_WIGGLE_TRANSITION,
       };
     }
   } else {
@@ -229,6 +290,7 @@ export const TactileSocketHandle = React.memo(function TactileSocketHandle({
       position={position}
       data-testid={testId ?? "mss-socket-handle"}
       data-socket-state={socketState}
+      data-socket-cue={activeCue?.kind ?? ""}
       data-socket-connecting={isConnecting ? "true" : "false"}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}

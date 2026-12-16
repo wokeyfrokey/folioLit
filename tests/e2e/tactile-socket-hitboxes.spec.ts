@@ -49,8 +49,7 @@ function rectsOverlap(a: Rect, b: Rect, tolerance = 0.5): boolean {
   );
 }
 
-async function overlappingPairs(page: Page): Promise<number> {
-  const rects: Rect[] = await page
+async function overlappingPairs(page: Page): Promise<number> {  const rects: Rect[] = await page
     .locator(".react-flow__node")
     .evaluateAll((nodes) =>
       nodes.map((el) => {
@@ -67,6 +66,24 @@ async function overlappingPairs(page: Page): Promise<number> {
     }
   }
   return pairs;
+}
+
+/** Wait until node geometry stops moving (pan/zoom/scroll glide finished). */
+async function waitSettled(page: Page) {
+  await expect
+    .poll(
+      async () => {
+        const probe = page.locator(".react-flow__node").first();
+        const a = await probe.boundingBox();
+        await page.waitForTimeout(120);
+        const b = await probe.boundingBox();
+        return (
+          !!a && !!b && Math.abs(a.x - b.x) < 0.5 && Math.abs(a.y - b.y) < 0.5
+        );
+      },
+      { timeout: 5000 }
+    )
+    .toBe(true);
 }
 
 test.describe("Tactile Socket Hitboxes & Micro-Vibration", () => {
@@ -138,6 +155,9 @@ test.describe("Tactile Socket Hitboxes & Micro-Vibration", () => {
         .filter({ hasText: /courtyard/i })
         .click();
       await page.waitForTimeout(600);
+      // Settle the pan/zoom animation: on loaded machines 600ms can end mid
+      // glide, making every captured handle coordinate stale.
+      await waitSettled(page);
 
       const hub = page
         .locator(".react-flow__node")
@@ -171,6 +191,7 @@ test.describe("Tactile Socket Hitboxes & Micro-Vibration", () => {
         '.react-flow__node:has([data-section-title="stay_quiet"])'
       );
       await stayQuiet.scrollIntoViewIfNeeded();
+      await waitSettled(page);
       const targetHandle = stayQuiet
         .locator('[data-testid="mss-socket-handle"][data-handlepos="left"]')
         .first();

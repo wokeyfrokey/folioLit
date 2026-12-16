@@ -98,6 +98,43 @@ export const TAP_DETENT = { scale: 0.95 };
 /** Hover swell applied with `whileHover` on perimeter controls / sockets. */
 export const HOVER_LIFT = { scale: 1.06 };
 
+/* ---------------------------------------------------------------------------
+ * #14 Socket wiggle & micro-vibration cues.
+ * Keyframe tempos live here so every surface that "feels physical" shares one
+ * vocabulary. Oscillating x/rotate runs are JS-driven (motion) and must be
+ * skipped by callers under reduced motion; the static scale/ring states stay.
+ * ------------------------------------------------------------------------- */
+
+/** Eager "wants to be dragged" micro-vibration on socket hover entry. */
+export const SOCKET_WIGGLE_KEYFRAMES: { x: number[]; rotate: number[] } = {
+  x: [0, -1.5, 1.5, -1, 1, 0],
+  rotate: [0, -8, 8, -5, 5, 0],
+};
+
+export const SOCKET_WIGGLE_TRANSITION: Transition = {
+  x: { duration: 0.34, ease: "easeInOut" },
+  rotate: { duration: 0.34, ease: "easeInOut" },
+};
+
+/** Horizontal rejection shake when a wire is dropped on an invalid socket. */
+export const SOCKET_REJECT_SHAKE_KEYFRAMES: { x: number[] } = {
+  x: [0, -3, 3, -2, 2, 0],
+};
+
+export const SOCKET_REJECT_TRANSITION: Transition = {
+  x: { duration: 0.28, ease: "easeInOut" },
+};
+
+/** One-shot arrival pulse (~500ms) confirming a wire locked into a socket. */
+export const SOCKET_SNAP_PULSE_KEYFRAMES: { scale: number[] } = {
+  scale: [1.2, 1.65, 1.45],
+};
+
+export const SOCKET_SNAP_TRANSITION: Transition = {
+  duration: 0.5,
+  ease: EASE_BEZIER,
+};
+
 /** True when the OS / browser asks for reduced motion. */
 export function prefersReducedMotion(): boolean {
   return (
