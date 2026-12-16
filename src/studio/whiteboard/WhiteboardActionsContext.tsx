@@ -73,6 +73,12 @@ export interface WhiteboardActions {
   removeStagedNode: (stagedId: string) => void;
   /** Removes ONLY the jump/terminal link a canvas wire represents. */
   disconnectWire: (edgeId: string) => void;
+  /** Splits a multi-row dialogue card at a row boundary and flashes the lower card. */
+  splitCardAtRow: (
+    anchorBeatUid: string,
+    splitAfterRowIndex: number,
+    lowerFirstBeatUid: string
+  ) => void;
 
   /* -------------------------------- history -------------------------------- */
 

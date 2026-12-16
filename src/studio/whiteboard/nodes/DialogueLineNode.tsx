@@ -340,7 +340,8 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
   id,
   data,
 }: NodeProps<StudioNode>) {
-  const { mutations, requestFunctionDrop, openQuickCreate } = useWhiteboardActions();
+  const { mutations, requestFunctionDrop, openQuickCreate, splitCardAtRow } =
+    useWhiteboardActions();
   const [tagDraft, setTagDraft] = useState<{ uid: string; value: string } | null>(
     null
   );
@@ -447,7 +448,6 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
               {index > 0 && (
                 <m.div
                   data-testid="mss-dialogue-divider"
-                  aria-hidden={dividerHint === null ? "true" : undefined}
                   title="Drop a GAME FUNCTIONS pill here to splice a call between these lines"
                   onDragOver={(e) => {
                     if (!Array.from(e.dataTransfer.types).includes(FUNCTION_MIME)) {
@@ -460,9 +460,9 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
                   }}
                   onDragLeave={() => setDividerHint(null)}
                   onDrop={(e) => onDividerDrop(row, e)}
-                  animate={{ height: dividerHint === row.uid ? 26 : 10 }}
+                  animate={{ height: dividerHint === row.uid ? 26 : 16 }}
                   transition={SPRING_GENTLE}
-                  className={`my-1 flex items-center rounded ${
+                  className={`group/div relative my-1 flex items-center rounded ${
                     dividerHint === row.uid ? "mss-divider-breathing" : ""
                   }`}
                 >
@@ -476,10 +476,32 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
                       opacity: dividerHint === row.uid ? 1 : 0.8,
                     }}
                   />
-                  {dividerHint === row.uid && (
+                  {dividerHint === row.uid ? (
                     <span className="ml-1 text-[8px] font-bold" style={{ color: "var(--mss-cta)" }}>
                       ƒ drop
                     </span>
+                  ) : (
+                    <m.button
+                      type="button"
+                      aria-label="Split card here"
+                      title="Split card into two sequential dialogue cards here"
+                      data-testid="mss-split-card-at-row"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        splitCardAtRow(beatUid, index - 1, row.uid);
+                      }}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      whileTap={TAP_DETENT}
+                      transition={SPRING_TACTILE}
+                      className="nodrag nopan mss-pill absolute left-1/2 -translate-x-1/2 border px-2 py-0 text-[9px] font-semibold leading-4 opacity-75 shadow-sm transition-opacity hover:opacity-100 focus:opacity-100"
+                      style={{
+                        borderColor: "var(--mss-border)",
+                        background: "var(--mss-card-bg)",
+                        color: "var(--mss-ink-muted)",
+                      }}
+                    >
+                      ✂ Split Card Here
+                    </m.button>
                   )}
                 </m.div>
               )}

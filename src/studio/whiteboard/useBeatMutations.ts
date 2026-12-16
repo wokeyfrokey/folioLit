@@ -16,8 +16,10 @@ import {
   createMissingSection as createMissingSectionCore,
   deleteChoiceOptionSafely,
   deleteNodeSafely,
+  mergeAdjacentDialogueCards,
   type DeleteTargetResult,
   type QuickCreateTarget,
+  splitDialogueCardAtRow,
   splitDialogueLineAtCursor,
 } from "@core/beat-mutations";
 import {
@@ -162,6 +164,10 @@ export interface BeatMutationActions {
     selectionEnd?: number,
     onCreated?: (newBeatUid: string) => void
   ) => void;
+  /** Splits a multi-row dialogue card at a row boundary into two sequential cards. */
+  splitDialogueCard: (anchorBeatUid: string, splitAfterRowIndex: number) => void;
+  /** Merges two adjacent sequential dialogue cards in the same parent block into one. */
+  mergeDialogueCards: (upperLastBeatUid: string, lowerFirstBeatUid: string) => void;
   /** Scope-aware deletion for beats, containers, portals, and non-start sections. */
   deleteNode: (
     targetUid: string,
@@ -316,6 +322,14 @@ export function useBeatMutations(
           onCreated(createdUid);
         }
       },
+      splitDialogueCard: (anchorBeatUid, splitAfterRowIndex) =>
+        mutateActiveFile((file) =>
+          splitDialogueCardAtRow(file, anchorBeatUid, splitAfterRowIndex)
+        ),
+      mergeDialogueCards: (upperLastBeatUid, lowerFirstBeatUid) =>
+        mutateActiveFile((file) =>
+          mergeAdjacentDialogueCards(file, upperLastBeatUid, lowerFirstBeatUid)
+        ),
       deleteNode: (targetUid, onFeedback) =>
         mutateActiveFile((file) => {
           const result = deleteNodeSafely(file, targetUid);
