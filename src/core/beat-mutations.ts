@@ -1309,3 +1309,174 @@ export function splitDialogueLineAtCursor(
   };
 }
 
+let cardBreakUidSeq = 0;
+
+/**
+ * Splits a grouped multi-row `DialogueLineNode` card at `splitAfterRowIndex`
+ * (`0 <= splitAfterRowIndex < run.length - 1`) by inserting a blank card-break
+ * `comment_trivia` (`isBlankLine: true`) between the two halves.
+ *
+ * Untouched dialogue beats keep `dirty: false` and their original `uid`s so
+ * incoming edges hit Card A and outgoing edges flow from Card B cleanly.
+ */
+export function splitDialogueCardAtRow(
+  file: ScriptFileAST,
+  anchorBeatUid: string,
+  splitAfterRowIndex: number
+): ScriptFileAST {
+  if (splitAfterRowIndex < 0 || !Number.isInteger(splitAfterRowIndex)) {
+    return file;
+  }
+
+  let changed = false;
+
+  const splitBody = (nodes: readonly BeatNode[]): BeatNode[] => {
+    const idx = nodes.findIndex(
+      (n) => n.kind === "dialogue_line" && n.uid === anchorBeatUid
+    );
+    if (idx >= 0) {
+      let runStart = idx;
+      while (runStart > 0 && nodes[runStart - 1]?.kind === "dialogue_line") {
+        runStart -= 1;
+      }
+      let runEnd = idx;
+      while (
+        runEnd < nodes.length - 1 &&
+        nodes[runEnd + 1]?.kind === "dialogue_line"
+      ) {
+        runEnd += 1;
+      }
+      const runLength = runEnd - runStart + 1;
+      if (runLength < 2 || splitAfterRowIndex >= runLength - 1) {
+        return [...nodes];
+      }
+      const insertAt = runStart + splitAfterRowIndex + 1;
+      cardBreakUidSeq += 1;
+      const breakBeat: BeatNode = {
+        uid: `${file.fileId}::card_break::${cardBreakUidSeq}`,
+        kind: "comment_trivia",
+        text: "",
+        isBlankLine: true,
+        span: {
+          startLine: 0,
+          endLine: 0,
+          rawText: "",
+          dirty: true,
+          indentUnit: file.indentUnit,
+          lineEnding: file.lineEnding,
+        },
+      };
+      changed = true;
+      return [
+        ...nodes.slice(0, insertAt),
+        breakBeat,
+        ...nodes.slice(insertAt),
+      ];
+    }
+
+    return nodes.map((node) => {
+      if (node.kind === "choice_hub") {
+        return {
+          ...node,
+          options: node.options.map((opt) => ({
+            ...opt,
+            body: splitBody(opt.body),
+          })),
+        };
+      }
+      if (node.kind === "condition") {
+        return {
+          ...node,
+          branches: node.branches.map((br) => ({
+            ...br,
+            body: splitBody(br.body),
+          })),
+        };
+      }
+      return node;
+    });
+  };
+
+  const sections = file.sections.map((section) => {
+    const nextBody = splitBody(section.body);
+    return changed ? { ...section, body: nextBody } : section;
+  });
+
+  return changed ? commitCoreMutation(file, sections) : file;
+}
+
+/**
+ * Merges two adjacent sequential `DialogueLineNode` cards in the same parent
+ * `body[]` array by removing any separating blank card-break line(s) between
+ * `upperLastBeatUid` and `lowerFirstBeatUid`.
+ *
+ * Safely rejects merges across non-blank beats, `ChoiceHub`s, `Condition`s,
+ * `=>` jumps, or different sections (`dirty: false`, returns `file` unchanged).
+ */
+export function mergeAdjacentDialogueCards(
+  file: ScriptFileAST,
+  upperLastBeatUid: string,
+  lowerFirstBeatUid: string
+): ScriptFileAST {
+  if (!upperLastBeatUid || !lowerFirstBeatUid || upperLastBeatUid === lowerFirstBeatUid) {
+    return file;
+  }
+
+  let changed = false;
+
+  const mergeBody = (nodes: readonly BeatNode[]): BeatNode[] => {
+    const upperIdx = nodes.findIndex(
+      (n) => n.kind === "dialogue_line" && n.uid === upperLastBeatUid
+    );
+    const lowerIdx = nodes.findIndex(
+      (n) => n.kind === "dialogue_line" && n.uid === lowerFirstBeatUid
+    );
+
+    if (upperIdx >= 0 && lowerIdx > upperIdx) {
+      // Every beat strictly between upperIdx and lowerIdx must be a blank line.
+      const between = nodes.slice(upperIdx + 1, lowerIdx);
+      const onlyBlankBreaks =
+        between.length > 0 &&
+        between.every((b) => b.kind === "comment_trivia" && b.isBlankLine);
+      if (!onlyBlankBreaks) {
+        return [...nodes];
+      }
+      changed = true;
+      return [
+        ...nodes.slice(0, upperIdx + 1),
+        ...nodes.slice(lowerIdx),
+      ];
+    }
+
+    return nodes.map((node) => {
+      if (node.kind === "choice_hub") {
+        return {
+          ...node,
+          options: node.options.map((opt) => ({
+            ...opt,
+            body: mergeBody(opt.body),
+          })),
+        };
+      }
+      if (node.kind === "condition") {
+        return {
+          ...node,
+          branches: node.branches.map((br) => ({
+            ...br,
+            body: mergeBody(br.body),
+          })),
+        };
+      }
+      return node;
+    });
+  };
+
+  const sections = file.sections.map((section) => {
+    const nextBody = mergeBody(section.body);
+    return changed ? { ...section, body: nextBody } : section;
+  });
+
+  return changed ? commitCoreMutation(file, sections) : file;
+}
+
+

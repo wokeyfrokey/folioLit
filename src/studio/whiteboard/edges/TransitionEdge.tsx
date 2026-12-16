@@ -44,6 +44,10 @@ export interface TransitionEdgeData extends Record<string, unknown> {
    * drag-bleed highlight and disconnect translation.
    */
   sourceHandle?: string | null;
+  /** True when this sequential edge connects two adjacent DialogueLineNode cards in the same parent body. */
+  canMergeDialogue?: boolean;
+  upperLastBeatUid?: string;
+  lowerFirstBeatUid?: string;
 }
 
 export type StudioEdge = Edge<TransitionEdgeData>;
@@ -113,7 +117,7 @@ export const TransitionEdge = React.memo(function TransitionEdge({
   selected,
   data,
 }: EdgeProps<StudioEdge>) {
-  const { requestFunctionDrop, disconnectWire, connectingFrom } =
+  const { mutations, requestFunctionDrop, disconnectWire, connectingFrom } =
     useWhiteboardActions();
   const { zoom } = useViewport();
   const [dragHover, setDragHover] = React.useState(false);
@@ -224,7 +228,7 @@ export const TransitionEdge = React.memo(function TransitionEdge({
               : undefined,
         }}
       />
-      {(showPill || data?.canDisconnect) && (
+      {(showPill || data?.canDisconnect || data?.canMergeDialogue) && (
         <EdgeLabelRenderer>
           {/*
             The wrapper is deliberately ZERO-sized: pill and badge lay out
@@ -254,6 +258,33 @@ export const TransitionEdge = React.memo(function TransitionEdge({
                 {data?.pillText || data?.pillKind}
               </div>
             )}
+            {data?.canMergeDialogue &&
+              data.upperLastBeatUid &&
+              data.lowerFirstBeatUid && (
+                <m.button
+                  type="button"
+                  aria-label="Merge adjacent dialogue cards"
+                  title="Merge these two sequential dialogue cards into one"
+                  data-testid="mss-merge-cards"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    mutations.mergeDialogueCards(
+                      data.upperLastBeatUid!,
+                      data.lowerFirstBeatUid!
+                    );
+                  }}
+                  whileTap={TAP_DETENT}
+                  transition={SPRING_TACTILE}
+                  className="mss-pill shrink-0 whitespace-nowrap border px-2 py-0.5 text-[10px] font-semibold shadow-sm hover:opacity-100"
+                  style={{
+                    borderColor: "var(--mss-border)",
+                    background: "var(--mss-card-bg)",
+                    color: "var(--mss-ink)",
+                  }}
+                >
+                  ⇅ Merge Cards
+                </m.button>
+              )}
             {data?.canDisconnect && (
               <m.button
                 type="button"

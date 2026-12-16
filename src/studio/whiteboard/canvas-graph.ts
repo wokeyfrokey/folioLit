@@ -239,6 +239,10 @@ export interface CanvasEdgeSpec {
    */
   isLongJump?: boolean;
   channelX?: number;
+  /** True when this sequential edge connects two adjacent DialogueLineNode cards in the same parent body. */
+  canMergeDialogue?: boolean;
+  upperLastBeatUid?: string;
+  lowerFirstBeatUid?: string;
 }
 
 export interface CanvasGraph {
@@ -641,6 +645,8 @@ export function layoutUnits(beats: readonly BeatNode[]): LayoutUnit[] {
   for (const beat of beats) {
     if (beat.kind === "dialogue_line") {
       run.push(beat);
+    } else if (beat.kind === "comment_trivia" && beat.isBlankLine) {
+      flush();
     } else {
       flush();
       units.push({ kind: "single", id: beat.uid, beat });
@@ -715,7 +721,7 @@ function toLayoutNode(
   const lanes = childGroups(beat).map((group) =>
     // Keep every fork — an empty `- Option` still reserves its own column so the
     // writer can type into it without the tree reflowing sideways.
-    layoutUnits(group.body.filter(isRenderableBeat)).map((unit) =>
+    layoutUnits(group.body).map((unit) =>
       toLayoutUnit(ctx, unit, ownerSection)
     )
   );
@@ -746,6 +752,18 @@ function toLayoutUnit(
   return { id: unit.id, width, height };
 }
 
+function isDialogueUnit(unit: LayoutUnit | null): boolean {
+  if (!unit) return false;
+  return unit.kind === "group" || (unit.kind === "single" && unit.beat.kind === "dialogue_line");
+}
+
+function lastBeatUidOfUnit(unit: LayoutUnit): string {
+  if (unit.kind === "group") {
+    return unit.beats[unit.beats.length - 1]!.uid;
+  }
+  return unit.beat.uid;
+}
+
 /** Sequence wires + per-handle fork wires for one laid-out chain of beats. */
 function wireChain(
   ctx: LayoutCtx,
@@ -754,8 +772,9 @@ function wireChain(
   fromHandle?: string,
   fromPill?: { kind: CanvasPillKind; text: string }
 ): void {
-  const units = layoutUnits(beats.filter(isRenderableBeat));
+  const units = layoutUnits(beats);
   let previous = from;
+  let previousUnit: LayoutUnit | null = null;
   let first = true;
 
   for (const unit of units) {
@@ -774,6 +793,8 @@ function wireChain(
           isConvergence: true,
         });
       } else {
+        const canMergeDialogue =
+          isDialogueUnit(previousUnit) && isDialogueUnit(unit);
         pushEdge(ctx, {
           id: `edge_seq_${previous}_${unit.id}`,
           source: previous,
@@ -781,23 +802,30 @@ function wireChain(
           ...(unit.kind === "single" && unit.beat.kind === "function_call"
             ? { pillKind: "DO" as const }
             : {}),
+          ...(canMergeDialogue && previousUnit
+            ? {
+                canMergeDialogue: true,
+                upperLastBeatUid: lastBeatUidOfUnit(previousUnit),
+                lowerFirstBeatUid: unit.id,
+              }
+            : {}),
         });
       }
     }
     if (unit.kind === "single") {
       for (const group of childGroups(unit.beat)) {
-        const groupBeats = group.body.filter(isRenderableBeat);
-        if (groupBeats.length === 0) {
+        if (!group.body.some(isRenderableBeat)) {
           continue;
         }
         // Each fork's body is its own recursive chain, wired from its index handle.
-        wireChain(ctx, groupBeats, unit.id, group.handleId, {
+        wireChain(ctx, group.body, unit.id, group.handleId, {
           kind: group.pillKind,
           text: group.pillText,
         });
       }
     }
     previous = unit.id;
+    previousUnit = unit;
     first = false;
   }
 }
@@ -958,8 +986,7 @@ export function buildCanvasGraph(
       box: { x: sectionX, y: origin.y, width: SIZE.title.width, height: SIZE.title.height },
     });
 
-    const beats = section.body.filter(isRenderableBeat);
-    const units = layoutUnits(beats);
+    const units = layoutUnits(section.body);
     const chain: LayoutNode[] = [];
     if (isExpanded) {
       for (const unit of units) {
@@ -973,7 +1000,7 @@ export function buildCanvasGraph(
           target: first.id,
         });
       }
-      wireChain(ctx, beats, null);
+      wireChain(ctx, section.body, null);
     }
 
     // Header on top, sequence descending directly below it in the same column,
@@ -1173,7 +1200,7 @@ export function buildTableOfContents(file: ScriptFileAST | null): TocSection[] {
     ownerSection: string,
     out: TocEntry[]
   ): void => {
-    for (const unit of layoutUnits(beats.filter(isRenderableBeat))) {
+    for (const unit of layoutUnits(beats)) {
       // A grouped dialogue run lists once: opening line + a "+N lines" badge,
       // because every row shares the single canvas card it teleports to.
       if (unit.kind === "group") {
@@ -1192,11 +1219,11 @@ export function buildTableOfContents(file: ScriptFileAST | null): TocSection[] {
       // that exist as canvas nodes, so they must be teleportable from the TOC.
       if (beat.kind === "choice_hub") {
         for (const option of beat.options) {
-          flatten(option.body.filter(isRenderableBeat), ownerSection, out);
+          flatten(option.body, ownerSection, out);
         }
       } else if (beat.kind === "condition") {
         for (const branch of beat.branches) {
-          flatten(branch.body.filter(isRenderableBeat), ownerSection, out);
+          flatten(branch.body, ownerSection, out);
         }
       }
     }

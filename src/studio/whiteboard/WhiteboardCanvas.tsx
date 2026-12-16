@@ -1165,6 +1165,27 @@ function WhiteboardCanvasInner({
     [graph.nodes, graph.bounds, onDetachNode]
   );
 
+  const splitCardAtRow = useCallback(
+    (
+      anchorBeatUid: string,
+      splitAfterRowIndex: number,
+      lowerFirstBeatUid: string
+    ) => {
+      beatActions.splitDialogueCard(anchorBeatUid, splitAfterRowIndex);
+      requestAnimationFrame(() => {
+        setFlashNodeId(lowerFirstBeatUid);
+        if (flashTimer.current !== null) {
+          window.clearTimeout(flashTimer.current);
+        }
+        flashTimer.current = window.setTimeout(() => {
+          setFlashNodeId(null);
+          flashTimer.current = null;
+        }, FLASH_MS);
+      });
+    },
+    [beatActions]
+  );
+
   /**
    * One stable action surface for every card and wire. `node.data` stays pure
    * serializable display data, so handler churn no longer rebuilds node objects.
@@ -1189,6 +1210,7 @@ function WhiteboardCanvasInner({
         onUpdateStagedNode?.(stagedId, beats),
       removeStagedNode: (stagedId) => onRemoveStagedNode?.(stagedId),
       disconnectWire,
+      splitCardAtRow,
       undo: onUndo,
       redo: onRedo,
       canUndo,
@@ -1210,6 +1232,7 @@ function WhiteboardCanvasInner({
       onUpdateStagedNode,
       onRemoveStagedNode,
       disconnectWire,
+      splitCardAtRow,
       onUndo,
       onRedo,
       canUndo,
@@ -1413,6 +1436,13 @@ function WhiteboardCanvasInner({
           nodesById.get(spec.source)?.type === "portal_jump" ||
           nodesById.get(spec.target)?.type === "end_terminal"
             ? { canDisconnect: true }
+            : {}),
+          ...(spec.canMergeDialogue && spec.upperLastBeatUid && spec.lowerFirstBeatUid
+            ? {
+                canMergeDialogue: true,
+                upperLastBeatUid: spec.upperLastBeatUid,
+                lowerFirstBeatUid: spec.lowerFirstBeatUid,
+              }
             : {}),
         };
         const sig = JSON.stringify(rawData);
