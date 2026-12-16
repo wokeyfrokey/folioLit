@@ -247,28 +247,34 @@ export function useBeatMutations(
           },
           { coalesceKey: `text:${beatUid}` }
         ),
-      editDialogue: (beatUid, patch) =>
-        mutateActiveFile(
+      editDialogue: (beatUid, patch) => {
+        // Undo coalescing must be FIELD-scoped, not just beat-scoped: a writer
+        // who types a speaker in one row's `<input>` then Tab-clicks into the
+        // prose textarea within the 600ms window would otherwise have both
+        // pushes collapse into a single undo step and lose the speaker change.
+        const editField =
+          patch.speaker !== undefined && patch.text === undefined
+            ? "speaker"
+            : "text";
+        return mutateActiveFile(
           (file) => {
             const next = editDialogueBeat(file, beatUid, patch);
             if (next !== file) {
               onNotify?.({
                 kind: "edited",
-                title:
-                  patch.speaker !== undefined && patch.text === undefined
-                    ? "Updated speaker"
-                    : "Edited dialogue line",
+                title: editField === "speaker" ? "Updated speaker" : "Edited dialogue line",
                 detail: patch.text ?? patch.speaker,
                 file: next,
                 beatUid,
-                coalesceKey: `edit:${next.repoPath}:${beatUid}`,
+                coalesceKey: `edit:${next.repoPath}:${beatUid}:${editField}`,
                 debounceMs: INLINE_EDIT_DEBOUNCE_MS,
               });
             }
             return next;
           },
-          { coalesceKey: `text:${beatUid}` }
-        ),
+          { coalesceKey: `${editField}:${beatUid}` }
+        );
+      },
       editExpression: (beatUid, expression) =>
         mutateActiveFile(
           (file) => {

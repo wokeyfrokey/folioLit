@@ -47,6 +47,7 @@ import {
   collectDraftTexts,
 } from "./studio/topbar/publish-baseline";
 import { buildWorkspaceChangesIndex } from "./studio/utils/workspace-changes";
+import { isEditableTarget } from "./studio/utils/is-editable-target";
 import type { TeleportTarget } from "./studio/topbar/ChangesPopover";
 import { DebugDiffWorkspace } from "./studio/debug/DebugDiffWorkspace";
 import { SimulatorDrawer } from "./studio/simulator/SimulatorDrawer";
@@ -256,6 +257,12 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+        // Skip when a text owner (input/textarea/select/contenteditable/
+        // combobox/dialog) holds focus: Ctrl/Cmd+B is a real editing chord
+        // inside contentEditable surfaces, it must not steal a sidebar toggle.
+        if (isEditableTarget(e.target)) {
+          return;
+        }
         e.preventDefault();
         setSidebarOpen((prev) => !prev);
       }
@@ -297,6 +304,11 @@ export function App() {
   >({});
   const liveStagedRef = useRef<Record<string, StagedNode[]>>({});
   liveStagedRef.current = stagedNodesByFile;
+  // Render-stamped live project so event handlers (file revert) can read a
+  // specific file's current AST without closing over a stale `project` value,
+  // keeping `recordSnapshot` out of the `setProject` updater (StrictMode-safe).
+  const projectRef = useRef<NarrativeProjectAST | null>(null);
+  projectRef.current = project;
 
   const totalStagedCount = useMemo(
     () =>
@@ -311,7 +323,6 @@ export function App() {
     recordSnapshot,
     undoSnapshot,
     redoSnapshot,
-    clear: clearFileHistory,
     clearAll: clearAllHistory,
     canUndo,
     canRedo,
@@ -914,34 +925,46 @@ export function App() {
 
   const handleRevertFile = useCallback(
     (fileId: string) => {
-      // Reverting rewrites the file outside the gatekeeper, so
-      // the old snapshots no longer describe the edit chain.
-      clearFileHistory(fileId);
+      const source = projectRef.current;
+      const target = source?.files[fileId];
+      if (!target || target.baselineText === undefined) {
+        return;
+      }
+      // Revert is now RECOVERABLE instead of history-wiping: push the
+      // pre-revert {ast, stagedNodes} onto this file's stack as a discrete
+      // (non-coalesced) step BEFORE rewriting to the synced baseline, so an
+      // accidental click can be undone with Ctrl/Cmd+Z. The earlier edit
+      // snapshots stay valid — the file still holds that edited AST until this
+      // very moment, so the chain is continuous rather than orphaned.
+      recordSnapshot(fileId, {
+        ast: target,
+        stagedNodes: liveStagedRef.current[fileId] ?? [],
+      });
       setProject((prev) => {
         if (!prev) return prev;
-        const target = prev.files[fileId];
-        if (!target || target.baselineText === undefined) {
+        const current = prev.files[fileId];
+        if (!current || current.baselineText === undefined) {
           return prev;
         }
         const rebased = driverRegistry.getActiveDialect().parseFile({
           fileId,
-          folderId: target.folderId || DEFAULT_FOLDER_ID,
-          folderSlug: fileFolderSlug(prev, target),
-          fileName: target.fileName,
-          repoPath: target.repoPath,
-          baseBlobSha: target.baseBlobSha,
-          rawText: target.baselineText,
+          folderId: current.folderId || DEFAULT_FOLDER_ID,
+          folderSlug: fileFolderSlug(prev, current),
+          fileName: current.fileName,
+          repoPath: current.repoPath,
+          baseBlobSha: current.baseBlobSha,
+          rawText: current.baselineText,
         });
         return {
           ...prev,
           files: {
             ...prev.files,
-            [fileId]: { ...rebased, baselineText: target.baselineText },
+            [fileId]: { ...rebased, baselineText: current.baselineText },
           },
         };
       });
     },
-    [clearFileHistory]
+    [recordSnapshot]
   );
 
   return (

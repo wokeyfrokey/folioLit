@@ -33,6 +33,7 @@ import { FunctionParamConfigurator } from "./function-dock/FunctionParamConfigur
 import { FIT_ZOOM_MAX, fitZoomForBounds } from "./tree-layout";
 import { computeSugiyamaLayout } from "./layout/sugiyama-layout";
 import { parseCallExpression } from "@core/reflection/typed-params";
+import { isEditableTarget } from "../utils/is-editable-target";
 import {
   WhiteboardActionsProvider,
   type WhiteboardActions,
@@ -414,22 +415,8 @@ function WhiteboardCanvasInner({
   } | null>(null);
 
   useEffect(() => {
-    const isTyping = (target: EventTarget | null): boolean => {
-      const el = target as HTMLElement | null;
-      if (!el) {
-        return false;
-      }
-      const tag = el.tagName;
-      if (
-        tag === "INPUT" ||
-        tag === "TEXTAREA" ||
-        tag === "SELECT" ||
-        el.isContentEditable === true
-      ) {
-        return true;
-      }
-      return Boolean(el.closest('[role="dialog"]'));
-    };
+    const isTyping = (target: EventTarget | null): boolean =>
+      isEditableTarget(target);
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setLassoPoints([]);
@@ -1192,12 +1179,10 @@ function WhiteboardCanvasInner({
       if (event.key !== "Backspace" && event.key !== "Delete") {
         return;
       }
-      const el = document.activeElement;
-      if (
-        el instanceof HTMLInputElement ||
-        el instanceof HTMLTextAreaElement ||
-        (el instanceof HTMLElement && el.isContentEditable)
-      ) {
+      // Shared guard so a focused native `<select>` (previously leaked: it was
+      // only tested via `instanceof HTMLInputElement/HTMLTextAreaElement`) or an
+      // ARIA combobox never disconnects the selected wire while it owns typing.
+      if (isEditableTarget(event.target ?? document.activeElement)) {
         return;
       }
       event.preventDefault();

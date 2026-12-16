@@ -41,6 +41,7 @@ import {
   isolateKey,
   useCommitOnLeave,
 } from "./inline-editors";
+import { narrationReparseRisk } from "../../utils/narration-safety";
 
 /** A single-line card without `data.beats` still renders through one row. */
 function rowFromLegacyData(data: StudioNode["data"]): DialogueBeatRow {
@@ -97,6 +98,15 @@ const DialogueRow = React.memo(function DialogueRow({
   const body = useCommitOnLeave(prose, (next) =>
     mutations.editDialogue(row.uid, { text: next })
   );
+
+  // Non-blocking #1.3 guard: warn only while this is a narration line (no
+  // committed AND no in-progress speaker) whose first draft line starts with a
+  // `Name:`-shaped token or `#` — i.e. text that would re-parse with a ghost
+  // speaker. Once the writer sets a speaker the first colon is unambiguous.
+  const narrationColonRisk =
+    row.speaker.length === 0 &&
+    speaker.value.trim().length === 0 &&
+    narrationReparseRisk(body.value);
 
   // Live caret inside this row's prose textarea. The button keeps focus via
   // onMouseDown.preventDefault, so this range is still exact at click time —
@@ -246,6 +256,21 @@ const DialogueRow = React.memo(function DialogueRow({
         onSelectionChange={(start, end) => setCaret({ start, end })}
         onShiftEnter={(start, end) => runSplit(start, end)}
       />
+      {narrationColonRisk && (
+        <div
+          role="note"
+          data-testid="mss-narration-colon-hint"
+          className="mt-1 flex items-start gap-1 text-[10px] leading-tight"
+          style={{ color: "var(--mss-warn, #B45309)" }}
+        >
+          <span aria-hidden>⚠</span>
+          <span>
+            Narration starting with <code>Name:</code> or <code>#</code> will
+            re-read as a speaker or tag — add a speaker, or rephrase, to keep
+            this line intact on reload.
+          </span>
+        </div>
+      )}
 
       <div className="mt-1 flex flex-wrap items-center gap-1 pb-1">
         <PillEditor
