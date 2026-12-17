@@ -173,4 +173,43 @@ test.describe("Interactive Features & Guide page", () => {
     expect(await publishEditedCount(page)).toBe(0);
     expect(await overlappingPairs(page)).toBe(0);
   });
+
+  test("FEAT-GUIDE-03: interactive mini-sandboxes work inside expanded rows with zero canvas edits", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await enterSandbox(page);
+
+    await page.getByTestId("mss-features-page-toggle").click();
+    await expect(page.getByTestId("mss-features-page")).toBeVisible();
+
+    // 1. Select · Box / Lasso: toggle Box <-> Lasso
+    await page.getByTestId("mss-feature-expand-select-lasso").click();
+    const selToggle = page.getByTestId("mss-sandbox-selection-toggle");
+    await expect(selToggle).toHaveText("Mode: Box");
+    await selToggle.click();
+    await expect(selToggle).toHaveText("Mode: Lasso");
+
+    // 2. Zen Focus Mode: toggle hides mini chrome and shows return pill
+    await page.getByTestId("mss-feature-expand-zen-focus").click();
+    await expect(page.getByTestId("mss-sandbox-zen-return")).toHaveCount(0);
+    await page.getByTestId("mss-sandbox-zen-toggle").click();
+    await expect(page.getByTestId("mss-sandbox-zen-return")).toBeVisible();
+
+    // 3. Cursor-Split: trigger split and verify two beats render, then reset
+    await page.getByTestId("mss-feature-expand-cursor-split").click();
+    await expect(page.getByTestId("mss-sandbox-beat-cursor-split-0")).toBeVisible();
+    await expect(page.getByTestId("mss-sandbox-beat-cursor-split-1")).toHaveCount(0);
+    await page.getByTestId("mss-sandbox-split-cursor-cursor-split").click();
+    await expect(page.getByTestId("mss-sandbox-beat-cursor-split-1")).toBeVisible();
+
+    await page.getByTestId("mss-sandbox-reset-cursor-split").click();
+    await expect(page.getByTestId("mss-sandbox-beat-cursor-split-1")).toHaveCount(0);
+
+    // 4. Close and verify zero edits and zero overlapping nodes
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("mss-features-page")).toHaveCount(0);
+    expect(await publishEditedCount(page)).toBe(0);
+    expect(await overlappingPairs(page)).toBe(0);
+  });
 });

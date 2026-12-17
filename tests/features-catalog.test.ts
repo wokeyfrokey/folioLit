@@ -56,4 +56,13 @@ describe("features-catalog", () => {
     expect(source).not.toMatch(/from\s+["']@/);
     expect(source).not.toMatch(/\bfrom\s+["']react["']/);
   });
+
+  it("FeatureMiniSandbox stays isolated from core, drivers, xyflow, and web storage", () => {
+    const source = readFileSync(
+      resolve(process.cwd(), "src/studio/guide/FeatureMiniSandbox.tsx"),
+      "utf8"
+    );
+    expect(source).not.toMatch(/from\s+["'](?:@xyflow|@core|@drivers|@octokit)/);
+    expect(source).not.toMatch(/\b(?:localStorage|sessionStorage)\b/);
+  });
 });

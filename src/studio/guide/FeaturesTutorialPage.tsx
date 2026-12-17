@@ -15,6 +15,7 @@ import {
   type FeatureCategoryId,
   type FeatureItem,
 } from "./features-catalog";
+import { FeatureMiniSandbox } from "./FeatureMiniSandbox";
 
 /**
  * Interactive, list-style Features & Guide overlay.
@@ -198,7 +199,10 @@ function FeatureRow({
             <p className="text-[13px] leading-relaxed" style={{ color: "var(--mss-ink)" }}>
               {item.summary}
             </p>
-            <p className="mt-2 text-[12px] leading-relaxed" style={{ color: "var(--mss-ink-muted)" }}>
+
+            <FeatureMiniSandbox item={item} />
+
+            <p className="mt-2 text-xs leading-relaxed" style={{ color: "var(--mss-ink-muted)" }}>
               <span className="font-semibold">How to try: </span>
               {item.howToTry}
             </p>
