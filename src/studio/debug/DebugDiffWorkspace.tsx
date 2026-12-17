@@ -13,6 +13,7 @@ export interface DebugDiffWorkspaceProps {
   onJumpToLine?: (lineNumber: number) => void;
   onRevertFile?: (fileId: string) => void;
   onQuickFix?: (diagnostic: LintDiagnostic) => void;
+  onCollapseToDiagram?: () => void;
 }
 
 export function DebugDiffWorkspace({
@@ -24,6 +25,7 @@ export function DebugDiffWorkspace({
   onJumpToLine,
   onRevertFile,
   onQuickFix,
+  onCollapseToDiagram,
 }: DebugDiffWorkspaceProps) {
   const [tab, setTab] = useState<"unified" | "split" | "raw">("unified");
   const [showCstSpans, setShowCstSpans] = useState(false);
@@ -98,7 +100,7 @@ export function DebugDiffWorkspace({
         className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs"
         style={{
           background: "var(--mss-card-bg)",
-          borderColor: "var(--mss-border)",
+          borderColor: "var(--mss-pane-divider)",
         }}
       >
         <div className="flex items-center gap-2">
@@ -178,10 +180,32 @@ export function DebugDiffWorkspace({
           >
             {copied ? "Copied ✓" : "Copy .dialogue"}
           </button>
+
+          {onCollapseToDiagram && (
+            <button
+              type="button"
+              data-testid="mss-preview-collapse"
+              onClick={onCollapseToDiagram}
+              title="Collapse preview pane"
+              aria-label="Collapse preview pane"
+              className="flex h-7 w-7 items-center justify-center rounded-lg border font-mono text-sm font-bold transition-colors hover:opacity-80"
+              style={{
+                borderColor: "var(--mss-border)",
+                background: "var(--mss-canvas-bg)",
+                color: "var(--mss-ink)",
+              }}
+            >
+              &gt;
+            </button>
+          )}
         </div>
       </div>
 
-      <div ref={scrollContainerRef} className="flex-1 overflow-auto p-4 font-mono text-xs leading-relaxed">
+      <div
+        ref={scrollContainerRef}
+        data-testid="mss-preview-scroll"
+        className="flex-1 overflow-y-auto overflow-x-hidden p-4 font-mono text-xs leading-relaxed"
+      >
         {tab === "raw" ? (
           <div className="space-y-0.5">
             {compiledRawText.split(/\r?\n/).map((line, idx) => {
@@ -199,10 +223,10 @@ export function DebugDiffWorkspace({
                     isFocused ? "ring-2 ring-indigo-500 bg-indigo-500/15" : ""
                   }`}
                 >
-                  <span className="w-8 shrink-0 select-none text-right opacity-50">
+                  <span className="w-8 shrink-0 select-none text-right tabular-nums opacity-50">
                     {lineNum}
                   </span>
-                  <span className="flex-1 whitespace-pre">
+                  <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
                     {tokens.map((tok, tIdx) => (
                       <span
                         key={tIdx}
@@ -255,7 +279,7 @@ export function DebugDiffWorkspace({
               summary.hunks.map((hunk) => (
                 <div
                   key={hunk.id}
-                  className="overflow-x-auto rounded-xl border"
+                  className="overflow-hidden rounded-xl border"
                   style={{ borderColor: "var(--mss-border)" }}
                 >
                   <div
@@ -286,7 +310,7 @@ export function DebugDiffWorkspace({
                       onDoubleClick={() =>
                         onJumpToLine?.(l.newLineNumber ?? l.oldLineNumber ?? 1)
                       }
-                      className={`flex w-max min-w-full gap-3 px-3 py-0.5 ${
+                      className={`flex w-full gap-3 px-3 py-0.5 ${
                         l.kind === "add"
                           ? "mss-diff-add"
                           : l.kind === "remove"
@@ -295,7 +319,7 @@ export function DebugDiffWorkspace({
                       } ${isFocused ? "ring-2 ring-indigo-500 bg-indigo-500/15" : ""}`}
                     >
                       <span
-                        className={`w-6 shrink-0 select-none text-right ${
+                        className={`w-6 shrink-0 select-none text-right tabular-nums ${
                           l.kind === "add"
                             ? "mss-diff-gutter-add"
                             : l.kind === "remove"
@@ -306,7 +330,7 @@ export function DebugDiffWorkspace({
                         {l.oldLineNumber ?? ""}
                       </span>
                       <span
-                        className={`w-6 shrink-0 select-none text-right ${
+                        className={`w-6 shrink-0 select-none text-right tabular-nums ${
                           l.kind === "add"
                             ? "mss-diff-gutter-add"
                             : l.kind === "remove"
@@ -334,7 +358,9 @@ export function DebugDiffWorkspace({
                       >
                         {l.kind === "add" ? "+" : l.kind === "remove" ? "-" : " "}
                       </span>
-                      <span className="whitespace-pre">{l.content}</span>
+                      <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
+                        {l.content || "\u00a0"}
+                      </span>
                       {showCstSpans && (
                         <span className="text-[10px] opacity-50">
                           {l.kind === "context" ? "VERBATIM" : "PATCHED"}

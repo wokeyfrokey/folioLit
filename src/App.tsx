@@ -55,6 +55,8 @@ import { FeaturesTutorialPage } from "./studio/guide/FeaturesTutorialPage";
 import { SimulatorDrawer } from "./studio/simulator/SimulatorDrawer";
 import { PublishModal } from "./studio/topbar/PublishModal";
 import { useChangeNotifications } from "./studio/notifications/useChangeNotifications";
+import { AnimatePresence, m } from "motion/react";
+import { SPRING_GENTLE } from "./studio/ui/motion-tokens";
 import {
   ChangeToastStack,
   type TeleportRequest,
@@ -239,6 +241,9 @@ export function App() {
   const [featuresOpen, setFeaturesOpen] = useState(false);
   const [branchProtected, setBranchProtected] = useState(false);
   const [viewMode, setViewMode] = useState<"diagram" | "debug" | "split">("diagram");
+  const [previewWidthPx, setPreviewWidthPx] = useState(460);
+  const [isResizingPreview, setIsResizingPreview] = useState(false);
+  const previewDragRef = useRef<{ startX: number; startWidth: number } | null>(null);
   /** Beat touched by Undo/Redo or notification teleport; nonce replays the arrival ring. */
   const [arrivalBeat, setArrivalBeat] = useState<{
     uid: string;
@@ -1302,7 +1307,96 @@ export function App() {
                   />
                 )}
 
-                {(viewMode === "debug" || viewMode === "split") && (
+                <AnimatePresence initial={false}>
+                  {viewMode === "split" && (
+                    <m.div
+                      key="split-preview-pane"
+                      data-testid="mss-preview-pane"
+                      initial={{ width: 0, opacity: 0 }}
+                      animate={{ width: previewWidthPx, opacity: 1 }}
+                      exit={{ width: 0, opacity: 0 }}
+                      transition={isResizingPreview ? { duration: 0 } : SPRING_GENTLE}
+                      className="relative flex h-full shrink-0 overflow-hidden"
+                      style={{
+                        borderLeft: "1.5px solid var(--mss-pane-divider)",
+                      }}
+                    >
+                      <div
+                        role="separator"
+                        aria-orientation="vertical"
+                        aria-label="Resize dialogue preview pane"
+                        data-testid="mss-preview-resize-handle"
+                        title="Drag to resize · Double-click to reset"
+                        onDoubleClick={() => setPreviewWidthPx(460)}
+                        onPointerDown={(e) => {
+                          e.preventDefault();
+                          try {
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                          } catch {
+                            /* ignore synthetic pointer capture errors */
+                          }
+                          const startX = e.clientX;
+                          const startWidth = previewWidthPx;
+                          previewDragRef.current = { startX, startWidth };
+                          setIsResizingPreview(true);
+
+                          const onMove = (ev: PointerEvent) => {
+                            const delta = startX - ev.clientX;
+                            const maxW = Math.max(
+                              320,
+                              Math.min(900, window.innerWidth - 360)
+                            );
+                            const next = Math.max(
+                              320,
+                              Math.min(maxW, startWidth + delta)
+                            );
+                            setPreviewWidthPx(next);
+                          };
+                          const onUp = () => {
+                            previewDragRef.current = null;
+                            setIsResizingPreview(false);
+                            window.removeEventListener("pointermove", onMove);
+                            window.removeEventListener("pointerup", onUp);
+                            window.removeEventListener("pointercancel", onUp);
+                          };
+                          window.addEventListener("pointermove", onMove);
+                          window.addEventListener("pointerup", onUp);
+                          window.addEventListener("pointercancel", onUp);
+                        }}
+                        className="group absolute inset-y-0 left-0 z-20 flex w-2 cursor-col-resize touch-none select-none items-center justify-start"
+                      >
+                        <span
+                          className={`h-full w-[2px] transition-colors ${
+                            isResizingPreview
+                              ? "opacity-100"
+                              : "opacity-0 group-hover:opacity-100"
+                          }`}
+                          style={{ background: "var(--mss-cta)" }}
+                        />
+                      </div>
+
+                      <DebugDiffWorkspace
+                        file={activeFile}
+                        baseRawText={
+                          activeFile?.baselineText ??
+                          draftTexts[activeFile?.fileId ?? ""] ??
+                          ""
+                        }
+                        compiledRawText={
+                          activeFile ? draftTexts[activeFile.fileId] ?? "" : ""
+                        }
+                        diagnostics={diagnostics}
+                        focusLine={focusDebugLine}
+                        onJumpToLine={() => setViewMode("diagram")}
+                        onRevertFile={handleRevertFile}
+                        onQuickFix={handleQuickFix}
+                        onCollapseToDiagram={() => setViewMode("diagram")}
+                      />
+                    </m.div>
+                  )}
+                </AnimatePresence>
+
+                {viewMode === "debug" && (
                   <DebugDiffWorkspace
                     file={activeFile}
                     baseRawText={activeFile?.baselineText ?? draftTexts[activeFile?.fileId ?? ""] ?? ""}
@@ -1314,6 +1408,7 @@ export function App() {
                     onJumpToLine={() => setViewMode("diagram")}
                     onRevertFile={handleRevertFile}
                     onQuickFix={handleQuickFix}
+                    onCollapseToDiagram={() => setViewMode("diagram")}
                   />
                 )}
 

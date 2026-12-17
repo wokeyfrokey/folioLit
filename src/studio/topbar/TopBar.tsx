@@ -101,7 +101,7 @@ export function TopBar({
     <header
       className="mss-frosted relative z-30 flex min-h-[52px] shrink-0 flex-wrap items-center justify-between gap-2 border-b px-2.5 py-1.5 sm:flex-nowrap sm:px-3 sm:py-0"
       style={{
-        borderColor: "var(--mss-border)",
+        borderColor: "var(--mss-pane-divider)",
         color: "var(--mss-ink)",
       }}
     >

@@ -25,6 +25,7 @@
   --mss-ink: #1E2430;
   --mss-ink-muted: #5A6475;
   --mss-border: #E4E7EC;
+  --mss-pane-divider: #CBD5E1;
 
   /* Semantic Pill Colors */
   --mss-pill-choice-bg: #F3E8FF;
@@ -53,6 +54,7 @@
   --mss-ink: #2A2520;
   --mss-ink-muted: #6E655B;
   --mss-border: #E5DFD3;
+  --mss-pane-divider: #D6CEC0;
 }
 
 [data-theme="soft-slate"] {
@@ -63,6 +65,7 @@
   --mss-ink: #E2E8F0;
   --mss-ink-muted: #94A3B8;
   --mss-border: #2A3142;
+  --mss-pane-divider: #384152;
   /* Slate reads better with the lighter indigo accent by default; the
      settings panel's inline override still wins over this. */
   --accent: #6366f1;
