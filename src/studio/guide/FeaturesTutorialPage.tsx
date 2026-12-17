@@ -133,7 +133,7 @@ function FeatureRow({
   return (
     <li
       data-testid={`mss-feature-row-${item.id}`}
-      className="overflow-hidden rounded-xl border"
+      className="min-w-0 overflow-hidden rounded-xl border"
       style={{ borderColor: "var(--mss-border)", background: "var(--mss-card-bg)" }}
     >
       <div className="flex items-center gap-2.5 px-3 py-2">
@@ -418,7 +418,10 @@ export function FeaturesTutorialPage({ open, onClose }: FeaturesTutorialPageProp
                         >
                           {c.label}
                         </h2>
-                        <ul data-testid="mss-features-list" className="flex flex-col gap-2">
+                        <ul
+                          data-testid="mss-features-list"
+                          className="grid grid-cols-1 items-start gap-3 lg:grid-cols-2"
+                        >
                           {items.map((item) => (
                             <FeatureRow
                               key={item.id}
