@@ -12,13 +12,10 @@
  * `/api/github` — no token plumbing needed.
  */
 import { Octokit } from "@octokit/rest";
+import type { CookieSessionStatus } from "@core/ports/repository-driver.port";
 import type { OctokitLike } from "./auth";
 
-export interface CookieSessionStatus {
-  authenticated: boolean;
-  login?: string | null;
-  avatarUrl?: string | null;
-}
+export type { CookieSessionStatus };
 
 /**
  * Module-level mode flag: set once when `GET /auth/session` reports an

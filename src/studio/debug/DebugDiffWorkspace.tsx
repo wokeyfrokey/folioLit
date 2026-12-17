@@ -12,6 +12,7 @@ export interface DebugDiffWorkspaceProps {
   focusLine?: { lineNumber: number; nonce: number } | null;
   onJumpToLine?: (lineNumber: number) => void;
   onRevertFile?: (fileId: string) => void;
+  onQuickFix?: (diagnostic: LintDiagnostic) => void;
 }
 
 export function DebugDiffWorkspace({
@@ -22,6 +23,7 @@ export function DebugDiffWorkspace({
   focusLine,
   onJumpToLine,
   onRevertFile,
+  onQuickFix,
 }: DebugDiffWorkspaceProps) {
   const [tab, setTab] = useState<"unified" | "split" | "raw">("unified");
   const [showCstSpans, setShowCstSpans] = useState(false);
@@ -227,6 +229,16 @@ export function DebugDiffWorkspace({
                   {diag && (
                     <span className="mss-pill bg-rose-100 px-2 py-0.5 text-[10px] text-rose-800">
                       {diag.code}: {diag.message}
+                      {diag.quickFixLabel && onQuickFix && diag.nodeUid && (
+                        <button
+                          type="button"
+                          data-testid={`mss-quick-fix-${diag.code}`}
+                          className="ml-2 rounded bg-rose-600 px-1.5 py-0.5 font-semibold text-white hover:bg-rose-700"
+                          onClick={() => onQuickFix(diag)}
+                        >
+                          {diag.quickFixLabel}
+                        </button>
+                      )}
                     </span>
                   )}
                 </div>

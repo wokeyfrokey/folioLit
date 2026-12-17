@@ -405,7 +405,7 @@ export function updateFunctionCall(
       changed = true;
       // Keep whatever DM3 keyword the line already used (`set` would change the
       // statement's meaning, so only call-style keywords are preserved).
-      const keyword = /^(do|call|wait|speed)\b/.exec(node.rawExpression)?.[1] ?? "do";
+      const keyword = /^(do|call|emit|wait|speed)\b/.exec(node.rawExpression)?.[1] ?? "do";
       // Quote/escape dangerous argument characters so typed values can never
       // emit invalid GDScript (audit item 22).
       const rawExpression = `${keyword} ${callee}(${args.map(formatGdArg).join(", ")})`;
@@ -826,6 +826,30 @@ function endBeat(file: ScriptFileAST, keepUid?: string): BeatNode {
     hardStop: false,
     span: jumpSpan(file, "=> END"),
   };
+}
+
+/**
+ * 1-click quick-fix for DM103 (implicit fall-through): appends a `=> END`
+ * terminal to the end of `sectionUid`'s body so the section stops cleanly.
+ * Idempotent — a section that already ends in a jump/terminal is returned
+ * untouched, so clicking the fix twice can never stack two `=> END` lines.
+ */
+export function appendEndToSection(
+  file: ScriptFileAST,
+  sectionUid: string
+): ScriptFileAST {
+  const section = file.sections.find((s) => s.uid === sectionUid);
+  if (!section) {
+    return file;
+  }
+  const last = section.body[section.body.length - 1];
+  if (last && (last.kind === "end_terminal" || last.kind === "portal_jump")) {
+    return file;
+  }
+  const sections = file.sections.map((s) =>
+    s.uid === sectionUid ? { ...s, body: [...s.body, endBeat(file)] } : s
+  );
+  return commit(file, sections);
 }
 
 function optionIndexOfHandle(handle?: string | null): number | null {

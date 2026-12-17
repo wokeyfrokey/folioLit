@@ -15,6 +15,17 @@ export interface RepositorySession {
   connectedAtIso: string;
 }
 
+/**
+ * Shape reported by a driver's cookie-backed web session (`GET /auth/session`).
+ * Declared on the port so `src/studio/` can hydrate/logout without importing a
+ * concrete driver — the HttpOnly token never leaves the Worker's cookie jar.
+ */
+export interface CookieSessionStatus {
+  authenticated: boolean;
+  login?: string | null;
+  avatarUrl?: string | null;
+}
+
 export interface RepositoryPermissions {
   canRead: boolean;
   canWriteDirect: boolean;
@@ -195,6 +206,17 @@ export interface RepositoryDriver {
   readonly displayName: string;
 
   connect(config: RepositoryConnectionConfig): Promise<RepositorySession>;
+
+  /**
+   * Cookie-backed session hydration for drivers that authenticate through an
+   * HttpOnly proxy cookie instead of a client-held token. Optional: PAT-only or
+   * sandbox drivers omit it and the studio falls back to the manual flow.
+   */
+  fetchCookieSession?(): Promise<CookieSessionStatus | null>;
+  /** Flags that the active credential lives in the browser cookie jar. */
+  setCookieSessionActive?(active: boolean): void;
+  /** Clears the Worker-managed session cookie (sign-out). */
+  requestCookieLogout?(): Promise<void>;
 
   listAccessibleRepos?(token?: string): Promise<AccessibleRepoSummary[]>;
 

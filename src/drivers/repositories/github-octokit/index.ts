@@ -22,7 +22,13 @@ import {
   setSessionToken,
   type OctokitLike,
 } from "./auth";
-import { createOctokitSessionClient, isCookieSessionActive } from "./session";
+import {
+  createOctokitSessionClient,
+  fetchCookieSession,
+  isCookieSessionActive,
+  requestCookieLogout,
+  setCookieSessionActive,
+} from "./session";
 import {
   checkGitHubUpstreamDrift,
   listGitHubCandidateFolders,
@@ -96,6 +102,12 @@ export function createGitHubOctokitDriver(
         connectedAtIso: new Date().toISOString(),
       };
     },
+
+    // Cookie-session transport: exposed through the port so the studio hydrates
+    // and signs out via the registry instead of importing this driver directly.
+    fetchCookieSession,
+    setCookieSessionActive,
+    requestCookieLogout,
 
     async listAccessibleRepos(token?: string) {
       const client = clientFactory ? clientFactory(token) : activeClient;
