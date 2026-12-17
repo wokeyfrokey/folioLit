@@ -37,7 +37,10 @@ describe("computeSugiyamaLayout — acyclic chain & branching", () => {
 
     expect(Object.keys(layout)).toHaveLength(5);
     for (let i = 0; i < 4; i++) {
-      expect(layout[`b${i}`]!.x).toBeLessThan(layout[`b${i + 1}`]!.x);
+      const curr = layout[`b${i}`]!;
+      const next = layout[`b${i + 1}`]!;
+      expect(curr.x).toBeLessThan(next.x);
+      expect(next.x - (curr.x + curr.width)).toBeGreaterThanOrEqual(130);
     }
     expect(layoutOverlaps(layout)).toEqual([]);
   });
@@ -84,6 +87,8 @@ describe("computeSugiyamaLayout — port-constrained ordering (Schulze 2014)", (
 
     expect(layout.t0!.y).toBeLessThan(layout.t1!.y);
     expect(layout.t1!.y).toBeLessThan(layout.t2!.y);
+    expect(layout.t1!.y - (layout.t0!.y + layout.t0!.height)).toBeGreaterThanOrEqual(64);
+    expect(layout.t2!.y - (layout.t1!.y + layout.t1!.height)).toBeGreaterThanOrEqual(64);
     expect(layoutCrossings(layout, edges)).toBe(0);
     expect(layoutOverlaps(layout)).toEqual([]);
   });

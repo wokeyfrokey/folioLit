@@ -25,9 +25,9 @@ import type { ElkNode, ElkExtendedEdge } from "elkjs/lib/elk-api";
 const elk = new ELK();
 
 /** Perimeter clearance of the "+ next beat" button to the right of a card. */
-export const PERIM_CLEARANCE_RIGHT = 18;
+export const PERIM_CLEARANCE_RIGHT = 24;
 /** Perimeter clearance of the "⤶ next line" pill under a card. */
-export const PERIM_CLEARANCE_BOTTOM = 18;
+export const PERIM_CLEARANCE_BOTTOM = 28;
 
 const IN_PORT = "__in__";
 const OUT_PORT = "__out__";
@@ -59,7 +59,7 @@ export interface SugiyamaPlacement {
 
 export type SugiyamaLayout = Record<string, SugiyamaPlacement>;
 
-/** Root options: the 5-phase Sugiyama recipe tuned for dialogue graphs. */
+/** Root options: the 5-phase Sugiyama recipe tuned for airy dialogue graphs. */
 const ROOT_OPTIONS: ElkNode["layoutOptions"] = {
   "elk.algorithm": "layered",
   "elk.direction": "RIGHT",
@@ -68,16 +68,21 @@ const ROOT_OPTIONS: ElkNode["layoutOptions"] = {
   "elk.layered.crossingMinimization.strategy": "LAYER_SWEEP",
   "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
   "elk.layered.nodePlacement.strategy": "BRANDES_KOEPF",
+  "elk.layered.nodePlacement.bk.fixedAlignment": "BALANCED",
   // Distinct `~ section` subgraphs stack without colliding instead of being
   // welded into one component with overlapping lanes.
   "elk.separateConnectedComponents": "true",
-  "elk.componentSpacing.x": "96",
-  "elk.componentSpacing.y": "64",
-  "elk.spacing.nodeNodeBetweenLayers": "96",
-  "elk.spacing.nodeNode": "40",
-  "elk.spacing.portPort": "24",
-  "elk.spacing.edgeNode": "28",
-  "elk.spacing.edgeEdge": "18",
+  "elk.spacing.componentComponent": "140",
+  "elk.layered.spacing.nodeNodeBetweenLayers": "156",
+  "elk.spacing.nodeNodeBetweenLayers": "156",
+  "elk.spacing.nodeNode": "80",
+  "elk.spacing.portPort": "28",
+  "elk.spacing.edgeNode": "52",
+  "elk.layered.spacing.edgeNodeBetweenLayers": "48",
+  "elk.spacing.edgeNodeBetweenLayers": "48",
+  "elk.spacing.edgeEdge": "28",
+  "elk.layered.spacing.edgeEdgeBetweenLayers": "28",
+  "elk.spacing.edgeEdgeBetweenLayers": "28",
   "elk.padding": "[top=48,left=48,bottom=48,right=48]",
 };
 
