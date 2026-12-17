@@ -5,18 +5,32 @@ import { useStudioTheme } from "../theme/ThemeProvider";
 import { MODAL_TRANSITION, MODAL_VARIANTS } from "../ui/motion-tokens";
 import type { NarrativeProjectAST } from "@core/ast/narrative-ast";
 import type { ProjectSchema } from "@core/ast/schema-contract";
-import type { AccessibleRepoSummary, RepositorySession } from "@core/ports/repository-driver.port";
+import type {
+  AccessibleRepoSummary,
+  CookieSessionStatus,
+  RepositoryDriver,
+  RepositorySession,
+} from "@core/ports/repository-driver.port";
 import { driverRegistry } from "@core/registry/driver-registry";
-import {
-  fetchCookieSession,
-  requestCookieLogout,
-  setCookieSessionActive,
-  type CookieSessionStatus,
-} from "@drivers/repositories/github-octokit/session";
 import {
   SANDBOX_SCHEMA,
   createSandboxProject,
 } from "./sandbox-fixture";
+
+/**
+ * Hexagonal access to the cookie-session transport. The studio never imports a
+ * concrete driver: it reaches the session helpers through the active
+ * `RepositoryDriver`, which is registered by the composition root (`main.tsx`).
+ * A null return means no repository driver is registered yet — callers fall back
+ * to the manual PAT flow exactly as before.
+ */
+function activeRepoDriver(): RepositoryDriver | null {
+  try {
+    return driverRegistry.getActiveRepository();
+  } catch {
+    return null;
+  }
+}
 
 export interface ConnectRepoModalProps {
   isOpen: boolean;
@@ -305,10 +319,11 @@ export function ConnectRepoModal({
   useEffect(() => {
     if (!isOpen || sessionProbedRef.current) return;
     sessionProbedRef.current = true;
-    void fetchCookieSession().then((status) => {
-      if (!status?.authenticated) return;
-      setCookieSessionActive(true);
-      ghSessionRef.current = status;
+    void (activeRepoDriver()?.fetchCookieSession?.() ?? Promise.resolve(null)).then(
+      (status) => {
+        if (!status?.authenticated) return;
+        activeRepoDriver()?.setCookieSessionActive?.(true);
+        ghSessionRef.current = status;
       setGhSession(status);
       setErrorInfo(null);
       setStep(2);
@@ -386,8 +401,8 @@ export function ConnectRepoModal({
 
   /** Sign out: expire the Worker cookie and drop back to the entry screen. */
   const handleSignOut = async () => {
-    await requestCookieLogout();
-    setCookieSessionActive(false);
+    await (activeRepoDriver()?.requestCookieLogout?.() ?? Promise.resolve());
+    activeRepoDriver()?.setCookieSessionActive?.(false);
     ghSessionRef.current = null;
     sessionProbedRef.current = true;
     setGhSession(null);

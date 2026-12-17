@@ -226,7 +226,7 @@ class DialogueFileParser {
         nodes.push(this.parseRawBlock(line, scope));
         continue;
       }
-      if (/^(do|call|set|wait|speed)\b/.test(content)) {
+      if (/^(do|call|set|emit|wait|speed)\b/.test(content)) {
         nodes.push(this.parseFunctionCall(line, scope));
         this.cursor += 1;
         continue;
@@ -446,7 +446,7 @@ class DialogueFileParser {
 
   private parseFunctionCall(line: CstLine, scope: string): FunctionCallNode {
     const content = line.content;
-    const match = /^(do|call|set|wait|speed)\b\s*(.*)$/.exec(content);
+    const match = /^(do|call|set|emit|wait|speed)\b\s*(.*)$/.exec(content);
     const prefix = match?.[1] ?? "do";
     const rest = match?.[2] ?? "";
     const identifier = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(rest)?.[1];

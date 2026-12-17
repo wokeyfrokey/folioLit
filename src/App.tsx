@@ -18,7 +18,7 @@ import {
   detachNodeSafely,
   insertBeatsAtAnchor,
 } from "@core/beat-mutations";
-import type { ProjectSchema } from "@core/ast/schema-contract";
+import type { LintDiagnostic, ProjectSchema } from "@core/ast/schema-contract";
 import type { RepositorySession } from "@core/ports/repository-driver.port";
 import { driverRegistry } from "@core/registry/driver-registry";
 import {
@@ -34,6 +34,7 @@ import {
   WhiteboardCanvas,
   type TeleportRequest as WhiteboardTeleportRequest,
 } from "./studio/whiteboard/WhiteboardCanvas";
+import { appendEndToSection } from "./studio/whiteboard/beat-mutations";
 import { ScriptSheetDrawer } from "./studio/screenplay/ScriptSheetDrawer";
 import {
   useBeatMutations,
@@ -1049,6 +1050,39 @@ export function App() {
     [recordSnapshot]
   );
 
+  /**
+   * Applies a linter quick-fix. Currently DM103 (implicit fall-through) → appends
+   * a `=> END` to the offending section. The diagnostic carries the section uid in
+   * `nodeUid`, so the fix runs through the same undoable snapshot path as every
+   * other whiteboard mutation.
+   */
+  const handleQuickFix = useCallback(
+    (diagnostic: LintDiagnostic) => {
+      const before = liveFileRef.current;
+      if (!activeFileId || !before || !diagnostic.nodeUid) return;
+      let next = before;
+      if (diagnostic.code === "DM103") {
+        next = appendEndToSection(before, diagnostic.nodeUid);
+      }
+      if (next === before) return;
+      recordSnapshot(activeFileId, {
+        ast: before,
+        stagedNodes: liveStagedRef.current[activeFileId] ?? [],
+      });
+      setProject((prev) => {
+        if (!prev || !prev.files[activeFileId]) return prev;
+        return { ...prev, files: { ...prev.files, [activeFileId]: next } };
+      });
+      notify({
+        kind: "created",
+        title: "Added `=> END`",
+        undoable: true,
+        target: { repoPath: before.repoPath },
+      });
+    },
+    [activeFileId, recordSnapshot, notify]
+  );
+
   return (
     <ThemeProvider>
       <div
@@ -1276,6 +1310,7 @@ export function App() {
                     focusLine={focusDebugLine}
                     onJumpToLine={() => setViewMode("diagram")}
                     onRevertFile={handleRevertFile}
+                    onQuickFix={handleQuickFix}
                   />
                 )}
 

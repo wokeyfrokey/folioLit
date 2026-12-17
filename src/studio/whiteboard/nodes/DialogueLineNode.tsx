@@ -427,17 +427,20 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
     previousRows.current = rowCount;
   }, [rowCount, splitTick]);
 
-  const onDividerDrop = (row: DialogueBeatRow, e: React.DragEvent) => {
+  const onDividerDrop = (anchorUid: string, e: React.DragEvent) => {
     const fnJson = e.dataTransfer.getData(FUNCTION_MIME);
     if (!fnJson) {
       return;
     }
     e.preventDefault();
     // Own the drop: the canvas-wide handler would otherwise anchor the splice
-    // on the card's first beat and split the conversation after line 1.
+    // on the card's first beat and split the conversation after line 1. We splice
+    // AFTER the row above the divider, so the call lands exactly between the two
+    // dialogue lines the writer dropped it on and the card re-splits on the next
+    // projection.
     e.stopPropagation();
     setDividerHint(null);
-    requestFunctionDrop(row.uid, fnJson, { x: e.clientX, y: e.clientY });
+    requestFunctionDrop(anchorUid, fnJson, { x: e.clientX, y: e.clientY });
   };
 
   return (
@@ -484,7 +487,7 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
                     setDividerHint(row.uid);
                   }}
                   onDragLeave={() => setDividerHint(null)}
-                  onDrop={(e) => onDividerDrop(row, e)}
+                  onDrop={(e) => onDividerDrop(rows[index - 1]!.uid, e)}
                   animate={{ height: dividerHint === row.uid ? 26 : 16 }}
                   transition={SPRING_GENTLE}
                   className={`group/div relative my-1 flex items-center rounded ${
