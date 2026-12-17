@@ -50,6 +50,7 @@ import { buildWorkspaceChangesIndex } from "./studio/utils/workspace-changes";
 import { isEditableTarget } from "./studio/utils/is-editable-target";
 import type { TeleportTarget } from "./studio/topbar/ChangesPopover";
 import { DebugDiffWorkspace } from "./studio/debug/DebugDiffWorkspace";
+import { FeaturesTutorialPage } from "./studio/guide/FeaturesTutorialPage";
 import { SimulatorDrawer } from "./studio/simulator/SimulatorDrawer";
 import { PublishModal } from "./studio/topbar/PublishModal";
 import { useChangeNotifications } from "./studio/notifications/useChangeNotifications";
@@ -234,6 +235,7 @@ export function App() {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [simulatorOpen, setSimulatorOpen] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
+  const [featuresOpen, setFeaturesOpen] = useState(false);
   const [branchProtected, setBranchProtected] = useState(false);
   const [viewMode, setViewMode] = useState<"diagram" | "debug" | "split">("diagram");
   /** Beat touched by Undo/Redo or notification teleport; nonce replays the arrival ring. */
@@ -933,7 +935,7 @@ export function App() {
    */
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || !project || publishOpen) return;
+      if (!(e.metaKey || e.ctrlKey) || !project || publishOpen || featuresOpen) return;
       const key = e.key.toLowerCase();
       const isUndo = key === "z" && !e.shiftKey;
       const isRedo = (key === "z" && e.shiftKey) || key === "y";
@@ -944,7 +946,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [project, publishOpen, handleUndo, handleRedo]);
+  }, [project, publishOpen, featuresOpen, handleUndo, handleRedo]);
 
   /**
    * Live local drafts: every visual edit re-emits the `.dialogue` view here, so
@@ -1119,6 +1121,7 @@ export function App() {
                     setSchema((prev) => (prev ? { ...prev, apiContract } : prev));
                   })();
                 }}
+                onOpenFeatures={() => setFeaturesOpen(true)}
                 onPublishClick={() => setPublishOpen(true)}
                 onDisconnect={() => {
                   // Audit item 27: disconnecting wipes the in-memory project;
@@ -1331,6 +1334,11 @@ export function App() {
                     return { ...prev, baseCommitSha: result.mergeCommitSha };
                   })
                 }
+              />
+
+              <FeaturesTutorialPage
+                open={featuresOpen}
+                onClose={() => setFeaturesOpen(false)}
               />
             </>
           )}

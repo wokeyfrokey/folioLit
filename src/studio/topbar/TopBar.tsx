@@ -22,6 +22,7 @@ export interface TopBarProps {
   onRedo: () => void;
   onToggleSidebar: () => void;
   onRefreshApi: () => void;
+  onOpenFeatures?: () => void;
   hasUpstreamDrift?: boolean;
   onRebaseSync?: () => void;
   onDisconnect?: () => void;
@@ -63,6 +64,7 @@ export function TopBar({
   onRedo,
   onToggleSidebar,
   onRefreshApi,
+  onOpenFeatures,
   hasUpstreamDrift,
   onRebaseSync,
   onDisconnect,
@@ -263,6 +265,22 @@ export function TopBar({
             </m.button>
           ))}
         </div>
+
+        {onOpenFeatures && (
+          <m.button
+            type="button"
+            onClick={onOpenFeatures}
+            data-testid="mss-features-page-toggle"
+            aria-label="Open Features & Guide"
+            title="Features & Guide"
+            whileTap={TAP_DETENT}
+            transition={SPRING_TACTILE}
+            className="mss-pill hidden min-h-[40px] items-center gap-1.5 border px-2.5 py-1 text-xs font-medium sm:inline-flex sm:min-h-[28px]"
+            style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink)" }}
+          >
+            ★ Features &amp; Guide
+          </m.button>
+        )}
 
         {hasUpstreamDrift && onRebaseSync && (
           <button
