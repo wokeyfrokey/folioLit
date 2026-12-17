@@ -73,16 +73,15 @@ const ROOT_OPTIONS: ElkNode["layoutOptions"] = {
   // welded into one component with overlapping lanes.
   "elk.separateConnectedComponents": "true",
   "elk.spacing.componentComponent": "140",
-  "elk.layered.spacing.nodeNodeBetweenLayers": "156",
-  "elk.spacing.nodeNodeBetweenLayers": "156",
-  "elk.spacing.nodeNode": "80",
+  "elk.layered.spacing.nodeNodeBetweenLayers": "192",
+  "elk.spacing.nodeNodeBetweenLayers": "192",
+  "elk.spacing.nodeNode": "44",
   "elk.spacing.portPort": "28",
-  "elk.spacing.edgeNode": "52",
-  "elk.layered.spacing.edgeNodeBetweenLayers": "48",
-  "elk.spacing.edgeNodeBetweenLayers": "48",
-  "elk.spacing.edgeEdge": "28",
-  "elk.layered.spacing.edgeEdgeBetweenLayers": "28",
-  "elk.spacing.edgeEdgeBetweenLayers": "28",
+  "elk.spacing.edgeNode": "44",
+  "elk.layered.spacing.edgeNodeBetweenLayers": "44",
+  "elk.spacing.edgeEdge": "24",
+  "elk.layered.spacing.edgeEdgeBetweenLayers": "24",
+  "elk.spacing.edgeEdgeBetweenLayers": "24",
   "elk.padding": "[top=48,left=48,bottom=48,right=48]",
 };
 
@@ -188,7 +187,10 @@ export async function computeSugiyamaLayout(
       id: node.id,
       width: node.width + PERIM_CLEARANCE_RIGHT,
       height: node.height + PERIM_CLEARANCE_BOTTOM,
-      layoutOptions: { "elk.portConstraints": "FIXED_ORDER" },
+      layoutOptions: {
+        "elk.portConstraints": "FIXED_ORDER",
+        "elk.alignment": "LEFT",
+      },
       ports: [
         ...plan.inputs.map((id, i) => ({
           id,

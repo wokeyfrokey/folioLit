@@ -130,7 +130,19 @@ export const TransitionEdge = React.memo(function TransitionEdge({
     (connectingFrom.handleId ?? null) === (data?.sourceHandle ?? null);
   const channelX = data?.channelX;
   const useCorridor = Boolean(data?.isLongJump) && channelX !== undefined;
-  const [edgePath, labelX, labelY] = useCorridor
+  const isJump = data?.pillKind === "JUMP";
+  const isBranch =
+    data?.pillKind === "IF" ||
+    data?.pillKind === "ELIF" ||
+    data?.pillKind === "ELSE" ||
+    data?.pillKind === "WEIGHT";
+  const isAnchoredTransition =
+    !useCorridor &&
+    !data?.isConvergence &&
+    (isBranch || data?.pillKind === "CHOICE") &&
+    targetX > sourceX + 70;
+
+  const [edgePath, rawLabelX, rawLabelY] = useCorridor
     ? [
         corridorPath(sourceX, sourceY, targetX, targetY, channelX as number),
         channelX as number,
@@ -151,15 +163,18 @@ export const TransitionEdge = React.memo(function TransitionEdge({
           targetPosition,
         });
 
+  // Anchor choice/branch pills along the horizontal exit segment after
+  // clearing the source socket halo so steep drops don't pull pills into dead space.
+  const labelX = isAnchoredTransition
+    ? sourceX + Math.min(84, Math.max(48, (targetX - sourceX) * 0.28))
+    : rawLabelX;
+  const labelY = isAnchoredTransition
+    ? sourceY * 0.83 + targetY * 0.17
+    : rawLabelY;
+
   const showPill = Boolean(data?.pillKind) && zoom >= 0.45;
   const pillScale = Math.min(1.1, Math.max(0.65, zoom));
   const highlighted = Boolean(data?.isDropHighlighted) || dragHover;
-  const isJump = data?.pillKind === "JUMP";
-  const isBranch =
-    data?.pillKind === "IF" ||
-    data?.pillKind === "ELIF" ||
-    data?.pillKind === "ELSE" ||
-    data?.pillKind === "WEIGHT";
 
   const pillBackground = isJump
     ? "var(--mss-pill-portal-bg)"

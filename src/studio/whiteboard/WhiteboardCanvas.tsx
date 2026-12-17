@@ -319,7 +319,7 @@ function WhiteboardCanvasInner({
       const inset = hostW >= 900 ? RAIL_INSET : 0;
       const areaW = Math.max(240, hostW - inset);
       const bounds = getNodesBounds(nodes);
-      const zoom = fitZoomForBounds(bounds, { width: areaW, height: hostH }, 0.12);
+      const zoom = fitZoomForBounds(bounds, { width: areaW, height: hostH }, 0.14);
       void setViewport(
         {
           x: inset + areaW / 2 - (bounds.x + bounds.width / 2) * zoom,
@@ -1630,8 +1630,8 @@ function WhiteboardCanvasInner({
       const layout = await computeSugiyamaLayout(
         beatNodes.map((n) => ({
           id: n.id,
-          width: n.width ?? n.measured?.width ?? 280,
-          height: n.height ?? n.measured?.height ?? 140,
+          width: n.measured?.width ?? n.width ?? 280,
+          height: n.measured?.height ?? n.height ?? 140,
         })),
         edges
           .filter(

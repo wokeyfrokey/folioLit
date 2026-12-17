@@ -359,4 +359,47 @@ describe("architecture of the new studio layer", () => {
     expect(driverRegistry.getActiveDialect().id).toBe(GODOT_NATHAN_HOAD_DIALECT_ID);
     expect(emitDialogueFile(parse(MULTI_BRANCH))).toContain("=> END");
   });
+
+  it("compacts a 3-option ChoiceHub with a compact # [mistake] branch in the same X layer without phantom vertical gaps", async () => {
+    const { computeSugiyamaLayout, layoutOverlaps } = await import(
+      "@studio/whiteboard/layout/sugiyama-layout"
+    );
+    const layout = await computeSugiyamaLayout(
+      [
+        { id: "hub", width: 280, height: 150 },
+        { id: "opt0", width: 280, height: 160 },
+        { id: "opt1_comment", width: 220, height: 56 },
+        { id: "opt1_down", width: 280, height: 240 },
+        { id: "opt2", width: 280, height: 160 },
+      ],
+      [
+        { id: "e0", source: "hub", target: "opt0", sourceHandle: "option-0" },
+        { id: "e1", source: "hub", target: "opt1_comment", sourceHandle: "option-1" },
+        { id: "e1_next", source: "opt1_comment", target: "opt1_down" },
+        { id: "e2", source: "hub", target: "opt2", sourceHandle: "option-2" },
+      ]
+    );
+
+    expect(layoutOverlaps(layout)).toEqual([]);
+
+    const b0 = layout.opt0!;
+    const b1 = layout.opt1_comment!;
+    const b2 = layout.opt2!;
+
+    // All 3 option target cards sit in the same X layer.
+    expect(Math.abs(b0.x - b1.x)).toBeLessThan(4);
+    expect(Math.abs(b1.x - b2.x)).toBeLessThan(4);
+
+    // Top-to-bottom ordering preserved.
+    expect(b0.y).toBeLessThan(b1.y);
+    expect(b1.y).toBeLessThan(b2.y);
+
+    // No phantom dead-space gap > 120px between adjacent sibling bounding boxes.
+    const gap01 = b1.y - (b0.y + b0.height);
+    const gap12 = b2.y - (b1.y + b1.height);
+    expect(gap01).toBeGreaterThanOrEqual(40);
+    expect(gap01).toBeLessThanOrEqual(120);
+    expect(gap12).toBeGreaterThanOrEqual(40);
+    expect(gap12).toBeLessThanOrEqual(120);
+  });
 });
