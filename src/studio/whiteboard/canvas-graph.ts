@@ -787,10 +787,6 @@ function wireChain(
           target: unit.id,
           pillKind: fromPill.kind,
           pillText: fromPill.text,
-          // Orthogonal gutter route: the fork wire drops through the reserved
-          // gap beside its source column instead of shearing diagonally across
-          // whatever the lane happens to contain further down.
-          isConvergence: true,
         });
       } else {
         const canMergeDialogue =

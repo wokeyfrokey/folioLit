@@ -309,4 +309,61 @@ test.describe("Movable nodes & Sugiyama Rearranger (#7)", () => {
     );
     expect(nearest).toBeLessThan(520);
   });
+
+  test("MN-04: fan-out choice wires and EdgePills stay disjoint from each other and from node cards after Rearranger", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await enterSandbox(page);
+    await waitForCameraSettled(page);
+
+    await page.getByTestId("mss-rearranger").click();
+    await waitForLayoutSettled(page);
+
+    await page.getByTestId("mss-zoom-readout").click();
+    await waitForCameraSettled(page);
+
+    const pills = page.locator(
+      '[data-testid="mss-edge-pill"][data-pill-kind="CHOICE"], [data-testid="mss-edge-pill"][data-pill-kind="IF"], [data-testid="mss-edge-pill"][data-pill-kind="ELIF"], [data-testid="mss-edge-pill"][data-pill-kind="ELSE"], [data-testid="mss-edge-pill"][data-pill-kind="WEIGHT"]'
+    );
+    await expect(pills.first()).toBeVisible();
+    const pillCount = await pills.count();
+    expect(pillCount).toBeGreaterThanOrEqual(2);
+
+    const pillBoxes = await pills.evaluateAll((els) =>
+      els.map((el) => {
+        const r = el.getBoundingClientRect();
+        return { x: r.x, y: r.y, width: r.width, height: r.height };
+      })
+    );
+    const nodeBoxes = await page.locator(".react-flow__node").evaluateAll((els) =>
+      els.map((el) => {
+        const r = el.getBoundingClientRect();
+        return { x: r.x, y: r.y, width: r.width, height: r.height };
+      })
+    );
+
+    const overlaps = (
+      a: { x: number; y: number; width: number; height: number },
+      b: { x: number; y: number; width: number; height: number }
+    ) =>
+      a.x < b.x + b.width - 1 &&
+      b.x < a.x + a.width - 1 &&
+      a.y < b.y + b.height - 1 &&
+      b.y < a.y + a.height - 1;
+
+    for (let i = 0; i < pillBoxes.length; i += 1) {
+      for (let j = i + 1; j < pillBoxes.length; j += 1) {
+        expect(overlaps(pillBoxes[i]!, pillBoxes[j]!)).toBe(false);
+      }
+      for (const nodeBox of nodeBoxes) {
+        expect(overlaps(pillBoxes[i]!, nodeBox)).toBe(false);
+      }
+    }
+
+    const edgePaths = await page
+      .locator(".react-flow__edge-path")
+      .evaluateAll((els) => els.map((el) => el.getAttribute("d") ?? ""));
+    expect(new Set(edgePaths).size).toBe(edgePaths.length);
+  });
 });

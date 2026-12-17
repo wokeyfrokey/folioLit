@@ -59,17 +59,56 @@ export type StudioEdge = Edge<TransitionEdgeData>;
  * beside its own lane, and only then turns into the target — so the route stays
  * traceable end to end.
  */
+function parseBranchIndex(handle?: string | null): number {
+  if (!handle) return 0;
+  const match = /(\d+)$/.exec(handle);
+  return match ? Number(match[1]) : 0;
+}
+
+/**
+ * Evaluates a point at parameter `t` in [0, 1] on React Flow's horizontal
+ * cubic Bezier curve (`Position.Right` -> `Position.Left`) for a given curvature.
+ */
+function cubicBezierPointAt(
+  sourceX: number,
+  sourceY: number,
+  targetX: number,
+  targetY: number,
+  curvature: number,
+  t: number
+): [number, number] {
+  const dx = Math.abs(targetX - sourceX);
+  const controlOffset = curvature * dx;
+  const c1x = sourceX + controlOffset;
+  const c2x = targetX - controlOffset;
+  const mt = 1 - t;
+  const mt2 = mt * mt;
+  const t2 = t * t;
+  const x =
+    mt2 * mt * sourceX +
+    3 * mt2 * t * c1x +
+    3 * mt * t2 * c2x +
+    t2 * t * targetX;
+  const y =
+    mt2 * mt * sourceY +
+    3 * mt2 * t * sourceY +
+    3 * mt * t2 * targetY +
+    t2 * t * targetY;
+  return [x, y];
+}
+
 function convergencePath(
   sourceX: number,
   sourceY: number,
   targetX: number,
-  targetY: number
+  targetY: number,
+  branchIndex = 0
 ): string {
   const radius = 14;
   const drop = targetY >= sourceY ? 1 : -1;
-  // Stay inside the gap beside our own lane (SIBLING_GAP_X is 96), never
-  // overshoot into a neighbouring branch's column.
-  const x = sourceX + Math.min(80, Math.max(40, (targetX - sourceX) * 0.4));
+  // Stagger vertical spine per branchIndex so sibling wires never share a trunk.
+  const base = sourceX + Math.min(80, Math.max(40, (targetX - sourceX) * 0.4));
+  const x = Math.min(targetX - radius - 8, Math.max(sourceX + radius + 8, base + (branchIndex - 1) * 18));
   return [
     `M ${sourceX},${sourceY}`,
     `L ${x - (x > sourceX ? radius : -radius)},${sourceY}`,
@@ -105,6 +144,8 @@ function corridorPath(
   ].join(" ");
 }
 
+const FAN_OUT_CURVATURE = 0.45;
+
 export const TransitionEdge = React.memo(function TransitionEdge({
   id,
   source,
@@ -136,11 +177,8 @@ export const TransitionEdge = React.memo(function TransitionEdge({
     data?.pillKind === "ELIF" ||
     data?.pillKind === "ELSE" ||
     data?.pillKind === "WEIGHT";
-  const isAnchoredTransition =
-    !useCorridor &&
-    !data?.isConvergence &&
-    (isBranch || data?.pillKind === "CHOICE") &&
-    targetX > sourceX + 70;
+  const isFanOut = isBranch || data?.pillKind === "CHOICE";
+  const branchIndex = parseBranchIndex(data?.sourceHandle);
 
   const [edgePath, rawLabelX, rawLabelY] = useCorridor
     ? [
@@ -150,7 +188,7 @@ export const TransitionEdge = React.memo(function TransitionEdge({
       ]
     : data?.isConvergence
       ? [
-          convergencePath(sourceX, sourceY, targetX, targetY),
+          convergencePath(sourceX, sourceY, targetX, targetY, branchIndex),
           (sourceX + targetX) / 2,
           (sourceY + targetY) / 2,
         ]
@@ -161,16 +199,22 @@ export const TransitionEdge = React.memo(function TransitionEdge({
           targetX,
           targetY,
           targetPosition,
+          curvature: isFanOut ? FAN_OUT_CURVATURE : 0.25,
         });
 
-  // Anchor choice/branch pills along the horizontal exit segment after
-  // clearing the source socket halo so steep drops don't pull pills into dead space.
-  const labelX = isAnchoredTransition
-    ? sourceX + Math.min(84, Math.max(48, (targetX - sourceX) * 0.28))
-    : rawLabelX;
-  const labelY = isAnchoredTransition
-    ? sourceY * 0.83 + targetY * 0.17
-    : rawLabelY;
+  // Anchor choice/branch pills directly on their own Bezier curve, staggered
+  // between even/odd branches so sibling labels never crowd each other.
+  const [labelX, labelY] =
+    !useCorridor && !data?.isConvergence && isFanOut && targetX > sourceX + 70
+      ? cubicBezierPointAt(
+          sourceX,
+          sourceY,
+          targetX,
+          targetY,
+          FAN_OUT_CURVATURE,
+          branchIndex % 2 === 0 ? 0.36 : 0.5
+        )
+      : [rawLabelX, rawLabelY];
 
   const showPill = Boolean(data?.pillKind) && zoom >= 0.45;
   const pillScale = Math.min(1.1, Math.max(0.65, zoom));
@@ -261,14 +305,17 @@ export const TransitionEdge = React.memo(function TransitionEdge({
           >
             {showPill && (
               <div
+                data-testid="mss-edge-pill"
+                data-pill-kind={data?.pillKind}
                 style={{
                   background: pillBackground,
                   color: pillInk,
+                  borderColor: "color-mix(in srgb, var(--mss-border) 85%, transparent)",
                   // Fork badges must fit inside the lane gutter they float in, so the
                   // canvas never shows a wire label sitting on top of a beat card.
                   maxWidth: isJump ? 150 : 96,
                 }}
-                className="mss-pill shrink-0 truncate px-2 py-0.5 text-[10px] font-semibold shadow-sm"
+                className="mss-pill shrink-0 truncate border px-2 py-0.5 text-[10px] font-semibold shadow-sm"
               >
                 {data?.pillText || data?.pillKind}
               </div>
