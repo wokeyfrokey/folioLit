@@ -239,13 +239,13 @@ export function useBeatMutations(
                 detail: newText,
                 file: next,
                 beatUid,
-                coalesceKey: `edit:${next.repoPath}:${beatUid}`,
+                coalesceKey: `edit:${next.repoPath}::${next.fileId}:${beatUid}:text`,
                 debounceMs: INLINE_EDIT_DEBOUNCE_MS,
               });
             }
             return next;
           },
-          { coalesceKey: `text:${beatUid}` }
+          { coalesceKey: `dlg:${beatUid}:text` }
         ),
       editDialogue: (beatUid, patch) => {
         // Undo coalescing must be FIELD-scoped, not just beat-scoped: a writer
@@ -266,13 +266,13 @@ export function useBeatMutations(
                 detail: patch.text ?? patch.speaker,
                 file: next,
                 beatUid,
-                coalesceKey: `edit:${next.repoPath}:${beatUid}:${editField}`,
+                coalesceKey: `edit:${next.repoPath}::${next.fileId}:${beatUid}:${editField}`,
                 debounceMs: INLINE_EDIT_DEBOUNCE_MS,
               });
             }
             return next;
           },
-          { coalesceKey: `${editField}:${beatUid}` }
+          { coalesceKey: `dlg:${beatUid}:${editField}` }
         );
       },
       editExpression: (beatUid, expression) =>
@@ -286,13 +286,13 @@ export function useBeatMutations(
                 detail: expression ? `[#${expression}]` : "Cleared",
                 file: next,
                 beatUid,
-                coalesceKey: `edit:${next.repoPath}:${beatUid}`,
+                coalesceKey: `edit:${next.repoPath}::${next.fileId}:${beatUid}:expr`,
                 debounceMs: INLINE_EDIT_DEBOUNCE_MS,
               });
             }
             return next;
           },
-          { coalesceKey: `expr:${beatUid}` }
+          { coalesceKey: `dlg:${beatUid}:expr` }
         ),
       addBeatTag: (beatUid, key, value) =>
         mutateActiveFile((file) => {
@@ -333,13 +333,13 @@ export function useBeatMutations(
                 detail: text,
                 file: next,
                 beatUid: hubUid,
-                coalesceKey: `edit:${next.repoPath}:${optionUid}`,
+                coalesceKey: `edit:${next.repoPath}::${next.fileId}:${optionUid}:text`,
                 debounceMs: INLINE_EDIT_DEBOUNCE_MS,
               });
             }
             return next;
           },
-          { coalesceKey: `text:${optionUid}` }
+          { coalesceKey: `opt:${optionUid}:text` }
         ),
       editPortalTarget: (beatUid, targetRaw) =>
         mutateActiveFile(
@@ -352,13 +352,13 @@ export function useBeatMutations(
                 detail: `=> ${targetRaw}`,
                 file: next,
                 beatUid,
-                coalesceKey: `edit:${next.repoPath}:${beatUid}`,
+                coalesceKey: `edit:${next.repoPath}::${next.fileId}:${beatUid}:jump`,
                 debounceMs: INLINE_EDIT_DEBOUNCE_MS,
               });
             }
             return next;
           },
-          { coalesceKey: `text:${beatUid}` }
+          { coalesceKey: `jump:${beatUid}:target` }
         ),
       editComment: (beatUid, text) =>
         mutateActiveFile(
@@ -371,13 +371,13 @@ export function useBeatMutations(
                 detail: text,
                 file: next,
                 beatUid,
-                coalesceKey: `edit:${next.repoPath}:${beatUid}`,
+                coalesceKey: `edit:${next.repoPath}::${next.fileId}:${beatUid}:comment`,
                 debounceMs: INLINE_EDIT_DEBOUNCE_MS,
               });
             }
             return next;
           },
-          { coalesceKey: `text:${beatUid}` }
+          { coalesceKey: `comment:${beatUid}:text` }
         ),
 
       quickInsert: (sourceNodeId, kind) =>
@@ -486,7 +486,7 @@ export function useBeatMutations(
                 detail: expr,
                 file: next,
                 beatUid: conditionNodeId,
-                coalesceKey: `edit:${next.repoPath}:${conditionNodeId}:${branchIndex}`,
+                coalesceKey: `edit:${next.repoPath}::${next.fileId}:${conditionNodeId}:branch:${branchIndex}`,
                 debounceMs: INLINE_EDIT_DEBOUNCE_MS,
               });
             }

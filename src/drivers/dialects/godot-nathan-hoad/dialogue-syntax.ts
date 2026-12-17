@@ -16,7 +16,7 @@ export const SPEAKER_WITH_TAGS_PATTERN =
   /^([A-Za-z0-9_ ]+?)\s+((?:\[#[^\]]+\]\s*)+):(?!=)(.*)$/;
 
 const STRUCTURAL_LINE_PATTERN =
-  /^(?:[-~%]|=>|if\b|elif\b|else\b|do\b|set\b|call\b|wait\b|speed\b|#|import\b|while\b|match\b|for\b|func\b|var\b|const\b|class\b|class_name\b|extends\b|signal\b|enum\b|break\b|continue\b|return\b|pass\b|assert\b)/;
+  /^(?:[-~%]|=>|\$>|using\b|if\b|elif\b|else\b|do\b|set\b|call\b|wait\b|speed\b|#|import\b|while\b|match\b|for\b|func\b|var\b|const\b|class\b|class_name\b|extends\b|signal\b|enum\b|break\b|continue\b|return\b|pass\b|assert\b)/;
 
 const EXOTIC_GDScript_PATTERN =
   /^(?:while\b|match\b|for\b|func\b|var\b|const\b|class\b|class_name\b|extends\b|signal\b|enum\b|break\b|continue\b|return\b|pass\b|assert\b)/;

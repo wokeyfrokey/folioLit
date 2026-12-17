@@ -5,6 +5,7 @@ import {
   type ConditionBranch,
   type DialogueLineNode as DialogueLineBeat,
   type ScriptFileAST,
+  type TagEntry,
   type TitleSectionNode,
 } from "./ast/narrative-ast";
 import { createSyntheticSpan, markSpanDirty } from "./ast/source-span";
@@ -547,6 +548,19 @@ export function createMissingSection(
 
 let stagedCloneSeq = 0;
 
+/**
+ * Inline identity tags (`[#id:...]`) mark a beat for engine lookups; a second
+ * copy silently hijacks or collides with that lookup (audit item 44). Valueless
+ * flavour tags (`[#Smirk]`) are not identities and always survive.
+ */
+function isIdentityTag(tag: TagEntry): boolean {
+  return tag.key.toLowerCase() === "id";
+}
+
+function stripIdentityTags(tags: readonly TagEntry[]): TagEntry[] {
+  return tags.some(isIdentityTag) ? tags.filter((tag) => !isIdentityTag(tag)) : [...tags];
+}
+
 function cloneBeatForStaging(beat: BeatNode): BeatNode {
   stagedCloneSeq += 1;
   const uid = `staged_beat_${Date.now()}_${stagedCloneSeq}`;
@@ -560,6 +574,7 @@ function cloneBeatForStaging(beat: BeatNode): BeatNode {
         ...opt,
         uid: `${uid}::opt_${idx}`,
         span: markSpanDirty({ ...opt.span }),
+        tags: stripIdentityTags(opt.tags),
         body: opt.body.map(cloneBeatForStaging),
       })),
     };
@@ -575,6 +590,9 @@ function cloneBeatForStaging(beat: BeatNode): BeatNode {
         body: br.body.map(cloneBeatForStaging),
       })),
     };
+  }
+  if (beat.kind === "dialogue_line") {
+    return { ...beat, uid, span: dirtySpan, tags: stripIdentityTags(beat.tags) };
   }
   return { ...beat, uid, span: dirtySpan };
 }
@@ -1126,6 +1144,46 @@ let splitUidSeq = 0;
  * edge/invalid offset returns the identical `file` (`split: false`, and the
  * caller must therefore push no history snapshot).
  */
+/**
+ * Snaps a UTF-16 offset down to a grapheme-cluster boundary so a cursor split
+ * can never bisect an emoji, flag, or combining sequence (audit item 41).
+ */
+function snapToGraphemeBoundary(text: string, offset: number): number {
+  if (offset <= 0 || offset >= text.length) {
+    return offset;
+  }
+  const segmenter = getGraphemeSegmenter();
+  if (segmenter) {
+    let floor = 0;
+    let ceil = text.length;
+    for (const { index, segment } of segmenter.segment(text)) {
+      if (index >= offset) {
+        ceil = index;
+        break;
+      }
+      floor = index + segment.length;
+    }
+    return floor === 0 ? ceil : floor;
+  }
+  // Fallback (no Intl.Segmenter): at minimum never split a surrogate pair.
+  const leading = text.charCodeAt(offset - 1);
+  if (leading >= 0xd800 && leading <= 0xdbff) {
+    return offset + 1;
+  }
+  return offset;
+}
+
+let graphemeSegmenter: Intl.Segmenter | null | undefined;
+function getGraphemeSegmenter(): Intl.Segmenter | null {
+  if (graphemeSegmenter === undefined) {
+    graphemeSegmenter =
+      typeof Intl !== "undefined" && "Segmenter" in Intl
+        ? new Intl.Segmenter("en", { granularity: "grapheme" })
+        : null;
+  }
+  return graphemeSegmenter;
+}
+
 function planSplit(
   beat: DialogueLineBeat,
   cursorOffset: number,
@@ -1138,14 +1196,20 @@ function planSplit(
   if (joined.length === 0) {
     return null;
   }
-  const start = Math.trunc(cursorOffset);
-  const end =
-    selectionEnd !== undefined ? Math.trunc(selectionEnd) : start;
-  if (Number.isNaN(start) || start < 0 || start > joined.length) {
+  const rawStart = Math.trunc(cursorOffset);
+  const rawEnd =
+    selectionEnd !== undefined ? Math.trunc(selectionEnd) : rawStart;
+  if (Number.isNaN(rawStart) || rawStart < 0 || rawStart > joined.length) {
     return null;
   }
-  if (end > start) {
-    const clampedEnd = Math.min(Math.max(end, start), joined.length);
+  // Never cut through a surrogate pair or a multi-codepoint grapheme such as
+  // an emoji or flag (audit item 41): snap the cursor to the cluster boundary.
+  const start = snapToGraphemeBoundary(joined, rawStart);
+  if (rawEnd > rawStart) {
+    const clampedEnd = Math.min(
+      Math.max(snapToGraphemeBoundary(joined, rawEnd), start),
+      joined.length
+    );
     joined = joined.slice(0, start) + joined.slice(clampedEnd);
   }
   // Interior cursor only: never split at the very edges of the prose.
@@ -1242,7 +1306,7 @@ export function splitDialogueLineAtCursor(
           speaker: node.speaker,
           text: plan.rightLines[0] ?? "",
           continuationLines: plan.rightLines.slice(1),
-          tags: node.tags.map((tag) => ({ ...tag })),
+          tags: stripIdentityTags(node.tags),
           span: createSyntheticSpan(file.indentUnit, file.lineEnding),
         });
         changed = true;

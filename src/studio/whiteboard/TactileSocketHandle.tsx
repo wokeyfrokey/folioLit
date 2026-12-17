@@ -53,6 +53,69 @@ const STAGED_SNAP_HALO =
 const REJECT_HALO =
   "0 0 0 2px var(--mss-card-bg), 0 0 0 6px rgba(225, 29, 72, 0.55)";
 
+/**
+ * Cue targets are module constants ON PURPOSE: a fresh object literal per
+ * render makes Motion restart the keyframe animation on every re-render, and
+ * the drop-end render storm (connect state clearing + hover) truncates the
+ * ~280ms shake long before the ±3px extremes are reached.
+ */
+const REJECT_SHAKE_TARGET: TargetAndTransition = {
+  ...SOCKET_REJECT_SHAKE_KEYFRAMES,
+  scale: 1.1,
+  opacity: 1,
+  rotate: 0,
+  boxShadow: REJECT_HALO,
+};
+const REJECT_STATIC_TARGET: TargetAndTransition = {
+  scale: 1.15,
+  opacity: 1,
+  x: 0,
+  rotate: 0,
+  boxShadow: REJECT_HALO,
+};
+const REST_TARGET: TargetAndTransition = {
+  scale: 1,
+  opacity: 0.92,
+  x: 0,
+  rotate: 0,
+  boxShadow: "none",
+};
+/** Snap pulses share one target per halo so object identity stays stable. */
+const snapTargetCache = new Map<string, TargetAndTransition>();
+function snapTargetFor(halo: string): TargetAndTransition {
+  let target = snapTargetCache.get(halo);
+  if (!target) {
+    target = {
+      ...SOCKET_SNAP_PULSE_KEYFRAMES,
+      opacity: 1,
+      x: 0,
+      rotate: 0,
+      boxShadow: halo,
+    };
+    snapTargetCache.set(halo, target);
+  }
+  return target;
+}
+/** Hover wiggle is one-shot per halo too (same identity requirement). */
+const wiggleTargetCache = new Map<string, TargetAndTransition>();
+function wiggleTargetFor(halo: string): TargetAndTransition {
+  let target = wiggleTargetCache.get(halo);
+  if (!target) {
+    target = {
+      scale: 1.5,
+      opacity: 1,
+      ...SOCKET_WIGGLE_KEYFRAMES,
+      boxShadow: halo,
+    };
+    wiggleTargetCache.set(halo, target);
+  }
+  return target;
+}
+const WIGGLE_TRANSITION: Transition = {
+  ...SPRING_TACTILE,
+  ...SOCKET_WIGGLE_TRANSITION,
+};
+
 export const TactileSocketHandle = React.memo(function TactileSocketHandle({
   nodeId,
   type,
@@ -152,31 +215,13 @@ export const TactileSocketHandle = React.memo(function TactileSocketHandle({
     // Physical "no" for an illegal drop. Reduced motion keeps the red ring +
     // swell but drops the oscillating x shake.
     animateTarget = shouldReduceMotion
-      ? {
-          scale: 1.15,
-          opacity: 1,
-          x: 0,
-          rotate: 0,
-          boxShadow: REJECT_HALO,
-        }
-      : {
-          ...SOCKET_REJECT_SHAKE_KEYFRAMES,
-          scale: 1.1,
-          opacity: 1,
-          rotate: 0,
-          boxShadow: REJECT_HALO,
-        };
+      ? REJECT_STATIC_TARGET
+      : REJECT_SHAKE_TARGET;
     animateTransition = SOCKET_REJECT_TRANSITION;
   } else if (activeCue?.kind === "snap") {
     // Arrival pulse confirming the wire locked in (~500ms). Pure scale, so it
     // is reduced-motion friendly; ring reuses the magnetic snap halo.
-    animateTarget = {
-      ...SOCKET_SNAP_PULSE_KEYFRAMES,
-      opacity: 1,
-      x: 0,
-      rotate: 0,
-      boxShadow: targetSnapHalo,
-    };
+    animateTarget = snapTargetFor(targetSnapHalo);
     animateTransition = SOCKET_SNAP_TRANSITION;
   } else if (isOrigin) {
     animateTarget = {
@@ -238,25 +283,11 @@ export const TactileSocketHandle = React.memo(function TactileSocketHandle({
         boxShadow: semanticHalo,
       };
     } else {
-      animateTarget = {
-        scale: 1.5,
-        opacity: 1,
-        ...SOCKET_WIGGLE_KEYFRAMES,
-        boxShadow: semanticHalo,
-      };
-      animateTransition = {
-        ...SPRING_TACTILE,
-        ...SOCKET_WIGGLE_TRANSITION,
-      };
+      animateTarget = wiggleTargetFor(semanticHalo);
+      animateTransition = WIGGLE_TRANSITION;
     }
   } else {
-    animateTarget = {
-      scale: 1,
-      opacity: 0.92,
-      x: 0,
-      rotate: 0,
-      boxShadow: "none",
-    };
+    animateTarget = REST_TARGET;
   }
 
   const dotBackground =

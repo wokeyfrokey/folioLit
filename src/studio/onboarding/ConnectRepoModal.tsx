@@ -509,6 +509,19 @@ export function ConnectRepoModal({
               >
                 Continue with GitHub
               </button>
+              {/* Pre-OAuth warning (audit item 4): the session lives in an
+                  HttpOnly cookie, so a browser that blocks cookies for this
+                  origin completes the redirect and then silently lands back
+                  signed out. Say so up front. */}
+              <p
+                role="note"
+                className="text-[11px] leading-snug"
+                style={{ color: "var(--mss-ink-muted)" }}
+              >
+                Sign-in stores a secure session cookie. If your browser blocks
+                cookies for this site (private mode, strict tracking
+                protection), GitHub will redirect back without logging you in.
+              </p>
               {showOauthGuide && (
                 <div
                   role="status"

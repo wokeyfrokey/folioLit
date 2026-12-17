@@ -156,11 +156,38 @@ export interface MergeResult {
  * `.mergePullRequest` means the refs conflict and the writer must re-sync.
  * Kept as a duck-typed guard so `src/studio/` can classify failures without
  * importing anything from the concrete driver implementation.
+ *
+ * 409 is GitHub's explicit conflict; `updateRef` additionally answers a
+ * non-fast-forward with 422 "Reference cannot be updated", which must take the
+ * same re-sync path instead of looking like a generic failure (audit item 9).
  */
 export function isMergeConflictError(err: unknown): boolean {
   if (typeof err !== "object" || err === null) return false;
-  const e = err as { name?: string; status?: number };
-  return e.name === "MergeConflictError" || e.status === 409;
+  const e = err as {
+    name?: string;
+    status?: number;
+    message?: string;
+    response?: { status?: number; data?: { message?: string } };
+  };
+  if (e.name === "MergeConflictError" || e.status === 409) return true;
+  const status = e.status ?? e.response?.status;
+  if (status !== 422) return false;
+  const message =
+    e.message ?? e.response?.data?.message ?? "";
+  return /fast.?forward|reference cannot be updated|cannot force update|protected branch/i.test(
+    message
+  );
+}
+
+/**
+ * True when the GitHub session behind an operation has expired (the Worker
+ * cleared its cookie). Duck-typed like {@link isMergeConflictError} so the
+ * studio can show a reconnect affordance without importing the driver — and
+ * WITHOUT tearing down the in-memory project (audit item 19).
+ */
+export function isAuthExpiredError(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  return (err as { name?: string }).name === "GitHubAuthExpiredError";
 }
 
 export interface RepositoryDriver {

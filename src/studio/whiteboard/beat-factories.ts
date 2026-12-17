@@ -9,7 +9,7 @@
 import type { BeatNode, ScriptFileAST } from "@core/ast/narrative-ast";
 import type { ProjectSchema, ReflectedFunction } from "@core/ast/schema-contract";
 import { insertBeatAtTarget, type QuickCreateTarget } from "@core/beat-mutations";
-import { splitTopLevelArgs } from "@core/reflection/typed-params";
+import { formatGdArg, splitTopLevelArgs } from "@core/reflection/typed-params";
 import { findBeatInFile, insertBeatAfter } from "./beat-mutations";
 
 /** Beat kinds the unified quick-create menu can spawn. */
@@ -139,7 +139,7 @@ export function createQuickInsertBeatAtTarget(
     const callee = firstFn
       ? `${firstFn.singleton}.${firstFn.name}`
       : "do_action";
-    const rawCall = `do ${callee}(${args.join(", ")})`;
+    const rawCall = `do ${callee}(${args.map(formatGdArg).join(", ")})`;
     newBeat = {
       uid,
       kind: "function_call",

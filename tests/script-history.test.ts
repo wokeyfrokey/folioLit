@@ -8,7 +8,9 @@ import type { ScriptFileAST } from "@core/ast/narrative-ast";
 import {
   COALESCE_WINDOW_MS,
   MAX_HISTORY,
+  MAX_TRACKED_FILES,
   ScriptHistoryEngine,
+  isolateSnapshot,
 } from "@studio/hooks/useScriptHistory";
 
 /** Opaque sentinel ASTs — the engine never inspects file contents. */
@@ -152,5 +154,55 @@ describe("ScriptHistoryEngine", () => {
     h.clearAll();
     expect(h.canUndo("a.dlg")).toBe(false);
     expect(h.canUndo("b.dlg")).toBe(false);
+  });
+});
+
+describe("History growth bounds (audit items 42/53)", () => {
+  it("evicts least-recently-used file stacks past MAX_TRACKED_FILES", () => {
+    const h = new ScriptHistoryEngine();
+    for (let i = 0; i < MAX_TRACKED_FILES; i++) {
+      h.record(`f${i}.dlg`, file(`v${i}`));
+    }
+    // Touch f0 (a real record re-orders the Map; canUndo is read-only).
+    h.record("f0.dlg", file("v0b"));
+    expect(h.canUndo("f0.dlg")).toBe(true);
+    // A brand-new file overflows the cap and must evict the LRU victim (f1,
+    // since f0 was just touched), never the current file.
+    h.record("fresh.dlg", file("v-new"));
+    expect(h.canUndo("f1.dlg")).toBe(false);
+    expect(h.depth("f1.dlg").past).toBe(0);
+    expect(h.canUndo("f0.dlg")).toBe(true);
+    expect(h.canUndo("fresh.dlg")).toBe(true);
+
+    // Continuing to add files keeps the tracked set bounded.
+    for (let i = 0; i < 10; i++) h.record(`extra${i}.dlg`, file("x"));
+    let tracked = 0;
+    for (let i = 0; i < MAX_TRACKED_FILES; i++) {
+      if (h.canUndo(`f${i}.dlg`)) tracked += 1;
+    }
+    expect(tracked + 1 + 10).toBeLessThanOrEqual(MAX_TRACKED_FILES);
+  });
+
+  it("undo/redo touches keep a stack alive while cold stacks die", () => {
+    const h = new ScriptHistoryEngine();
+    for (let i = 0; i < MAX_TRACKED_FILES; i++) {
+      h.record(`g${i}.dlg`, file("v"));
+    }
+    for (let r = 0; r < 5; r++) h.undo("g0.dlg", file("live"));
+    h.record("overflow.dlg", file("v"));
+    // g0's stack survived (it was most-recently-touched): redo still works.
+    expect(h.redo("g0.dlg", file("now"))).not.toBeNull();
+    // g1 was the LRU victim.
+    expect(h.depth("g1.dlg").past).toBe(0);
+  });
+
+  it("isolateSnapshot deep-copies plain objects and passes primitives", () => {
+    const src = { ast: { dirty: true, sections: [{ uid: "s" }] }, stagedNodes: [] };
+    const copy = isolateSnapshot(src);
+    expect(copy).not.toBe(src);
+    expect(copy.ast).not.toBe(src.ast);
+    expect(copy).toEqual(src);
+    expect(isolateSnapshot("str")).toBe("str");
+    expect(isolateSnapshot(null)).toBe(null);
   });
 });

@@ -27,8 +27,35 @@ import type { StagedNode } from "@studio/types/staged-nodes";
 
 /** Maximum undo (and redo) snapshots retained per file. */
 export const MAX_HISTORY = 20;
+/**
+ * Maximum per-file stacks retained overall (audit item 42): opening many
+ * scripts must not grow history unboundedly; the least-recently-used stack is
+ * dropped once the cap is exceeded.
+ */
+export const MAX_TRACKED_FILES = 15;
 /** Window in which same-key edits coalesce into one history step. */
 export const COALESCE_WINDOW_MS = 600;
+
+/**
+ * Deep-copies a live snapshot before it enters history (audit item 53) so an
+ * accidental in-place mutation of the working AST can never rewrite recorded
+ * undo steps. The ENGINE contract stays by-reference (its tests assert stack
+ * identity); isolation is applied at the App boundary that feeds live objects.
+ */
+export function isolateSnapshot<T>(value: T): T {
+  if (
+    typeof structuredClone === "function" &&
+    typeof value === "object" &&
+    value !== null
+  ) {
+    try {
+      return structuredClone(value);
+    } catch {
+      return value;
+    }
+  }
+  return value;
+}
 
 export interface HistorySnapshot {
   ast: ScriptFileAST;
@@ -62,11 +89,33 @@ export class ScriptHistoryEngine {
 
   private stackFor(fileId: string): FileStack {
     let stack = this.stacks.get(fileId);
-    if (!stack) {
-      stack = { past: [], future: [], lastCoalesceKey: null, lastAt: 0 };
+    if (stack) {
+      // LRU: re-insert so the touched file is the newest Map entry.
+      this.stacks.delete(fileId);
       this.stacks.set(fileId, stack);
+      return stack;
+    }
+    stack = { past: [], future: [], lastCoalesceKey: null, lastAt: 0 };
+    this.stacks.set(fileId, stack);
+    // Audit item 42: cap tracked files; the least-recently-touched stack is
+    // dropped first and the just-used file is never the eviction victim.
+    if (this.stacks.size > MAX_TRACKED_FILES) {
+      for (const staleId of this.stacks.keys()) {
+        if (staleId !== fileId) {
+          this.stacks.delete(staleId);
+          break;
+        }
+      }
     }
     return stack;
+  }
+
+  /** Marks a file's stack as most-recently used without creating one. */
+  private touch(fileId: string): void {
+    const stack = this.stacks.get(fileId);
+    if (!stack) return;
+    this.stacks.delete(fileId);
+    this.stacks.set(fileId, stack);
   }
 
   recordSnapshot(
@@ -101,6 +150,7 @@ export class ScriptHistoryEngine {
   ): HistorySnapshot | null {
     const stack = this.stacks.get(fileId);
     if (!stack || stack.past.length === 0) return null;
+    this.touch(fileId);
     const restored = stack.past.at(-1);
     if (!restored) return null;
     stack.past = stack.past.slice(0, -1);
@@ -115,6 +165,7 @@ export class ScriptHistoryEngine {
   ): HistorySnapshot | null {
     const stack = this.stacks.get(fileId);
     if (!stack || stack.future.length === 0) return null;
+    this.touch(fileId);
     const reapplied = stack.future.at(-1);
     if (!reapplied) return null;
     stack.future = stack.future.slice(0, -1);
@@ -211,21 +262,26 @@ export function useScriptHistory(activeFileId: string | null): ScriptHistoryApi 
 
   const record = useCallback(
     (fileId: string, before: ScriptFileAST, opts?: HistoryRecordOptions) => {
-      if (engine.record(fileId, before, opts) === "pushed") touch();
+      // Audit item 53: isolate at the hook boundary so recorded history is
+      // immune to later in-place mutations of the live project objects.
+      if (engine.record(fileId, isolateSnapshot(before), opts) === "pushed") touch();
     },
     [engine, touch]
   );
 
   const recordSnapshot = useCallback(
     (fileId: string, before: HistorySnapshot, opts?: HistoryRecordOptions) => {
-      if (engine.recordSnapshot(fileId, before, opts) === "pushed") touch();
+      if (
+        engine.recordSnapshot(fileId, isolateSnapshot(before), opts) === "pushed"
+      )
+        touch();
     },
     [engine, touch]
   );
 
   const undo = useCallback(
     (fileId: string, current: ScriptFileAST) => {
-      const restored = engine.undo(fileId, current);
+      const restored = engine.undo(fileId, isolateSnapshot(current));
       if (restored) touch();
       return restored;
     },
@@ -234,7 +290,7 @@ export function useScriptHistory(activeFileId: string | null): ScriptHistoryApi 
 
   const undoSnapshot = useCallback(
     (fileId: string, current: HistorySnapshot) => {
-      const restored = engine.undoSnapshot(fileId, current);
+      const restored = engine.undoSnapshot(fileId, isolateSnapshot(current));
       if (restored) touch();
       return restored;
     },
@@ -243,7 +299,7 @@ export function useScriptHistory(activeFileId: string | null): ScriptHistoryApi 
 
   const redo = useCallback(
     (fileId: string, current: ScriptFileAST) => {
-      const reapplied = engine.redo(fileId, current);
+      const reapplied = engine.redo(fileId, isolateSnapshot(current));
       if (reapplied) touch();
       return reapplied;
     },
@@ -252,7 +308,7 @@ export function useScriptHistory(activeFileId: string | null): ScriptHistoryApi 
 
   const redoSnapshot = useCallback(
     (fileId: string, current: HistorySnapshot) => {
-      const reapplied = engine.redoSnapshot(fileId, current);
+      const reapplied = engine.redoSnapshot(fileId, isolateSnapshot(current));
       if (reapplied) touch();
       return reapplied;
     },

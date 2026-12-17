@@ -18,6 +18,7 @@ import {
   type DeleteTargetResult,
 } from "@core/beat-mutations";
 import { driverRegistry } from "@core/registry/driver-registry";
+import { formatGdArg } from "@core/reflection/typed-params";
 import { deriveDialogueIdentity, findExpressionTag, sectionUidForBeat } from "./canvas-graph";
 
 /**
@@ -405,7 +406,9 @@ export function updateFunctionCall(
       // Keep whatever DM3 keyword the line already used (`set` would change the
       // statement's meaning, so only call-style keywords are preserved).
       const keyword = /^(do|call|wait|speed)\b/.exec(node.rawExpression)?.[1] ?? "do";
-      const rawExpression = `${keyword} ${callee}(${args.join(", ")})`;
+      // Quote/escape dangerous argument characters so typed values can never
+      // emit invalid GDScript (audit item 22).
+      const rawExpression = `${keyword} ${callee}(${args.map(formatGdArg).join(", ")})`;
       return {
         ...node,
         callee,

@@ -149,8 +149,7 @@ function quoteGdScriptString(value: string): string {
 /**
  * Splits a GDScript argument list on top-level commas, honouring nested quotes,
  * brackets and parentheses, so `do S.f("a, b", [1, 2])` yields two arguments.
- */
-export function splitTopLevelArgs(source: string): string[] {
+ */export function splitTopLevelArgs(source: string): string[] {
   const out: string[] = [];
   let depth = 0;
   let quote: '"' | "'" | null = null;
@@ -187,6 +186,64 @@ export function unwrapStringLiteral(literal: string): string {
     return t.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\");
   }
   return t;
+}
+
+/**
+ * Normalizes one emitted call argument (audit item 22): completed string
+ * literals pass through; values carrying quotes, backslashes or TOP-LEVEL
+ * commas become properly escaped double-quoted GDScript strings; plain
+ * expressions (`[1, 2]`, `get_x()`, `HERO`) are never mangled.
+ */
+export function formatGdArg(arg: string): string {
+  const trimmed = arg.trim();
+  if (trimmed.length === 0) {
+    return trimmed;
+  }
+  if (isCompleteGdStringLiteral(trimmed)) {
+    return trimmed;
+  }
+  if (needsQuotedGdLiteral(trimmed)) {
+    return `"${trimmed.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  }
+  return trimmed;
+}
+
+function isCompleteGdStringLiteral(value: string): boolean {
+  if (!value.startsWith('"') || !value.endsWith('"') || value.length < 2) {
+    return false;
+  }
+  let escaped = false;
+  for (let i = 1; i < value.length - 1; i += 1) {
+    const ch = value[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\") {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      return false;
+    }
+  }
+  return !escaped;
+}
+
+function needsQuotedGdLiteral(value: string): boolean {
+  // Peel balanced bracket groups so a comma or quote that only appears
+  // INSIDE an expression (`get_x("a", 1)`, `[1, 2]`) is not mistaken for
+  // top-level prose punctuation.
+  let stripped = value;
+  for (;;) {
+    const next = stripped
+      .replace(/\([^()]*\)/g, "")
+      .replace(/\[[^[\]]*\]/g, "")
+      .replace(/\{[^{}]*\}/g, "");
+    if (next === stripped) break;
+    stripped = next;
+  }
+  return /[",\\]/.test(stripped);
 }
 
 export interface ParamEditorDescriptor {

@@ -385,3 +385,175 @@ describe("Worker /auth/login alias", () => {
 
 // Sanity check that the module-level test helpers agree with Node crypto
 // (guards against accidental drift in b64url parsing under vitest).
+
+
+describe("Worker P1 security guards (audit items 2/18/36/37)", () => {
+  it("rejects cross-site mutating proxy calls via Sec-Fetch-Site or Origin (item 2)", async () => {
+    const env = makeEnv();
+    const calls = mockGitHubUpstream();
+    const cbRes = await runHandshake(env, calls);
+    const sealed = cookieValue(setCookies(cbRes), SESSION_COOKIE) as string;
+    const patchUrl = `${ORIGIN}/api/github/repos/octo/story/git/refs/heads/main`;
+
+    const crossSite = await worker.fetch(
+      new Request(patchUrl, {
+        method: "PATCH",
+        headers: {
+          Cookie: `${SESSION_COOKIE}=${sealed}`,
+          "Sec-Fetch-Site": "cross-site",
+        },
+        body: JSON.stringify({ sha: "deadbeef" }),
+      }),
+      env
+    );
+    expect(crossSite.status).toBe(403);
+    expect(await crossSite.json()).toEqual({ error: "cross_origin_forbidden" });
+
+    const evilOrigin = await worker.fetch(
+      new Request(patchUrl, {
+        method: "PATCH",
+        headers: { Cookie: `${SESSION_COOKIE}=${sealed}`, Origin: "https://evil.test" },
+        body: JSON.stringify({ sha: "deadbeef" }),
+      }),
+      env
+    );
+    expect(evilOrigin.status).toBe(403);
+    expect(await evilOrigin.json()).toEqual({ error: "cross_origin_forbidden" });
+
+    // Same-origin unsafe call still proxies.
+    const sameSite = await worker.fetch(
+      new Request(patchUrl, {
+        method: "PATCH",
+        headers: {
+          Cookie: `${SESSION_COOKIE}=${sealed}`,
+          "Sec-Fetch-Site": "same-origin",
+          Origin: ORIGIN,
+        },
+        body: JSON.stringify({ sha: "deadbeef" }),
+      }),
+      env
+    );
+    expect(sameSite.status).toBe(200);
+  }, 20000);
+
+  it("clears the session cookie when upstream answers 401 (item 18)", async () => {
+    const env = makeEnv();
+    const calls = mockGitHubUpstream();
+    const cbRes = await runHandshake(env, calls);
+    const sealed = cookieValue(setCookies(cbRes), SESSION_COOKIE) as string;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "https://api.github.com/user") {
+          return new Response(JSON.stringify({ message: "Bad credentials" }), {
+            status: 401,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+      })
+    );
+
+    const res = await worker.fetch(
+      new Request(`${ORIGIN}/api/github/user`, {
+        headers: { Cookie: `${SESSION_COOKIE}=${sealed}` },
+      }),
+      env
+    );
+    expect(res.status).toBe(401);
+    const row = setCookies(res).find((r) => r.startsWith(`${SESSION_COOKIE}=`));
+    expect(row).toBeTruthy();
+    expect(row).toContain("Max-Age=0");
+    expect(cookieValue([row as string], SESSION_COOKIE)).toBe("");
+  }, 20000);
+
+  it("rejects oversized proxy write payloads with 413 (item 37)", async () => {
+    const env = makeEnv();
+    const calls = mockGitHubUpstream();
+    const cbRes = await runHandshake(env, calls);
+    const sealed = cookieValue(setCookies(cbRes), SESSION_COOKIE) as string;
+
+    const huge = "x".repeat(2 * 1024 * 1024 + 16);
+    const res = await worker.fetch(
+      new Request(`${ORIGIN}/api/github/repos/octo/story/git/blobs`, {
+        method: "POST",
+        headers: {
+          Cookie: `${SESSION_COOKIE}=${sealed}`,
+          "Sec-Fetch-Site": "same-origin",
+        },
+        body: huge,
+      }),
+      env
+    );
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({ error: "payload_too_large" });
+    // The oversized body never reached GitHub.
+    const blobCalls = calls.filter((c) =>
+      c.url.endsWith("/repos/octo/story/git/blobs")
+    );
+    expect(blobCalls).toHaveLength(0);
+  }, 20000);
+
+  it("layers security headers on the app shell but not on JSON APIs (item 36)", async () => {
+    const env = makeEnv({
+      ASSETS: {
+        fetch: async () =>
+          new Response("<!doctype html><html></html>", {
+            status: 200,
+            headers: { "content-type": "text/html; charset=utf-8" },
+          }),
+      },
+    });
+    const res = await worker.fetch(new Request(`${ORIGIN}/`), env);
+    expect(res.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
+    expect(res.headers.get("X-Frame-Options")).toBe("DENY");
+    expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(res.headers.get("Referrer-Policy")).toBe("no-referrer");
+
+    const env2 = makeEnv();
+    const apiRes = await worker.fetch(
+      new Request(`${ORIGIN}/api/github/config`),
+      env2
+    );
+    expect(apiRes.headers.get("Content-Security-Policy")).toBeNull();
+  }, 20000);
+
+  it("marks hashed /assets 200s immutable and keeps their ETag (item 36)", async () => {
+    const env = makeEnv({
+      ASSETS: {
+        fetch: async () =>
+          new Response("console.log(1)", {
+            status: 200,
+            headers: {
+              "content-type": "application/javascript",
+              etag: 'W/"hashed-abc"',
+            },
+          }),
+      },
+    });
+    const res = await worker.fetch(
+      new Request(`${ORIGIN}/assets/index-abc123.js`),
+      env
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe(
+      "public, max-age=31536000, immutable"
+    );
+    expect(res.headers.get("ETag")).toBe('W/"hashed-abc"');
+  }, 20000);
+
+  it("passes 304 asset revalidations through as 304, not 404 (item 36)", async () => {
+    const env = makeEnv({
+      ASSETS: {
+        fetch: async () => new Response(null, { status: 304 }),
+      },
+    });
+    const res = await worker.fetch(
+      new Request(`${ORIGIN}/assets/index-abc123.js`),
+      env
+    );
+    expect(res.status).toBe(304);
+  }, 20000);
+});

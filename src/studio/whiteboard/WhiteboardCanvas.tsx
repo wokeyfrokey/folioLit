@@ -79,6 +79,8 @@ export interface WhiteboardCanvasProps {
   stagedNodes?: readonly StagedNode[];
   manualPositions?: Readonly<Record<string, { x: number; y: number }>>;
   onUpdateManualPositions?: (updates: Record<string, { x: number; y: number }>) => void;
+  /** Drop remembered positions for node uids that no longer exist. */
+  onPruneManualPositions?: (staleNodeIds: readonly string[]) => void;
   onClearManualPositions?: () => void;
   onDetachNode?: (targetUid: string, position: { x: number; y: number }) => void;
   onPromoteStagedNode?: (
@@ -263,6 +265,7 @@ function WhiteboardCanvasInner({
   stagedNodes = [],
   manualPositions = {},
   onUpdateManualPositions,
+  onPruneManualPositions,
   onClearManualPositions,
   onDetachNode,
   onPromoteStagedNode,
@@ -492,6 +495,20 @@ function WhiteboardCanvasInner({
   );
   graphNodesRef.current = graph.nodes;
 
+  // Audit item 6: `manualPositions` accumulated by drag but a beat deletion
+  // or re-layout leaves stale uids behind forever. Whenever the projected
+  // graph settles, forget remembered positions for nodes that no longer
+  // exist (staged ids excluded: their placement lives in the staging model).
+  useEffect(() => {
+    const keys = Object.keys(manualPositions);
+    if (keys.length === 0) return;
+    const live = new Set(graph.nodes.map((n) => n.id));
+    const stale = keys.filter((k) => !live.has(k) && !isStagedNodeId(k));
+    if (stale.length > 0) {
+      onPruneManualPositions?.(stale);
+    }
+  }, [graph, manualPositions, onPruneManualPositions]);
+
   /* ------------------ socket-wiring view state (Blender-style) ------------------ */
 
   /**
@@ -543,6 +560,32 @@ function WhiteboardCanvasInner({
   } | null>(null);
   const [quickCreateSource, setQuickCreateSource] =
     useState<QuickCreateSource | null>(null);
+
+  // Audit item 8: Zen hides every auxiliary layer; a quick-create popover left
+  // open (or opening) while Zen is active contradicts the mode. Dismiss it on
+  // entry — the wheel guard below keeps the canvas quiet too.
+  useEffect(() => {
+    if (zenMode) {
+      setQuickCreateSource(null);
+    }
+  }, [zenMode]);
+
+  // Audit item 16 companion: xyflow's plain-wheel zoom is off, so restore
+  // modifier-only zoom (ctrl/cmd + wheel) on the canvas host. The listener is
+  // non-passive ONLY under the modifier, so ordinary scroll intent inside
+  // scrollable node bodies keeps its native behavior otherwise.
+  useEffect(() => {
+    const host = canvasHostRef.current;
+    if (!host) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
+      void zoomTo(clampZoom(getZoom() * factor), { duration: 90 });
+    };
+    host.addEventListener("wheel", onWheel, { passive: false });
+    return () => host.removeEventListener("wheel", onWheel);
+  }, [zoomTo, getZoom]);
   const [pendingFocusBeatUid, setPendingFocusBeatUid] = useState<string | null>(
     null
   );
@@ -1033,25 +1076,47 @@ function WhiteboardCanvasInner({
       if (connectionState?.toNode) {
         // Illegal landing (self-loop, output→output, ephemeral pair, end
         // terminal…): shake the socket that refused the wire.
-        const handleEl =
-          event.target instanceof Element
-            ? event.target.closest(".react-flow__handle")
-            : null;
+        //
+        // `event.target` during React Flow's connect-end is whatever node the
+        // synthetic pointerup hit — often NOT the handle DOM. Resolve the
+        // refused socket from the connection state first, then from the
+        // element actually under the pointer, so the reject cue always targets
+        // the real handle (audit WIG-02 flake).
+        const hitTest = (): Element | null => {
+          if (event.target instanceof Element) {
+            const fromTarget = event.target.closest(".react-flow__handle");
+            if (fromTarget) {
+              return fromTarget;
+            }
+          }
+          const coords =
+            "changedTouches" in event && event.changedTouches.length > 0
+              ? event.changedTouches[0]
+              : "clientX" in event
+                ? event
+                : null;
+          return (
+            (coords &&
+              document
+                .elementFromPoint(coords.clientX, coords.clientY)
+                ?.closest(".react-flow__handle")) ??
+            null
+          );
+        };
+        const handleEl = hitTest();
         const csHandleId = (
           connectionState as { toHandle?: { id?: string | null } }
         ).toHandle?.id;
         const toNodeId =
-          handleEl?.getAttribute("data-nodeid") ??
           (connectionState.toNode as { id?: string }).id ??
+          handleEl?.getAttribute("data-nodeid") ??
           null;
+        const toHandleId =
+          csHandleId !== undefined
+            ? csHandleId ?? null
+            : handleEl?.getAttribute("data-handleid") ?? null;
         if (toNodeId) {
-          flashSocketCue(
-            "reject",
-            toNodeId,
-            csHandleId !== undefined
-              ? csHandleId ?? null
-              : handleEl?.getAttribute("data-handleid") ?? null
-          );
+          flashSocketCue("reject", toNodeId, toHandleId);
         }
         return;
       }
@@ -2029,11 +2094,20 @@ function WhiteboardCanvasInner({
         }}
         onNodeDragStop={(_event, node) => {
           if (isStagedNodeId(node.id)) {
-            onMoveStagedNode?.(node.id, node.position);
+            // Audit item 54: sub-pixel drag positions serialize into jittering
+            // diffs and unstable keys; snap the committed position to integers.
+            onMoveStagedNode?.(node.id, {
+              x: Math.round(node.position.x),
+              y: Math.round(node.position.y),
+            });
           }
         }}
         panOnDrag={isPanning ? true : [1, 2]}
         panOnScroll={!isPanning}
+        // Audit item 16: a plain wheel must never hijack node-internal
+        // scrolling for canvas zoom; zoom is ctrl/cmd+wheel (handler below)
+        // and pinch only.
+        zoomOnScroll={false}
         panActivationKeyCode="Space"
         selectionOnDrag={toolMode === "select" && selectionMode === "box" && !spacePressed}
         // Wires are AST-derived, so React Flow gets no delete key of its own:

@@ -9,6 +9,7 @@ import {
 import type { NarrativeProjectAST } from "@core/ast/narrative-ast";
 import type { LintDiagnostic, ProjectSchema } from "@core/ast/schema-contract";
 import {
+  isAuthExpiredError,
   isMergeConflictError,
   type BranchInfo,
   type MergeMethod,
@@ -54,6 +55,8 @@ export interface PublishModalProps {
     headBranch: string;
     method: MergeMethod;
   }) => void;
+  /** Session expired mid-publish: show the non-destructive reconnect banner. */
+  onAuthExpired?: () => void;
   onClose: () => void;
 }
 
@@ -78,6 +81,7 @@ export function PublishModal({
   onResolveConflict,
   onPublished,
   onMergeCompleted,
+  onAuthExpired,
   onClose,
 }: PublishModalProps) {
   const [commitMessage, setCommitMessage] = useState(
@@ -145,7 +149,14 @@ export function PublishModal({
         list.some((b) => b.name === prev) ? prev : (list.find((b) => b.isDefault)?.name ?? project.branch)
       );
     } catch (err) {
-      setErrorMsg(describeError(err));
+      if (isAuthExpiredError(err)) {
+        setErrorMsg(
+          "GitHub session expired · branch list unavailable. Reconnect to publish."
+        );
+        onAuthExpired?.();
+      } else {
+        setErrorMsg(describeError(err));
+      }
     } finally {
       setBranchesLoading(false);
     }
@@ -213,6 +224,14 @@ export function PublishModal({
   );
 
   const fail = (err: unknown) => {
+    if (isAuthExpiredError(err)) {
+      setIsConflictError(false);
+      setErrorMsg(
+        "GitHub session expired · nothing was pushed. Your drafts are safe in the studio."
+      );
+      onAuthExpired?.();
+      return;
+    }
     const conflict = isMergeConflictError(err);
     setIsConflictError(conflict);
     setErrorMsg(

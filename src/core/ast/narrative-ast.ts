@@ -86,6 +86,8 @@ export interface PortalJumpNode {
   targetFile?: string;
   targetTitle?: string;
   isSnippet?: boolean;
+  /** `=>< target` subroutine (call-return) jump; `<` survives emit verbatim. */
+  subroutine?: boolean;
   span: SourceSpan;
 }
 
@@ -177,6 +179,8 @@ export interface ScriptFileAST {
    * this to reproduce the exact trailing byte(s) of the original file.
    */
   trailingNewline?: boolean;
+  /** True when the parsed source began with a UTF-8 BOM (\uFEFF); re-emitted. */
+  hadBom?: boolean;
   /**
    * Verbatim text of the last synced (published) version of this file. The
    * studio diffs the live emitted draft against it so visual edits appear

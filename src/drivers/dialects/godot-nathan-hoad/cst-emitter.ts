@@ -11,6 +11,7 @@ import type {
   ScriptFileAST,
 } from "@core/ast/narrative-ast";
 import { lineEndingToString } from "@core/ast/source-span";
+import { formatGdArg } from "@core/reflection/typed-params";
 import {
   compileTags,
   escapeProseText,
@@ -115,9 +116,10 @@ export function emitDialogueFile(
 
   const body = context.lines.join(eol);
   if (context.lines.length === 0) {
-    return "";
+    return file.hadBom ? "\uFEFF" : "";
   }
-  return file.trailingNewline === false ? body : `${body}${eol}`;
+  const text = file.trailingNewline === false ? body : `${body}${eol}`;
+  return file.hadBom ? `\uFEFF${text}` : text;
 }
 
 function emitNodes(
@@ -199,7 +201,20 @@ function emitChoiceHub(
         ? compileChoiceOption(option, depth, context)
         : firstRawLine(option.span.rawText)
     );
+    const before = context.lines.length;
     emitNodes(option.body, depth + 1, context);
+    // A newly emptied option would make Godot Dialogue Manager throw on the
+    // bare `-` header (audit item 23): emit an indented placeholder comment.
+    if (
+      context.lines.length === before &&
+      (option.span.dirty ||
+        option.span.rawText === "" ||
+        option.body.some((beat) => beat.span.deleted))
+    ) {
+      context.lines.push(
+        `${indentOf(depth + 1, context)}# TODO empty branch`
+      );
+    }
   }
 }
 
@@ -217,7 +232,21 @@ function emitCondition(
         ? compileBranchHeader(branch, node.mode, depth, context)
         : firstRawLine(branch.span.rawText)
     );
+    const beforeBranch = context.lines.length;
     emitNodes(branch.body, depth + 1, context);
+    // Same bare-header protection as choice options (audit item 23): a branch
+    // that emits nothing (newly emptied or emptied by deletion) gets a
+    // placeholder comment so the `if`/`elif`/`else` header is never childless.
+    if (
+      context.lines.length === beforeBranch &&
+      (branch.span.dirty ||
+        branch.span.rawText === "" ||
+        branch.body.some((beat) => beat.span.deleted))
+    ) {
+      context.lines.push(
+        `${indentOf(depth + 1, context)}# TODO empty branch`
+      );
+    }
   }
 }
 
@@ -305,9 +334,9 @@ function compileFunctionCall(
     return `${indent}${raw}`;
   }
   if (node.isSetMutation) {
-    return `${indent}set ${node.callee} = ${node.args[0] ?? ""}`.trimEnd();
+    return `${indent}set ${node.callee} = ${formatGdArg(node.args[0] ?? "")}`.trimEnd();
   }
-  return `${indent}do ${node.callee}(${node.args.join(", ")})`;
+  return `${indent}do ${node.callee}(${node.args.map(formatGdArg).join(", ")})`;
 }
 
 function compilePortalJump(
@@ -316,7 +345,8 @@ function compilePortalJump(
   context: EmitContext
 ): string {
   const indent = indentOf(depth, context);
-  return `${indent}=> ${compileJumpTarget(node.targetRaw, context)}`;
+  // Subroutine jumps keep their `<` marker (audit item 51).
+  return `${indent}${node.subroutine ? "=><" : "=>"} ${compileJumpTarget(node.targetRaw, context)}`;
 }
 
 function compileJumpTarget(raw: string, context: EmitContext): string {

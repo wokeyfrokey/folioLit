@@ -69,29 +69,36 @@ async function overlappingPairs(page: Page): Promise<number> {
   return pairs;
 }
 
-/** Sample the dot's live transform matrix across a short window. */
+/**
+ * Sample the dot's live transform across a short window. The loop runs IN the
+ * page (requestAnimationFrame) — Node-side polling pays CDP round-trip latency
+ * (~30-60ms) and routinely misses fast cues like the ~280ms reject shake.
+ */
 async function sampleDot(
-  page: Page,
+  _page: Page,
   dot: Locator,
   windowMs = 520,
   stepMs = 40
 ): Promise<{ maxScale: number; txSpread: number }> {
-  const txs: number[] = [];
-  let maxScale = 0;
-  const t0 = Date.now();
-  while (Date.now() - t0 < windowMs) {
-    const s = await dot.evaluate((el) => {
-      const m = new DOMMatrix(getComputedStyle(el).transform);
-      return { scale: m.a, tx: m.e };
-    });
-    txs.push(s.tx);
-    maxScale = Math.max(maxScale, s.scale);
-    await page.waitForTimeout(stepMs);
-  }
-  return {
-    maxScale,
-    txSpread: Math.max(...txs) - Math.min(...txs),
-  };
+  void stepMs; // kept for call-site readability; the in-page sampler is rAF-paced
+  return dot.evaluate(
+    async (el, win) => {
+      const txs: number[] = [];
+      let maxScale = 0;
+      const t0 = performance.now();
+      while (performance.now() - t0 < win) {
+        const m = new DOMMatrix(getComputedStyle(el).transform);
+        txs.push(m.e);
+        maxScale = Math.max(maxScale, m.a);
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      }
+      return {
+        maxScale,
+        txSpread: Math.max(...txs) - Math.min(...txs),
+      };
+    },
+    windowMs
+  );
 }
 
 /** First pane pixel (in a ring around a grab point) that is empty canvas. */

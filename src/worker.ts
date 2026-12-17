@@ -18,6 +18,51 @@ const SESSION_COOKIE = "mss_gh_session";
 /** 30 days, matching the GitHub OAuth access-token lifetime this app targets. */
 const SESSION_MAX_AGE = 2_592_000;
 
+/** Hard cap for proxied GitHub write payloads (Rounds 1-8 audit item 37). */
+const MAX_PROXY_BODY_BYTES = 2 * 1024 * 1024;
+
+/**
+ * App-shell security headers (audit item 36). Hashed assets are same-origin,
+ * avatars come from GitHub's CDN, and every API call goes through this Worker,
+ * so the document itself needs no wider sources than 'self'.
+ */
+const APP_SHELL_HEADERS: Readonly<Record<string, string>> = {
+  "Content-Security-Policy": [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: https://avatars.githubusercontent.com",
+    "connect-src 'self'",
+    "frame-ancestors 'none'",
+  ].join("; "),
+  "X-Frame-Options": "DENY",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+};
+
+/** Copies a response and layers the app-shell security headers onto HTML docs. */
+async function withAppShellHeaders(response: Response): Promise<Response> {
+  const isHtml = response.headers
+    .get("content-type")
+    ?.includes("text/html");
+  if (!isHtml) return response;
+  const headers = new Headers(response.headers);
+  for (const [name, value] of Object.entries(APP_SHELL_HEADERS)) {
+    headers.set(name, value);
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+/** True when a proxied call mutates state and could be CSRF'd cross-site. */
+function isMutatingMethod(method: string): boolean {
+  const upper = method.toUpperCase();
+  return upper !== "GET" && upper !== "HEAD" && upper !== "OPTIONS";
+}
+
 function parseCookies(cookieHeader: string | null): Record<string, string> {
   const cookies: Record<string, string> = {};
   if (!cookieHeader) return cookies;
@@ -265,7 +310,7 @@ export default {
     if (url.pathname.startsWith("/assets/")) {
       const assetRes = await env.ASSETS.fetch(request);
       if (
-        !assetRes.ok ||
+        (assetRes.status !== 200 && assetRes.status !== 304) ||
         assetRes.headers.get("content-type")?.includes("text/html")
       ) {
         return new Response("Asset not found", {
@@ -276,7 +321,18 @@ export default {
           },
         });
       }
-      return assetRes;
+      // 200 hits on hashed assets: cache forever (audit item 36), keeping the
+      // ETag/content headers Cloudflare Assets already produced.
+      const assetHeaders = new Headers(assetRes.headers);
+      assetHeaders.set(
+        "Cache-Control",
+        "public, max-age=31536000, immutable"
+      );
+      return new Response(assetRes.body, {
+        status: assetRes.status,
+        statusText: assetRes.statusText,
+        headers: assetHeaders,
+      });
     }
 
     const clientId = env.GITHUB_CLIENT_ID?.trim() ?? "";
@@ -468,12 +524,40 @@ export default {
       if (!session) {
         return jsonResponse({ error: "unauthenticated" }, 401);
       }
+      // CSRF hygiene (audit item 2): SameSite=Lax already blocks cross-site
+      // cookie delivery on unsafe methods, but reject explicit cross-site
+      // markers too so a misconfigured browser can't smuggle the session.
+      if (isMutatingMethod(request.method)) {
+        const secFetchSite = request.headers.get("Sec-Fetch-Site");
+        const origin = request.headers.get("Origin");
+        const crossSite =
+          (secFetchSite !== null &&
+            secFetchSite !== "same-origin" &&
+            secFetchSite !== "none") ||
+          (origin !== null && origin !== url.origin);
+        if (crossSite) {
+          return jsonResponse({ error: "cross_origin_forbidden" }, 403);
+        }
+      }
       const upstreamPath = url.pathname.slice("/api/github".length);
       if (
         /(\.\.|%2e%2e)/i.test(request.url) ||
         !isAllowedGitHubProxyRequest(request.method, upstreamPath)
       ) {
         return jsonResponse({ error: "forbidden_github_endpoint" }, 403);
+      }
+      // Payload bound (audit item 37): reject oversized writes before the
+      // body ever reaches GitHub or the Worker's memory a second time.
+      let body: ArrayBuffer | undefined;
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        const declared = Number(request.headers.get("content-length") ?? "0");
+        if (declared > MAX_PROXY_BODY_BYTES) {
+          return jsonResponse({ error: "payload_too_large" }, 413);
+        }
+        body = await request.arrayBuffer();
+        if (body.byteLength > MAX_PROXY_BODY_BYTES) {
+          return jsonResponse({ error: "payload_too_large" }, 413);
+        }
       }
       const upstream = await fetch(
         `https://api.github.com${upstreamPath}${url.search}`,
@@ -487,7 +571,7 @@ export default {
           body:
             request.method === "GET" || request.method === "HEAD"
               ? undefined
-              : await request.arrayBuffer(),
+              : body,
         }
       );
       const responseHeaders = new Headers();
@@ -496,6 +580,12 @@ export default {
         upstream.headers.get("content-type") ?? "application/json"
       );
       responseHeaders.set("cache-control", "no-store");
+      // A revoked/expired grant surfaces as upstream 401: drop the ghost
+      // session cookie right away so every later call re-authenticates
+      // cleanly (audit item 18).
+      if (upstream.status === 401) {
+        responseHeaders.set("Set-Cookie", sessionCookie(url, "", 0));
+      }
       const link = upstream.headers.get("link");
       if (link) responseHeaders.set("link", link);
       return new Response(upstream.body, {
@@ -504,6 +594,6 @@ export default {
       });
     }
 
-    return env.ASSETS.fetch(request);
+    return withAppShellHeaders(await env.ASSETS.fetch(request));
   },
 };

@@ -224,6 +224,8 @@ export function App() {
    * on a stale repo picker, and sign-in must be re-hydrated).
    */
   const [authEpoch, setAuthEpoch] = useState(0);
+  /** Non-destructive “session expired” banner (audit item 19). */
+  const [authExpiredNotice, setAuthExpiredNotice] = useState(false);
   const [activeFileId, setActiveFileId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 768 : true
@@ -253,6 +255,21 @@ export function App() {
     resume: resumeNotification,
     dismiss: dismissNotification,
   } = useChangeNotifications();
+
+  // Audit item 28: an UNDOABLE toast acts on the file that was active when it
+  // was created; once the active file changes, its Undo button would replay
+  // against a different script's history. Dismiss exactly those. Informational
+  // /teleport toasts (cross-file jump targets) survive on purpose.
+  const notificationsRef = useRef(notifications);
+  notificationsRef.current = notifications;
+  const lastToastFileRef = useRef<string | null>(activeFileId);
+  useEffect(() => {
+    if (lastToastFileRef.current === activeFileId) return;
+    lastToastFileRef.current = activeFileId;
+    for (const n of notificationsRef.current) {
+      if (n.undoable) dismissNotification(n.id);
+    }
+  }, [activeFileId, dismissNotification]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -327,6 +344,52 @@ export function App() {
     canUndo,
     canRedo,
   } = useScriptHistory(activeFileId);
+
+  /**
+   * Tear the studio view down after auth ends (local sign-out or a cross-tab
+   * broadcast). Deliberately does NOT call the Worker logout — the caller owns
+   * that — so a tab reacting to a sibling's sign-out never re-clears cookies.
+   */
+  const endStudioSession = useCallback(() => {
+    setCookieSessionActive(false);
+    setAuthEpoch((e) => e + 1);
+    setProject(null);
+    setSchema(null);
+    setSession(null);
+    setActiveFileId(null);
+    setSheetOpen(false);
+    setSimulatorOpen(false);
+    setPublishOpen(false);
+    setAuthExpiredNotice(false);
+    clearAllHistory();
+  }, [clearAllHistory]);
+
+  // Cross-tab auth sync (audit item 40): the HttpOnly session cookie is shared
+  // by every tab on this origin, so signing in or out in one tab must not
+  // leave the others showing a stale (unusable) studio.
+  const authChannelRef = useRef<BroadcastChannel | null>(null);
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel("mss-auth-sync");
+    authChannelRef.current = channel;
+    channel.onmessage = (event: MessageEvent) => {
+      const msg = event.data as { type?: string } | null;
+      if (msg?.type === "signed-out") {
+        endStudioSession();
+      } else if (msg?.type === "signed-in") {
+        setCookieSessionActive(true);
+        setAuthEpoch((e) => e + 1);
+      }
+    };
+    return () => {
+      channel.close();
+      authChannelRef.current = null;
+    };
+  }, [endStudioSession]);
+
+  const broadcastAuth = useCallback((type: "signed-in" | "signed-out") => {
+    authChannelRef.current?.postMessage({ type });
+  }, []);
 
   const mutateActiveFile = useCallback(
     (
@@ -674,6 +737,25 @@ export function App() {
     }));
   }, [activeFileId]);
 
+  const handlePruneManualPositions = useCallback(
+    (staleNodeIds: readonly string[]) => {
+      if (!activeFileId) return;
+      const stale = new Set(staleNodeIds);
+      setManualPositionsByFile((prev) => {
+        const current = prev[activeFileId];
+        if (!current) return prev;
+        const next = Object.fromEntries(
+          Object.entries(current).filter(([id]) => !stale.has(id))
+        );
+        if (Object.keys(next).length === Object.keys(current).length) {
+          return prev;
+        }
+        return { ...prev, [activeFileId]: next };
+      });
+    },
+    [activeFileId]
+  );
+
   const handleBatchDuplicate = useCallback(
     (
       selected: readonly { id: string; position: { x: number; y: number } }[]
@@ -998,6 +1080,9 @@ export function App() {
               }
               const firstId = Object.keys(payload.project.files)[0] ?? null;
               setActiveFileId(firstId);
+              if (!payload.isSandbox && payload.session) {
+                broadcastAuth("signed-in");
+              }
             }}
           />
 
@@ -1036,34 +1121,61 @@ export function App() {
                 }}
                 onPublishClick={() => setPublishOpen(true)}
                 onDisconnect={() => {
+                  // Audit item 27: disconnecting wipes the in-memory project;
+                  // never destroy unsaved drafts without asking first.
+                  if (editedCount > 0 && !window.confirm(
+                    `Disconnect now? ${editedCount} file(s) have unpublished draft edits that will be lost.`
+                  )) {
+                    return;
+                  }
                   // Also expire the Worker cookie session so a page reload
                   // cannot silently re-hydrate an intentionally ended auth.
                   void requestCookieLogout();
-                  setCookieSessionActive(false);
-                  setAuthEpoch((e) => e + 1);
-                  setProject(null);
-                  setSchema(null);
-                  setSession(null);
-                  setActiveFileId(null);
-                  setSheetOpen(false);
-                  setSimulatorOpen(false);
-                  setPublishOpen(false);
-                  clearAllHistory();
+                  endStudioSession();
+                  broadcastAuth("signed-out");
                 }}
                 onSignOut={() => {
+                  if (editedCount > 0 && !window.confirm(
+                    `Sign out now? ${editedCount} file(s) have unpublished draft edits that will be lost.`
+                  )) {
+                    return;
+                  }
                   void requestCookieLogout();
-                  setCookieSessionActive(false);
-                  setAuthEpoch((e) => e + 1);
-                  setProject(null);
-                  setSchema(null);
-                  setSession(null);
-                  setActiveFileId(null);
-                  setSheetOpen(false);
-                  setSimulatorOpen(false);
-                  setPublishOpen(false);
-                  clearAllHistory();
+                  endStudioSession();
+                  broadcastAuth("signed-out");
                 }}
               />
+
+              {/* Audit item 19: an expired GitHub session must NEVER tear the
+                  studio down — drafts live in memory only until publish. */}
+              {authExpiredNotice && (
+                <div
+                  role="alert"
+                  data-testid="mss-auth-expired-banner"
+                  className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-300 bg-amber-50 px-4 py-2 text-xs text-amber-950"
+                >
+                  <span>
+                    Your GitHub session expired. Nothing was pushed — every
+                    draft is still safe here. Reconnect to publish again.
+                  </span>
+                  <span className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => window.location.assign("/auth/login")}
+                      className="mss-pill px-3 py-1 font-semibold"
+                    >
+                      Reconnect
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAuthExpiredNotice(false)}
+                      className="rounded px-2 py-1 underline opacity-70 hover:opacity-100"
+                    >
+                      Dismiss
+                    </button>
+                  </span>
+                </div>
+              )}
 
               <div className="flex min-h-0 flex-1 overflow-hidden">
                 <FolderSidebar
@@ -1136,6 +1248,7 @@ export function App() {
                     canRedo={canRedo}
                     stagedNodes={activeStagedNodes}
                     manualPositions={activeManualPositions}
+                    onPruneManualPositions={handlePruneManualPositions}
                     onUpdateManualPositions={handleUpdateManualPositions}
                     onClearManualPositions={handleClearManualPositions}
                     onDetachNode={handleDetachNode}
@@ -1193,8 +1306,10 @@ export function App() {
                 branchProtected={branchProtected}
                 session={session}
                 totalStagedCount={totalStagedCount}
+                onAuthExpired={() => setAuthExpiredNotice(true)}
                 onClose={() => setPublishOpen(false)}
                 onPublished={(result) => {
+                  setAuthExpiredNotice(false);
                   // The published AST is the new baseline; old undo steps would
                   // resurrect already-committed drafts against it.
                   clearAllHistory();

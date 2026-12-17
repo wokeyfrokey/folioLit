@@ -83,6 +83,7 @@ class DialogueFileParser {
   private readonly indentStyle: "tabs" | "spaces";
   private readonly indentUnit: string;
   private readonly trailingNewline: boolean;
+  private readonly hadBom: boolean;
   private readonly occurrences = new Map<string, number>();
   private readonly imports: ImportDirective[] = [];
   private readonly preamble: BeatNode[] = [];
@@ -91,14 +92,19 @@ class DialogueFileParser {
 
   constructor(input: ParseFileInput) {
     this.input = input;
-    this.lineEnding = detectLineEnding(input.rawText);
+    // UTF-8 BOM tolerance (audit item 50): parse on the BOM-stripped text so
+    // a leading \uFEFF never breaks line-1 `~ start` / `using` recognition.
+    // The flag is carried on the AST so re-emission keeps the file
+    // byte-identical when untouched.
+    this.hadBom = input.rawText.charCodeAt(0) === 0xfeff;
+    const source = this.hadBom ? input.rawText.slice(1) : input.rawText;
+    this.lineEnding = detectLineEnding(source);
     this.eol = lineEndingToString(this.lineEnding);
-    const detectedIndent = detectIndentStyle(input.rawText);
+    const detectedIndent = detectIndentStyle(source);
     this.indentStyle = detectedIndent.style;
     this.indentUnit = detectedIndent.unit;
-    this.trailingNewline =
-      input.rawText.length > 0 && input.rawText.endsWith(this.eol);
-    this.lines = lexLines(input.rawText, this.eol);
+    this.trailingNewline = source.length > 0 && source.endsWith(this.eol);
+    this.lines = lexLines(source, this.eol);
   }
 
   parse(): ScriptFileAST {
@@ -134,6 +140,7 @@ class DialogueFileParser {
       edges: [],
       dirty: false,
       trailingNewline: this.trailingNewline,
+      hadBom: this.hadBom,
       baselineText: this.input.baselineText ?? this.input.rawText,
     };
     file.edges = buildEdges(file);
@@ -210,6 +217,13 @@ class DialogueFileParser {
       }
       if (content.startsWith("=>")) {
         nodes.push(this.parseJump(line, scope));
+        continue;
+      }
+      if (/^(?:\$>|using\b)/.test(content)) {
+        // DM4 `$>` mutation lines and top-level `using <Namespace>` directives
+        // are recognized (audit item 52): preserved verbatim as raw blocks so
+        // they never masquerade as dialogue and never break section discovery.
+        nodes.push(this.parseRawBlock(line, scope));
         continue;
       }
       if (/^(do|call|set|wait|speed)\b/.test(content)) {
@@ -394,10 +408,14 @@ class DialogueFileParser {
   }
 
   private parseJump(line: CstLine, scope: string): BeatNode {
-    const target = line.content.replace(/^=>\s*/, "").trim();
+    // `=>< target` is Nathan Hoad's subroutine (call-return) jump: the same
+    // target grammar as `=>`, but the `<` marker must survive the round-trip
+    // (audit item 51).
+    const isSubroutine = /^=><[^>]/.test(line.content);
+    const target = line.content.replace(/^=><?\s*/, "").trim();
     this.cursor += 1;
 
-    if (target === "END" || target === "END!") {
+    if (!isSubroutine && (target === "END" || target === "END!")) {
       const terminal: EndTerminalNode = {
         kind: "end_terminal",
         uid: this.nextUid(scope, "end_terminal"),
@@ -414,6 +432,9 @@ class DialogueFileParser {
       targetRaw: target,
       span: this.span(line.index, line.index),
     };
+    if (isSubroutine) {
+      jump.subroutine = true;
+    }
     if (parsed.file !== undefined) {
       jump.targetFile = parsed.file;
     }
@@ -525,15 +546,59 @@ function stripTrailingColon(value: string): string {
 
 function extractArgs(expression: string): string[] {
   const open = expression.indexOf("(");
-  const close = expression.lastIndexOf(")");
-  if (open < 0 || close <= open) {
+  if (open < 0) {
     return [];
   }
-  return expression
-    .slice(open + 1, close)
-    .split(",")
-    .map((argument) => argument.trim())
-    .filter((argument) => argument.length > 0);
+  // Split the call body respecting strings and nested parens, so a quoted
+  // argument containing commas survives as ONE arg (audit item 22).
+  const args: string[] = [];
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let current = "";
+  for (let i = open + 1; i < expression.length; i += 1) {
+    const ch = expression[i]!;
+    if (inString) {
+      current += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      current += ch;
+      continue;
+    }
+    if (ch === "(") {
+      depth += 1;
+      current += ch;
+      continue;
+    }
+    if (ch === ")") {
+      if (depth === 0) {
+        // Closing paren of the call itself.
+        break;
+      }
+      depth -= 1;
+      current += ch;
+      continue;
+    }
+    if (ch === "," && depth === 0) {
+      args.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim().length > 0) {
+    args.push(current.trim());
+  }
+  return args.filter((argument) => argument.length > 0);
 }
 
 function lexLines(rawText: string, eol: string): CstLine[] {
