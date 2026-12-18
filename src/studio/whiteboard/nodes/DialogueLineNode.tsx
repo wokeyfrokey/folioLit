@@ -42,7 +42,7 @@ import {
   useCommitOnLeave,
 } from "./inline-editors";
 import { narrationReparseRisk } from "../../utils/narration-safety";
-import { hasBBCode } from "@drivers/dialects/godot-nathan-hoad/bbcode-utils";
+import { hasBBCode, stripBBCode } from "@drivers/dialects/godot-nathan-hoad/bbcode-utils";
 import { RichTextPreviewPopover } from "./RichTextPreviewPopover";
 
 /** A single-line card without `data.beats` still renders through one row. */
@@ -60,6 +60,54 @@ function rowFromLegacyData(data: StudioNode["data"]): DialogueBeatRow {
 }
 
 const FUNCTION_MIME = "application/mss-function";
+
+/** Neutral styling for the small gutter buttons under the sparkles trigger. */
+const BUTTON_GUTTER: React.CSSProperties = {
+  borderColor: "var(--mss-border)",
+  color: "var(--mss-ink-muted)",
+  background: "transparent",
+};
+
+/** 12px stroke glyphs, currentColor — the node gutter has no icon library. */
+function EyeIcon() {
+  return (
+    <svg
+      aria-hidden
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  );
+}
+
+function EyeOffIcon() {
+  return (
+    <svg
+      aria-hidden
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M9.9 4.24A10.9 10.9 0 0 1 12 4c6.5 0 10 7 10 7a17.6 17.6 0 0 1-2.16 3.19" />
+      <path d="M6.61 6.61A17.7 17.7 0 0 0 2 11s3.5 7 10 7a10.7 10.7 0 0 0 5.39-1.61" />
+      <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
+      <line x1="2" y1="2" x2="22" y2="22" />
+    </svg>
+  );
+}
 
 /** One stacked line of a grouped card: fully editable, individually removable. */
 const DialogueRow = React.memo(function DialogueRow({
@@ -142,6 +190,24 @@ const DialogueRow = React.memo(function DialogueRow({
     body.flush();
     setBbcodeAnchor(e.currentTarget.getBoundingClientRect());
   };
+
+  // BBCode tag visibility: when hidden, the prose area shows stripBBCode(text)
+  // read-only. The stripped text NEVER enters `body`/the commit path — the raw
+  // BBCode stays the single source of truth — so hiding can't lose tags. Any
+  // click/focus/keypress on the clean view flips straight back to the raw,
+  // focused textarea. Effective-hidden also requires tags to still be present.
+  const [hideTags, setHideTags] = useState(false);
+  const proseWrapRef = useRef<HTMLDivElement | null>(null);
+  const tagsHidden = hideTags && hasBBCode(body.value);
+  const revealProse = useCallback(() => {
+    setHideTags(false);
+    // Focus the textarea once it remounts on the next frame.
+    requestAnimationFrame(() => {
+      const ta = proseWrapRef.current?.querySelector("textarea");
+      ta?.focus();
+      ta?.setSelectionRange(0, 0);
+    });
+  }, []);
 
   const runSplit = (start: number, end: number) => {
     body.flush();
@@ -264,6 +330,7 @@ const DialogueRow = React.memo(function DialogueRow({
       </div>
 
       <div className="flex items-start gap-1">
+        <div className="flex shrink-0 flex-col items-stretch gap-0.5">
         <m.button
           type="button"
           aria-label="Rich text & BBCode effects"
@@ -296,16 +363,70 @@ const DialogueRow = React.memo(function DialogueRow({
             />
           )}
         </m.button>
-        <div className="min-w-0 flex-1">
-          <InlineProse
-            field={body}
-            rows={rows}
-            ariaLabel="Dialogue prose"
-            testId="mss-inline-prose"
-            placeholder="What is said…"
-            onSelectionChange={(start, end) => setCaret({ start, end })}
-            onShiftEnter={(start, end) => runSplit(start, end)}
-          />
+          {hasBBCode(body.value) && (
+            <m.button
+              type="button"
+              aria-label={hideTags ? "Show BBCode tags" : "Hide BBCode tags"}
+              title={hideTags ? "Show BBCode tags" : "Hide BBCode tags"}
+              aria-pressed={hideTags}
+              data-testid="mss-bbcode-eye"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+              }}
+              onClick={() => setHideTags((h) => !h)}
+              whileTap={TAP_DETENT}
+              transition={SPRING_TACTILE}
+              className="flex items-center justify-center rounded border px-1 py-0.5"
+              style={
+                hideTags
+                  ? {
+                      borderColor: "var(--mss-cta)",
+                      background: "var(--accent-soft)",
+                      color: "var(--mss-cta)",
+                    }
+                  : BUTTON_GUTTER
+              }
+            >
+              {hideTags ? <EyeOffIcon /> : <EyeIcon />}
+            </m.button>
+          )}
+        </div>
+        <div className="min-w-0 flex-1" ref={proseWrapRef}>
+          {tagsHidden ? (
+            // Read-only clean view. Click or keyboard focus reveals the raw
+            // textarea (auto-focused) — nothing here can edit or commit text,
+            // so the BBCode in the script is structurally untouchable.
+            <div
+              role="button"
+              tabIndex={0}
+              aria-label="Dialogue prose with BBCode hidden — click or press Enter to edit and reveal tags"
+              data-testid="mss-bbcode-hidden-prose"
+              title="Click to edit (tags reappear)"
+              onClick={revealProse}
+              onFocus={revealProse}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  revealProse();
+                }
+              }}
+              className="mss-inline-prose block w-full cursor-text whitespace-pre-wrap break-words rounded border bg-transparent px-1.5 py-1 text-xs leading-5 outline-none focus:border-current"
+              style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink)" }}
+            >
+              {stripBBCode(body.value)}
+            </div>
+          ) : (
+            <InlineProse
+              field={body}
+              rows={rows}
+              ariaLabel="Dialogue prose"
+              testId="mss-inline-prose"
+              placeholder="What is said…"
+              onSelectionChange={(start, end) => setCaret({ start, end })}
+              onShiftEnter={(start, end) => runSplit(start, end)}
+            />
+          )}
         </div>
       </div>
       {bbcodeAnchor && (

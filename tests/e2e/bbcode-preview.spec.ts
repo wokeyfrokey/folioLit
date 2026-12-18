@@ -1,11 +1,15 @@
 /**
- * BBCode popover interaction guards (portal positioning + selection/undo).
+ * BBCode popover interaction guards (portal positioning + selection/undo +
+ * tag-visibility).
  *
- * These cover exactly the two behaviours unit tests cannot: the popover lives in
- * a body-level portal outside the React Flow tree, so we assert (a) the live
- * textarea selection survives clicking through to the popover and wraps a single
- * WORD (not the whole line), flowing into the AST + undo, and (b) dragging a
- * parameter slider neither closes the popover nor pans the canvas.
+ * These cover exactly what unit tests cannot: the popover lives in a body-level
+ * portal outside the React Flow tree, so we assert (a) the live textarea
+ * selection survives clicking through to the popover and wraps a single WORD
+ * (not the whole line), flowing into the AST + undo, (b) dragging a parameter
+ * slider neither closes the popover nor pans the canvas, (c) a highlight made
+ * INSIDE the preview box drives the wrap, (d) re-clicking a pill toggles off
+ * instead of stacking, and (e) the Eye toggle hides BBCode on the card as a
+ * read-only clean view without ever mutating the raw script.
  */
 import { expect, test, type Page } from "@playwright/test";
 
@@ -174,5 +178,65 @@ test.describe("BBCode preview popover", () => {
     await boldBtn.click();
     await expect(prose).toHaveValue(before);
     expect(await prose.inputValue()).not.toContain("[b][b]");
+  });
+
+  test("BB-05: the Eye toggle hides BBCode tags on the card without touching the script", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await enterSandbox(page);
+    await page.getByTestId("mss-zoom-fit").click();
+
+    const card = page.locator(".react-flow__node-dialogue_line").first();
+    const prose = card.getByTestId("mss-inline-prose").first();
+    const before = await prose.inputValue();
+    // Gutter stays clean: no Eye button while the line has no BBCode.
+    await expect(card.getByTestId("mss-bbcode-eye")).toHaveCount(0);
+
+    // Give the line real BBCode first (whole-line bold via the popover).
+    await card.getByTestId("mss-bbcode-trigger").first().click();
+    await expect(popover(page)).toBeVisible();
+    await popover(page).getByRole("button", { name: "B", exact: true }).click();
+    await expect(prose).toHaveValue(`[b]${before}[/b]`);
+    await page.keyboard.press("Escape");
+    await expect(popover(page)).toHaveCount(0);
+
+    // No Eye button existed before BBCode was applied; now it must.
+    const eye = card.getByTestId("mss-bbcode-eye").first();
+    await expect(eye).toBeVisible();
+
+    // Hide: clean read-only view replaces the textarea; raw script untouched.
+    await eye.click();
+    const hiddenView = card.getByTestId("mss-bbcode-hidden-prose").first();
+    await expect(hiddenView).toBeVisible();
+    await expect(hiddenView).toHaveText(before);
+    expect((await hiddenView.textContent()) ?? "").not.toContain("[b]");
+    await expect(prose).toHaveCount(0);
+    // The sparkles indicator dot keeps signaling BBCode while hidden.
+    await expect(card.getByTestId("mss-bbcode-active-dot").first()).toBeVisible();
+    // Hiding created no document edit: undo still sits at the single bold wrap.
+    await expect(page.getByTestId("mss-undo")).toBeEnabled();
+
+    // Click the clean view → raw textarea returns, focused, tags intact.
+    await hiddenView.click();
+    await expect(prose).toHaveValue(`[b]${before}[/b]`);
+    await expect
+      .poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-testid")))
+      .toBe("mss-inline-prose");
+
+    // The revealed textarea is live & raw: typing edits the RAW string (tags
+    // stay in the text). Escape cancels the draft (useCommitOnLeave) without
+    // touching the AST, proving the hidden view never corrupted the script.
+    await page.keyboard.press("Control+End");
+    await page.keyboard.type(" !");
+    await expect(prose).toHaveValue(`[b]${before}[/b] !`);
+    await page.keyboard.press("Escape");
+    await expect(prose).toHaveValue(`[b]${before}[/b]`);
+
+    // Re-hide then reveal with the keyboard (Enter) — same raw text back.
+    await eye.click();
+    await expect(hiddenView).toBeVisible();
+    await hiddenView.press("Enter");
+    await expect(prose).toHaveValue(`[b]${before}[/b]`);
   });
 });
