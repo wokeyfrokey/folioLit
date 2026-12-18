@@ -11,7 +11,7 @@ import { expect, test, type Page } from "@playwright/test";
 async function enterSandbox(page: Page) {
   await page.goto("/");
   await page.getByRole("button", { name: /Try Offline Sandbox/i }).click();
-  await expect(page.getByRole("button", { name: /Publish/i })).toBeVisible();
+  await expect(page.getByTestId("mss-publish-button")).toBeVisible();
   await expect(page.locator(".react-flow__node").first()).toBeVisible();
 }
 
@@ -132,7 +132,7 @@ test.describe("Inline cursor-split dialogue line", () => {
     await page.getByRole("button", { name: "split", exact: true }).click();
     await expect(page.getByText(FIRST_HALF).first()).toBeVisible();
     await expect(page.getByText(SECOND_HALF).first()).toBeVisible();
-    await expect(page.getByText(/1 edited/i).first()).toBeVisible();
+    await expect(page.getByText(/1 unpublished/i).first()).toBeVisible();
 
     // Layout stays clean.
     expect(await overlappingPairs(page)).toBe(0);
@@ -143,7 +143,7 @@ test.describe("Inline cursor-split dialogue line", () => {
     await expect(card.getByTestId("mss-inline-prose").first()).toHaveValue(
       FULL_LINE
     );
-    await expect(page.getByText("Synced ✓")).toBeVisible();
+    await expect(page.getByText("Up to date ✓")).toBeVisible();
 
     expect(errors).toEqual([]);
   });
@@ -178,7 +178,7 @@ test.describe("Inline cursor-split dialogue line", () => {
     const value2 = await second.inputValue();
     expect(value2.includes("\n")).toBe(false);
 
-    await expect(page.getByText(/1 edited/i).first()).toBeVisible();
+    await expect(page.getByText(/1 unpublished/i).first()).toBeVisible();
     expect(await overlappingPairs(page)).toBe(0);
     expect(errors).toEqual([]);
   });

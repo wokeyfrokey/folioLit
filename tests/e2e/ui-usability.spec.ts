@@ -10,7 +10,7 @@ async function enterSandbox(page: Page) {
   await page.goto("/");
   await expect(page.getByText("Master Script Studio")).toBeVisible();
   await page.getByRole("button", { name: /Try Offline Sandbox/i }).click();
-  await expect(page.getByRole("button", { name: /Publish/i })).toBeVisible();
+  await expect(page.getByTestId("mss-publish-button")).toBeVisible();
 }
 
 test.describe("Master Script Studio — Empirical UI/UX & Usability Audit", () => {
@@ -185,7 +185,7 @@ test.describe("Master Script Studio — Empirical UI/UX & Usability Audit", () =
     await page.getByRole("button", { name: /met_parent/i }).click();
 
     // Open PublishModal
-    await page.getByRole("button", { name: /Publish to GitHub/i }).click();
+    await page.getByTestId("mss-publish-button").click();
     await expect(page.getByText("Pre-Push Linter Gate")).toBeVisible();
   });
 
@@ -197,7 +197,7 @@ test.describe("Master Script Studio — Empirical UI/UX & Usability Audit", () =
     await enterSandbox(page);
 
     const root = page.locator("html");
-    const publishBtn = page.getByRole("button", { name: /Publish to GitHub/i });
+    const publishBtn = page.getByTestId("mss-publish-button");
     const readAccent = () =>
       root.evaluate((el) => getComputedStyle(el).getPropertyValue("--accent").trim());
     const before = await readAccent();
@@ -263,7 +263,7 @@ test.describe("Master Script Studio — Empirical UI/UX & Usability Audit", () =
     expect(unlabeledButtons).toEqual([]);
 
     // Open PublishModal and press Escape to close
-    await page.getByRole("button", { name: /Publish to GitHub/i }).click();
+    await page.getByTestId("mss-publish-button").click();
     await expect(page.getByText("Pre-Push Linter Gate")).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByText("Pre-Push Linter Gate")).toBeHidden();
@@ -303,7 +303,7 @@ test.describe("Master Script Studio — Empirical UI/UX & Usability Audit", () =
       expect(canvasOverflow).toBe(false);
 
       // Primary Publish CTA must stay inside viewport
-      const publishBtn = page.getByRole("button", { name: /Publish/i });
+      const publishBtn = page.getByTestId("mss-publish-button");
       const publishBox = await publishBtn.boundingBox();
       expect(publishBox).not.toBeNull();
       if (publishBox) {
@@ -462,8 +462,8 @@ test.describe("Master Script Studio — Empirical UI/UX & Usability Audit", () =
         const bodyBg = getComputedStyle(document.body).backgroundColor;
         const header = document.querySelector("header");
         const headerColor = header ? getComputedStyle(header).color : "";
-        const publish = Array.from(document.querySelectorAll("button")).find((b) =>
-          (b.textContent ?? "").includes("Publish")
+        const publish = document.querySelector<HTMLButtonElement>(
+          "button[data-testid='mss-publish-button']"
         );
         const publishBg = publish ? getComputedStyle(publish).backgroundColor : "";
         const publishColor = publish ? getComputedStyle(publish).color : "";

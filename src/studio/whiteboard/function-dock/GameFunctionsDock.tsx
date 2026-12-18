@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { ReflectedFunction } from "@core/ast/schema-contract";
 import { driverRegistry } from "@core/registry/driver-registry";
+import { setFunctionDragActive } from "./function-drag-broadcast";
 
 export interface GameFunctionsDockProps {
   functions: readonly ReflectedFunction[];
@@ -69,8 +70,11 @@ export function GameFunctionsDock({
               "application/mss-function",
               JSON.stringify(fn)
             );
+            // Tells edges/dividers to grow their forgiving drop hitboxes.
+            setFunctionDragActive(true);
             onDragStartFunction(fn);
           }}
+          onDragEnd={() => setFunctionDragActive(false)}
           title={fn.docComment || `${fn.singleton}.${fn.name}`}
           className="mss-pill cursor-grab border px-2.5 py-1 text-xs font-medium active:cursor-grabbing"
           style={{

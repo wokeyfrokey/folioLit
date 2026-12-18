@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 async function enterSandbox(page: Page) {
   await page.goto("/");
   await page.getByRole("button", { name: /Try Offline Sandbox/i }).click();
-  await expect(page.getByRole("button", { name: /Publish/i })).toBeVisible();
+  await expect(page.getByTestId("mss-publish-button")).toBeVisible();
   await expect(page.locator(".react-flow__node").first()).toBeVisible();
 }
 
@@ -104,7 +104,7 @@ test.describe("Unified Node Quick-Create & Empty-Space Wire Drop", () => {
 
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
-    await expect(page.getByText(/1 edited/i)).toHaveCount(0);
+    await expect(page.getByText(/1 unpublished/i)).toHaveCount(0);
   });
 
   test("QD-02: ChoiceHub wire drop inserts Dialogue Line into that option and updates live .dialogue Split/Diff", async ({

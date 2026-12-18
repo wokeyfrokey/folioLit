@@ -73,7 +73,7 @@ test.describe("Scope-aware deletion rules (whiteboard)", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await enterSandbox(page);
 
-    await expect(page.getByText(/main · Synced ✓/)).toBeVisible();
+    await expect(page.getByText(/Up to date ✓/)).toBeVisible();
     const cond = page.getByTestId("mss-condition-gate").first();
     await expect(cond).toBeVisible();
 
@@ -82,12 +82,12 @@ test.describe("Scope-aware deletion rules (whiteboard)", () => {
     const toast = page.getByTestId("mss-delete-undo-toast");
     await expect(toast).toBeVisible();
     await expect(toast).toContainText(/Deleted Condition \+ \d+ nested beat/);
-    await expect(page.getByText(/main · 1 edited/)).toBeVisible();
+    await expect(page.getByText(/1 unpublished/)).toBeVisible();
 
     await toast.getByRole("button", { name: "Undo", exact: true }).click();
     await expect(toast).toBeHidden();
     await expect(page.getByTestId("mss-condition-gate").first()).toBeVisible();
-    await expect(page.getByText(/main · Synced ✓/)).toBeVisible();
+    await expect(page.getByText(/Up to date ✓/)).toBeVisible();
   });
 
   test("DEL-03: Deleting non-start section flags referencing portal with Missing target warning", async ({

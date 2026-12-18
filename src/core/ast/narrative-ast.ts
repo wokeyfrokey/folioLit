@@ -1,4 +1,5 @@
 import type { ScriptFolder } from "./folder-model";
+import type { FolioNoteFile } from "../folionote";
 import type { IndentStyle, LineEnding, SourceSpan } from "./source-span";
 
 /**
@@ -174,6 +175,23 @@ export interface ScriptFileAST {
   edges: EdgeModel[];
   dirty: boolean;
   pendingDelete?: boolean;
+  /**
+   * Repo path this file was pulled/created under before a sidebar rename, when
+   * the original still exists on the remote. The push builder sends it as
+   * `oldRepoPath` so GitHub gets a rename (uid sidecar move) instead of a
+   * ghost copy. Cleared once the rename has been published.
+   */
+  renamedFromPath?: string;
+  /**
+   * Sticky notes persisted in the script's `.folionote` sidecar (kept in sync
+   * with canvas edits). Never emitted into the `.dialogue` text.
+   */
+  folioNotes?: FolioNoteFile;
+  /**
+   * Verbatim JSON of the last synced `.folionote`; undefined means the remote
+   * has no sidecar yet (create on next push once a note exists).
+   */
+  folioNotesBaseline?: string;
   /**
    * Whether the parsed source ended with a line terminator. The emitter uses
    * this to reproduce the exact trailing byte(s) of the original file.

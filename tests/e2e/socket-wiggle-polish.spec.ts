@@ -21,7 +21,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 async function enterSandbox(page: Page) {
   await page.goto("/");
   await page.getByRole("button", { name: /Try Offline Sandbox/i }).click();
-  await expect(page.getByRole("button", { name: /Publish/i })).toBeVisible();
+  await expect(page.getByTestId("mss-publish-button")).toBeVisible();
   await expect(page.locator(".react-flow__node").first()).toBeVisible();
 }
 
@@ -367,7 +367,7 @@ test.describe("Socket Wiggle & Micro-Vibration Polish (#14)", () => {
       expect(await page.locator(".react-flow__edge").count()).toBe(
         edgesBefore
       );
-      await expect(page.getByText(/1 edited/)).toBeHidden();
+      await expect(page.getByText(/1 unpublished/)).toBeHidden();
       expect(await overlappingPairs(page)).toBe(0);
       expect(consoleErrors).toEqual([]);
       expect(pageErrors).toEqual([]);
@@ -415,7 +415,7 @@ test.describe("Socket Wiggle & Micro-Vibration Polish (#14)", () => {
       );
       expect(maxScale).toBeGreaterThan(1.15);
       // The drop really mutated the story (Quick-Create wired in)…
-      await expect(page.getByText(/1 edited/)).toBeVisible();
+      await expect(page.getByText(/1 unpublished/)).toBeVisible();
       // …and the ephemeral cue self-clears after ~one cycle.
       await expect(option2).toHaveAttribute("data-socket-cue", "", {
         timeout: 2500,

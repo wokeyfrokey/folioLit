@@ -16,7 +16,7 @@ import { expect, test, type Page } from "@playwright/test";
 async function enterSandbox(page: Page) {
   await page.goto("/");
   await page.getByRole("button", { name: /Try Offline Sandbox/i }).click();
-  await expect(page.getByRole("button", { name: /Publish/i })).toBeVisible();
+  await expect(page.getByTestId("mss-publish-button")).toBeVisible();
   await expect(page.locator(".react-flow__node").first()).toBeVisible();
 }
 
@@ -54,11 +54,10 @@ async function overlappingPairs(page: Page): Promise<number> {
   return pairs;
 }
 
-/** The edited-file count shown in the Publish button label, e.g. "Publish (0)". */
+/** The edited-file count shown in the Push button label, e.g. "↑ Push 0 files to main". */
 async function publishEditedCount(page: Page): Promise<number> {
   const label = (await page
-    .getByRole("button", { name: /Publish/i })
-    .first()
+    .getByTestId("mss-publish-button")
     .innerText())
     .replace(/[^0-9]/g, "");
   return label.length > 0 ? Number(label) : 0;

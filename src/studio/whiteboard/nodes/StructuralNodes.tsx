@@ -10,6 +10,11 @@ import { TactileSocketHandle } from "../TactileSocketHandle";
 import { SocketTargetHandle } from "./SocketTargetHandle";
 import type { StudioNode } from "./node-types";
 import {
+  STICKY_NOTE_TINTS,
+  STICKY_PALETTE_ORDER,
+  stickyTint,
+} from "./node-types";
+import {
   InlineField,
   baseCardStyle,
   useCommitOnLeave,
@@ -496,19 +501,60 @@ export const CommentNode = React.memo(function CommentNode({
 });
 
 export const StickyNoteNode = React.memo(function StickyNoteNode({
+  id,
   data,
 }: NodeProps<StudioNode>) {
+  const { setStickyNoteText, removeStickyNote, cycleStickyNoteColor } =
+    useWhiteboardActions();
+  const tintKey = stickyTint(data.stickyColor);
+  const tint = STICKY_NOTE_TINTS[tintKey];
+  const nextTint =
+    STICKY_NOTE_TINTS[
+      STICKY_PALETTE_ORDER[
+        (STICKY_PALETTE_ORDER.indexOf(tintKey) + 1) % STICKY_PALETTE_ORDER.length
+      ] ?? "yellow"
+    ];
   return (
     <div
-      className="w-[200px] rounded-xl border p-3 text-xs shadow-md"
+      data-testid="mss-sticky-note"
+      className="w-[212px] rounded-xl border p-2.5 text-xs shadow-md"
       style={{
-        background: "#FEF9C3",
-        borderColor: "#FDE047",
-        color: "#422006",
+        background: tint.bg,
+        borderColor: tint.border,
+        color: tint.ink,
       }}
     >
-      <div className="mb-1 font-semibold">📝 Note (Local Only)</div>
-      <p>{data.label}</p>
+      <div className="mb-1 flex items-center justify-between gap-1">
+        <span className="font-semibold">🗒 Note</span>
+        <span className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            title="Change colour"
+            aria-label="Change sticky note colour"
+            data-testid="mss-sticky-color-btn"
+            onClick={() => cycleStickyNoteColor(id)}
+            className="h-3.5 w-3.5 rounded-full border transition-transform hover:scale-125"
+            style={{ background: nextTint.bg, borderColor: nextTint.border }}
+          />
+          <button
+            type="button"
+            title="Delete note"
+            aria-label="Delete sticky note"
+            data-testid="mss-sticky-delete-btn"
+            onClick={() => removeStickyNote(id)}
+            className="rounded px-1 text-[11px] font-bold opacity-60 hover:opacity-100"
+          >
+            ×
+          </button>
+        </span>
+      </div>
+      <textarea
+        value={typeof data.label === "string" ? data.label : ""}
+        placeholder="Jot a writer note — saved in the sidecar, never in the .dialogue…"
+        onChange={(e) => setStickyNoteText(id, e.target.value)}
+        className="mss-sticky-text nodrag nopan nowheel w-full resize-y rounded-md border bg-transparent px-1.5 py-1 text-[11px] leading-snug outline-none placeholder:opacity-50"
+        style={{ borderColor: tint.border, color: tint.ink, minHeight: 58 }}
+      />
     </div>
   );
 });

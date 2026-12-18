@@ -5,6 +5,7 @@ import {
   type ScriptFolder,
 } from "@core/ast/folder-model";
 import type {
+  PullProgressEvent,
   PulledScriptBlob,
   PulledWorkspace,
   RepositorySession,
@@ -175,9 +176,25 @@ export async function listGitHubCandidateFolders(
 export async function pullGitHubWorkspace(
   client: OctokitLike,
   session: RepositorySession,
-  targetDialogueDir: string
+  targetDialogueDir: string,
+  onProgress?: (event: PullProgressEvent) => void
 ): Promise<PulledWorkspace> {
+  const startedAt = Date.now();
+  /** Fire-and-forget: progress must NEVER fail a pull. */
+  const emit = (
+    step: PullProgressEvent["step"],
+    message: string,
+    extra?: Omit<PullProgressEvent, "step" | "message" | "timestamp">
+  ) => {
+    if (!onProgress) return;
+    try {
+      onProgress({ step, message, ...extra, timestamp: Date.now() });
+    } catch {
+      /* console vanished mid-pull — ignore */
+    }
+  };
   try {
+    emit("auth", `Verifying access to ${session.owner}/${session.repo}…`);
     const ref = await client.git.getRef({
       owner: session.owner,
       repo: session.repo,
@@ -190,6 +207,7 @@ export async function pullGitHubWorkspace(
       commit_sha: baseCommitSha,
     });
     const rootTreeSha = commit.data.tree.sha;
+    emit("branch", `Resolved ${session.branch} @ ${baseCommitSha.slice(0, 7)}`);
     const treeRes = await client.git.getTree({
       owner: session.owner,
       repo: session.repo,
@@ -218,18 +236,25 @@ export async function pullGitHubWorkspace(
     const allRepoPaths: string[] = [];
     const dialogueEntries: Array<{ path: string; sha: string }> = [];
     const metadataEntries: Array<{ path: string; sha: string }> = [];
+    const noteEntries: Array<{ path: string; sha: string }> = [];
     const customFolderSlugs = new Set<string>();
+    let gdCount = 0;
 
     for (const entry of entries) {
       if (entry.type !== "blob" || !entry.path || !entry.sha) {
         continue;
       }
       allRepoPaths.push(entry.path);
+      if (entry.path.endsWith(".gd") && !isAddonPath(entry.path)) {
+        gdCount += 1;
+      }
 
       if (
         entry.path === "project.godot" ||
         entry.path === "addons/dialogue_manager/plugin.cfg" ||
-        (isReflectedScriptPath(entry.path) && !isAddonPath(entry.path))
+        (isReflectedScriptPath(entry.path) && !isAddonPath(entry.path)) ||
+        entry.path.endsWith(".dialogue.uid") ||
+        entry.path.endsWith(".dialogue.import")
       ) {
         metadataEntries.push({ path: entry.path, sha: entry.sha });
       }
@@ -243,10 +268,22 @@ export async function pullGitHubWorkspace(
         }
         if (entry.path.endsWith(".dialogue")) {
           dialogueEntries.push({ path: entry.path, sha: entry.sha });
+        } else if (entry.path.endsWith(".folionote")) {
+          noteEntries.push({ path: entry.path, sha: entry.sha });
         }
       }
     }
 
+    emit(
+      "tree",
+      `Found ${allRepoPaths.length} file${
+        allRepoPaths.length === 1 ? "" : "s"
+      } (${dialogueEntries.length} .dialogue, ${gdCount} .gd)`
+    );
+
+    let fetchedCount = 0;
+    const totalFetches =
+      dialogueEntries.length + metadataEntries.length + noteEntries.length;
     const fetchedDialogue = await mapWithSemaphore(
       dialogueEntries,
       MAX_CONCURRENT_BLOB_FETCHES,
@@ -261,6 +298,12 @@ export async function pullGitHubWorkspace(
         const slashIdx = rel.indexOf("/");
         const folderSlug = slashIdx > 0 ? rel.slice(0, slashIdx) : "";
         const fileName = slashIdx > 0 ? rel.slice(slashIdx + 1) : rel;
+        fetchedCount += 1;
+        emit("fetch", `Downloaded ${fileName}`, {
+          current: fetchedCount,
+          total: totalFetches,
+          detail: item.path,
+        });
         return {
           repoPath: item.path,
           fileName,
@@ -282,6 +325,12 @@ export async function pullGitHubWorkspace(
           session.repo,
           item.sha
         );
+        fetchedCount += 1;
+        emit("fetch", `Read ${item.path}`, {
+          current: fetchedCount,
+          total: totalFetches,
+          detail: item.path,
+        });
       }
     );
 
@@ -299,18 +348,56 @@ export async function pullGitHubWorkspace(
       });
     }
 
+    // Sticky-note sidecars map back onto the script they annotate; orphans
+    // (a `.folionote` whose `.dialogue` is gone) are simply skipped.
+    const dialoguePaths = new Set(fetchedDialogue.map((f) => f.repoPath));
+    const folioNotes: Record<string, string> = {};
+    await mapWithSemaphore(noteEntries, MAX_CONCURRENT_BLOB_FETCHES, async (item) => {
+      const scriptPath = item.path.slice(0, -".folionote".length) + ".dialogue";
+      if (!dialoguePaths.has(scriptPath)) return;
+      folioNotes[scriptPath] = await fetchBlobUtf8(
+        client,
+        session.owner,
+        session.repo,
+        item.sha
+      );
+      fetchedCount += 1;
+      emit("fetch", `Read ${item.path}`, {
+        current: fetchedCount,
+        total: totalFetches,
+        detail: item.path,
+      });
+    });
+
+    emit(
+      "done",
+      `Pulled ${dialogueEntries.length} dialogue file${
+        dialogueEntries.length === 1 ? "" : "s"
+      } in ${((Date.now() - startedAt) / 1000).toFixed(1)}s`,
+      { current: totalFetches, total: totalFetches }
+    );
     return {
       baseCommitSha,
       targetDialogueDir: normDir,
       folders: ensureDefaultFolder(folders),
       files: fetchedDialogue,
       metadataFiles,
+      folioNotes,
       allRepoPaths,
     };
   } catch (err) {
     if (isUnauthorizedError(err)) {
+      emit("error", "GitHub rejected the credentials (401) — reconnect to continue.");
       throw new GitHubAuthExpiredError();
     }
+    const status = (err as { status?: number })?.status;
+    const message = err instanceof Error ? err.message : String(err);
+    emit(
+      "error",
+      status === 404
+        ? `Branch “${session.branch}” or path “${targetDialogueDir}” was not found (404).`
+        : `Pull failed: ${message}`
+    );
     throw err;
   }
 }

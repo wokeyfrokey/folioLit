@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 async function enterSandbox(page: Page) {
   await page.goto("/");
   await page.getByRole("button", { name: /Try Offline Sandbox/i }).click();
-  await expect(page.getByRole("button", { name: /Publish/i })).toBeVisible();
+  await expect(page.getByTestId("mss-publish-button")).toBeVisible();
 }
 
 async function viewportZoom(page: Page): Promise<number> {
@@ -261,8 +261,8 @@ test.describe("Live local .dialogue draft vs. explicit publish", () => {
     await enterSandbox(page);
 
     // Baseline: no local changes pending.
-    const publishBtn = page.getByRole("button", { name: /Publish/i });
-    expect(await publishBtn.innerText()).toMatch(/Publish/);
+    const publishBtn = page.getByTestId("mss-publish-button");
+    expect(await publishBtn.innerText()).toMatch(/Push 0 files to main/);
 
     // Visual edit on the canvas.
     const hub = page.locator(".react-flow__node-choice_hub").first();
@@ -274,9 +274,9 @@ test.describe("Live local .dialogue draft vs. explicit publish", () => {
     ).toBeVisible();
     await expect(page.getByText("- New Option", { exact: false }).first()).toBeVisible();
 
-    // The Publish CTA advertises pending local changes before any push.
-    await expect(page.getByRole("button", { name: /Publish/i }).first()).toContainText(
-      /Publish/
+    // The Push CTA advertises pending local changes before any push.
+    await expect(page.getByTestId("mss-publish-button")).toContainText(
+      /Push 1 file to main/
     );
 
     // And the drawer's .dialogue view reflects the same uncommitted draft.
@@ -332,11 +332,11 @@ test.describe("New script line-1 ~ start & zoom/dock layout", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await enterSandbox(page);
 
-    await expect(page.getByText(/main · Synced ✓/)).toBeVisible();
+    await expect(page.getByText(/Up to date ✓/)).toBeVisible();
     await page.getByRole("button", { name: "+ Script" }).click();
 
-    await expect(page.getByText(/main · 1 edited/)).toBeVisible();
-    await expect(page.getByRole("button", { name: /Publish/i })).toContainText("(1)");
+    await expect(page.getByText(/1 unpublished/)).toBeVisible();
+    await expect(page.getByTestId("mss-publish-button")).toContainText(/Push 1 file/);
 
     // Open Script Sheet and verify Show .dialogue diff shows ~ start BEFORE body beats (+3 -0).
     await page.getByRole("button", { name: /Open Script Sheet/i }).first().click();

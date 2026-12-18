@@ -3,9 +3,12 @@ import {
   DEFAULT_FOLDER_ID,
   createCustomFolder,
   deleteCustomFolder,
+  deleteScriptFile,
   moveFileToFolder,
   renameCustomFolder,
+  renameScriptFile,
 } from "@core/ast/folder-model";
+import type { FolioNoteFile } from "@core/folionote";
 import type {
   BeatNode,
   NarrativeProjectAST,
@@ -19,8 +22,13 @@ import {
   insertBeatsAtAnchor,
 } from "@core/beat-mutations";
 import type { LintDiagnostic, ProjectSchema } from "@core/ast/schema-contract";
-import type { RepositorySession } from "@core/ports/repository-driver.port";
+import type {
+  BranchInfo,
+  RepositorySession,
+} from "@core/ports/repository-driver.port";
+import { isAuthExpiredError } from "@core/ports/repository-driver.port";
 import { driverRegistry } from "@core/registry/driver-registry";
+import { mergeProjectThreeWay } from "@core/merge/three-way-cst-merge";
 import {
   requestCookieLogout,
   setCookieSessionActive,
@@ -48,6 +56,7 @@ import {
   collectDraftTexts,
 } from "./studio/topbar/publish-baseline";
 import { buildWorkspaceChangesIndex } from "./studio/utils/workspace-changes";
+import { buildFilesFromPull } from "./studio/utils/workspace-pull";
 import { isEditableTarget } from "./studio/utils/is-editable-target";
 import type { TeleportTarget } from "./studio/topbar/ChangesPopover";
 import { DebugDiffWorkspace } from "./studio/debug/DebugDiffWorkspace";
@@ -240,6 +249,12 @@ export function App() {
   const [publishOpen, setPublishOpen] = useState(false);
   const [featuresOpen, setFeaturesOpen] = useState(false);
   const [branchProtected, setBranchProtected] = useState(false);
+  // — GitHub branch/sync clarity state (branch picker + drift + pull/switch) —
+  const [branches, setBranches] = useState<BranchInfo[]>([]);
+  const [branchesLoading, setBranchesLoading] = useState(false);
+  const [branchesError, setBranchesError] = useState<string | null>(null);
+  const [remoteAhead, setRemoteAhead] = useState(false);
+  const [syncBusy, setSyncBusy] = useState(false);
   const [viewMode, setViewMode] = useState<"diagram" | "debug" | "split">("diagram");
   const [previewWidthPx, setPreviewWidthPx] = useState(460);
   const [isResizingPreview, setIsResizingPreview] = useState(false);
@@ -1017,7 +1032,7 @@ export function App() {
     (fileId: string) => {
       const source = projectRef.current;
       const target = source?.files[fileId];
-      if (!target || target.baselineText === undefined) {
+      if (!target || (target.baselineText === undefined && !target.pendingDelete)) {
         return;
       }
       // Revert is now RECOVERABLE instead of history-wiping: push the
@@ -1049,13 +1064,442 @@ export function App() {
           ...prev,
           files: {
             ...prev.files,
-            [fileId]: { ...rebased, baselineText: current.baselineText },
+            [fileId]: {
+              ...rebased,
+              baselineText: current.baselineText,
+              // Reverting a soft-deleted script is "undo delete".
+              pendingDelete: false,
+            },
           },
         };
       });
     },
     [recordSnapshot]
   );
+
+  /**
+   * Sidebar file management. Renames keep the file open (the fileId never
+   * changes; only fileName/repoPath move); deletes ride the `pendingDelete`
+   * contract so ChangesPopover + push stay honest, with a graceful canvas
+   * fallback when the active script is the one removed.
+   */
+  const handleRenameFile = useCallback((fileId: string, newName: string) => {
+    setProject((p) => {
+      if (!p) return p;
+      try {
+        return renameScriptFile(p, fileId, newName);
+      } catch {
+        // Sidebar validates first; a race (e.g. same name twice fast) no-ops.
+        return p;
+      }
+    });
+  }, []);
+
+  const handleDeleteFile = useCallback(
+    (fileId: string) => {
+      let next: NarrativeProjectAST | null = null;
+      setProject((p) => {
+        if (!p) return p;
+        try {
+          next = deleteScriptFile(p, fileId);
+          return next;
+        } catch {
+          return p;
+        }
+      });
+      setActiveFileId((current) => {
+        if (current !== fileId) return current;
+        const survivors = Object.values(next?.files ?? {})
+          .filter((f) => !f.pendingDelete)
+          .sort((a, b) => a.repoPath.localeCompare(b.repoPath));
+        return survivors[0]?.fileId ?? null;
+      });
+    },
+    []
+  );
+
+  const handleDeleteFolder = useCallback(
+    (folderId: string, mode: "move-to-default" | "delete-files") => {
+      let next: NarrativeProjectAST | null = null;
+      setProject((p) => {
+        if (!p) return p;
+        try {
+          next = deleteCustomFolder(p, folderId, mode);
+          return next;
+        } catch {
+          return p;
+        }
+      });
+      if (mode !== "delete-files") return;
+      setActiveFileId((current) => {
+        if (!current) return current;
+        const state = next ?? projectRef.current;
+        if (!state) return current;
+        const active = state.files[current];
+        // Active file died with the folder → jump to the next live script.
+        if (!active || active.pendingDelete) {
+          const survivors = Object.values(state.files)
+            .filter((f) => !f.pendingDelete)
+            .sort((a, b) => a.repoPath.localeCompare(b.repoPath));
+          return survivors[0]?.fileId ?? null;
+        }
+        return current;
+      });
+    },
+    []
+  );
+
+  /** Sticky-note edits from the whiteboard persist onto the script record. */
+  const handleFolioNotesChange = useCallback(
+    (fileId: string, notes: FolioNoteFile) => {
+      setProject((p) => {
+        if (!p) return p;
+        const current = p.files[fileId];
+        if (!current) return p;
+        return {
+          ...p,
+          files: { ...p.files, [fileId]: { ...current, folioNotes: notes } },
+        };
+      });
+    },
+    []
+  );
+
+  // ── GitHub branch & sync clarity ───────────────────────────────────────────
+  // All network work funnels through the repository driver port (the octokit
+  // driver owns auth + endpoints); these handlers only sequence state so the
+  // TopBar can always state WHICH branch is active and WHAT is pending.
+
+  const plainGitHubError = (err: unknown): string =>
+    err instanceof Error ? err.message : String(err);
+
+  const refreshBranches = useCallback(async () => {
+    if (!session) return;
+    setBranchesLoading(true);
+    setBranchesError(null);
+    try {
+      const list = await driverRegistry.getActiveRepository().listBranches(session);
+      setBranches(list);
+    } catch (err) {
+      if (isAuthExpiredError(err)) {
+        setBranchesError("GitHub session expired — reconnect, then reopen the branch picker.");
+        setAuthExpiredNotice(true);
+      } else {
+        setBranchesError(`Could not load branches: ${plainGitHubError(err)}`);
+      }
+    } finally {
+      setBranchesLoading(false);
+    }
+  }, [session]);
+
+  const checkDrift = useCallback(async () => {
+    const source = projectRef.current;
+    if (!session || !source?.baseCommitSha) {
+      setRemoteAhead(false);
+      return;
+    }
+    try {
+      const status = await driverRegistry
+        .getActiveRepository()
+        .checkUpstreamDrift(session, source.baseCommitSha);
+      setRemoteAhead(status.hasDrift);
+    } catch {
+      // Drift probing is advisory: never block or nag on a failed check.
+      setRemoteAhead(false);
+    }
+  }, [session]);
+
+  useEffect(() => {
+    if (!session) {
+      setBranches([]);
+      setRemoteAhead(false);
+      return;
+    }
+    void refreshBranches();
+    void checkDrift();
+  }, [session, refreshBranches, checkDrift]);
+
+  // Re-probe after anything that moves either side of the baseline.
+  useEffect(() => {
+    if (!session) return;
+    void checkDrift();
+  }, [session, project?.branch, project?.baseCommitSha, checkDrift]);
+
+  // Light background poll so “Remote updates available” appears while a
+  // writer leaves the tab open for a long session.
+  useEffect(() => {
+    if (!session) return;
+    const timer = window.setInterval(() => void checkDrift(), 90_000);
+    return () => window.clearInterval(timer);
+  }, [session, checkDrift]);
+
+  /** Re-pull the tracked branch. Local drafts are DISCARDED (UI guards it). */
+  const handlePullLatest = useCallback(async () => {
+    const source = projectRef.current;
+    if (!session || !source) return;
+    setSyncBusy(true);
+    try {
+      const driver = driverRegistry.getActiveRepository();
+      const pulled = await driver.pullWorkspace(session, source.targetDialogueDir);
+      const files = buildFilesFromPull(driverRegistry.getActiveDialect(), pulled);
+      const alreadyUpToDate = pulled.baseCommitSha === source.baseCommitSha;
+      clearAllHistory();
+      setProject((prev) =>
+        prev
+          ? {
+              ...prev,
+              baseCommitSha: pulled.baseCommitSha,
+              folders: pulled.folders,
+              files,
+              metadataFiles: pulled.metadataFiles,
+            }
+          : prev
+      );
+      setRemoteAhead(false);
+      notify({
+        kind: "info",
+        title: alreadyUpToDate
+          ? `Already up to date with ${session.branch}`
+          : `Pulled latest from ${session.branch}`,
+        detail: alreadyUpToDate
+          ? "No new commits on the remote."
+          : `${pulled.files.length} file(s) refreshed from GitHub.`,
+      });
+    } catch (err) {
+      if (isAuthExpiredError(err)) {
+        setAuthExpiredNotice(true);
+        notify({
+          kind: "warning",
+          title: "Pull failed — GitHub session expired",
+          detail: "Nothing was changed locally. Reconnect, then try again.",
+        });
+      } else {
+        notify({
+          kind: "warning",
+          title: `Pull from ${session.branch} failed`,
+          detail: `${plainGitHubError(err)} · your workspace is unchanged.`,
+        });
+      }
+    } finally {
+      setSyncBusy(false);
+    }
+  }, [session, clearAllHistory, notify]);
+
+  /**
+   * Pull that KEEPS unpublished drafts: re-parses each file's synced baseline,
+   * then folds GitHub's newest commits into the live drafts with the tested
+   * CST-aware 3-way merger. Any true line conflict aborts the write entirely
+   * — the workspace is never half-merged.
+   */
+  const handleMergePull = useCallback(async () => {
+    const source = projectRef.current;
+    if (!session || !source) return;
+    setSyncBusy(true);
+    try {
+      const driver = driverRegistry.getActiveRepository();
+      const dialect = driverRegistry.getActiveDialect();
+      const pulled = await driver.pullWorkspace(session, source.targetDialogueDir);
+      const remoteFiles = buildFilesFromPull(dialect, pulled);
+      const baseFiles: NarrativeProjectAST["files"] = {};
+      const slugById = new Map(source.folders.map((f) => [f.id, f.slug]));
+      for (const [id, file] of Object.entries(source.files)) {
+        if (file.baselineText === undefined) continue; // locally created: no base
+        baseFiles[id] = dialect.parseFile({
+          fileId: id,
+          folderId: file.folderId,
+          folderSlug: slugById.get(file.folderId) ?? "",
+          fileName: file.fileName,
+          repoPath: file.repoPath,
+          baseBlobSha: file.baseBlobSha,
+          rawText: file.baselineText,
+        });
+      }
+      const merge = mergeProjectThreeWay(
+        { ...source, files: baseFiles },
+        { ...source, files: remoteFiles, baseCommitSha: pulled.baseCommitSha },
+        source
+      );
+      if (merge.conflicts.length > 0) {
+        const where = merge.conflicts
+          .slice(0, 3)
+          .map((c) => c.filePath.split("/").pop() ?? c.filePath)
+          .join(", ");
+        notify({
+          kind: "warning",
+          title: `Merge stopped — ${merge.conflicts.length} conflicting line${
+            merge.conflicts.length === 1 ? "" : "s"
+          }`,
+          detail: `Nothing was changed locally. Both you and GitHub edited: ${where}${
+            merge.conflicts.length > 3 ? "…" : ""
+          }. Push your version, or use “Discard & Pull”.`,
+        });
+        return;
+      }
+      clearAllHistory();
+      setProject((prev) =>
+        prev
+          ? {
+              ...prev,
+              baseCommitSha: pulled.baseCommitSha,
+              folders: pulled.folders,
+              metadataFiles: pulled.metadataFiles,
+              files: merge.mergedFiles,
+            }
+          : prev
+      );
+      setRemoteAhead(false);
+      notify({
+        kind: "info",
+        title: `Merged ${session.branch} — your ${editedCount} local ${
+          editedCount === 1 ? "edit" : "edits"
+        } kept`,
+        detail:
+          merge.autoRebasedPaths.length > 0
+            ? `${merge.autoRebasedPaths.length} upstream change${
+                merge.autoRebasedPaths.length === 1 ? "" : "s"
+              } folded in · nothing lost.`
+            : "Remote had no new content for your files.",
+      });
+    } catch (err) {
+      if (isAuthExpiredError(err)) {
+        setAuthExpiredNotice(true);
+        notify({
+          kind: "warning",
+          title: "Merge failed — GitHub session expired",
+          detail: "Nothing was changed locally. Reconnect, then try again.",
+        });
+      } else {
+        notify({
+          kind: "warning",
+          title: "Merge & Pull failed",
+          detail: `${plainGitHubError(err)} · your workspace is unchanged.`,
+        });
+      }
+    } finally {
+      setSyncBusy(false);
+    }
+  }, [session, editedCount, clearAllHistory, notify]);
+
+  /** Switch the whole workspace to another remote branch (re-pull). */
+  const handleSwitchBranch = useCallback(
+    async (branchName: string) => {
+      const source = projectRef.current;
+      if (!session || !source || branchName === source.branch) return;
+      const previousBranch = source.branch;
+      setSyncBusy(true);
+      try {
+        const driver = driverRegistry.getActiveRepository();
+        const nextSession: RepositorySession = { ...session, branch: branchName };
+        const pulled = await driver.pullWorkspace(
+          nextSession,
+          source.targetDialogueDir
+        );
+        const files = buildFilesFromPull(driverRegistry.getActiveDialect(), pulled);
+        clearAllHistory();
+        setProject((prev) =>
+          prev
+            ? {
+                ...prev,
+                branch: branchName,
+                baseCommitSha: pulled.baseCommitSha,
+                folders: pulled.folders,
+                files,
+                metadataFiles: pulled.metadataFiles,
+              }
+            : prev
+        );
+        setSession(nextSession);
+        setRemoteAhead(false);
+        setActiveFileId((prev) => (prev && files[prev] ? prev : Object.keys(files)[0] ?? null));
+        const params = new URLSearchParams(window.location.search);
+        params.set("branch", branchName);
+        window.history.replaceState(
+          null,
+          "",
+          `${window.location.pathname}?${params.toString()}`
+        );
+        notify({
+          kind: "info",
+          title: `Switched to branch ${branchName}`,
+          detail: `${pulled.files.length} file(s) pulled from ${session.owner}/${session.repo}.`,
+        });
+      } catch (err) {
+        if (isAuthExpiredError(err)) {
+          setAuthExpiredNotice(true);
+          notify({
+            kind: "warning",
+            title: "Branch switch failed — GitHub session expired",
+            detail: `Still on ${previousBranch}. Reconnect and try again.`,
+          });
+        } else {
+          notify({
+            kind: "warning",
+            title: `Could not switch to ${branchName}`,
+            detail: `${plainGitHubError(err)} · you stayed on ${previousBranch}.`,
+          });
+        }
+      } finally {
+        setSyncBusy(false);
+      }
+    },
+    [session, clearAllHistory, notify]
+  );
+
+  /**
+   * Create a remote branch from the CURRENT one and retarget the studio at it.
+   * No re-pull happens: the new ref points at the same commit the workspace is
+   * already baselined on, so unpublished drafts literally “come with you”.
+   */
+  const handleCreateBranch = useCallback(
+    async (name: string) => {
+      const source = projectRef.current;
+      if (!session || !source) return;
+      const baseBranch = source.branch;
+      setSyncBusy(true);
+      try {
+        const driver = driverRegistry.getActiveRepository();
+        const info = await driver.createBranch(session, name, baseBranch);
+        setProject((prev) => (prev ? { ...prev, branch: info.name } : prev));
+        setSession({ ...session, branch: info.name });
+        setBranches((prev) =>
+          prev.some((b) => b.name === info.name) ? prev : [...prev, info]
+        );
+        const params = new URLSearchParams(window.location.search);
+        params.set("branch", info.name);
+        window.history.replaceState(
+          null,
+          "",
+          `${window.location.pathname}?${params.toString()}`
+        );
+        notify({
+          kind: "info",
+          title: `Created & switched to ${info.name}`,
+          detail: `Started from ${baseBranch} · your unpublished changes came with you.`,
+        });
+      } catch (err) {
+        if (isAuthExpiredError(err)) {
+          setAuthExpiredNotice(true);
+          notify({
+            kind: "warning",
+            title: "Could not create branch — GitHub session expired",
+            detail: `Reconnect, then reopen the branch picker.`,
+          });
+        } else {
+          notify({
+            kind: "warning",
+            title: `Could not create ${name}`,
+            detail: `${plainGitHubError(err)} · you stayed on ${baseBranch}.`,
+          });
+        }
+      } finally {
+        setSyncBusy(false);
+      }
+    },
+    [session, notify]
+  );
+
+  const defaultBranch =
+    branches.find((b) => b.isDefault)?.name ?? project?.branch ?? "main";
 
   /**
    * Applies a linter quick-fix. Currently DM103 (implicit fall-through) → appends
@@ -1161,6 +1605,20 @@ export function App() {
                   })();
                 }}
                 onOpenFeatures={() => setFeaturesOpen(true)}
+                defaultBranch={defaultBranch}
+                branches={branches}
+                branchesLoading={branchesLoading}
+                branchesError={branchesError}
+                remoteAhead={remoteAhead}
+                syncBusy={syncBusy}
+                onListBranches={() => {
+                  void refreshBranches();
+                  void checkDrift();
+                }}
+                onSwitchBranch={(target) => void handleSwitchBranch(target)}
+                onCreateBranch={(name) => void handleCreateBranch(name)}
+                onPullLatest={() => void handlePullLatest()}
+                onMergePull={() => void handleMergePull()}
                 onPublishClick={() => setPublishOpen(true)}
                 onDisconnect={() => {
                   // Audit item 27: disconnecting wipes the in-memory project;
@@ -1224,18 +1682,29 @@ export function App() {
                   isOpen={sidebarOpen}
                   folders={project.folders}
                   files={project.files}
+                  project={project}
                   activeFileId={activeFileId}
                   schema={schema}
+                  githubConnected={!!session}
                   onSelectFile={setActiveFileId}
                   onCreateFolder={(name) =>
-                    setProject((p) => (p ? createCustomFolder(p, name) : p))
+                    setProject((p) => {
+                      if (!p) return p;
+                      try {
+                        return createCustomFolder(p, name);
+                      } catch {
+                        // Slug collision / invalid name: sidebar pre-validates,
+                        // a race here must never crash the workspace.
+                        return p;
+                      }
+                    })
                   }
                   onRenameFolder={(id, name) =>
                     setProject((p) => (p ? renameCustomFolder(p, id, name) : p))
                   }
-                  onDeleteFolder={(id, mode) =>
-                    setProject((p) => (p ? deleteCustomFolder(p, id, mode) : p))
-                  }
+                  onDeleteFolder={handleDeleteFolder}
+                  onRenameFile={handleRenameFile}
+                  onDeleteFile={handleDeleteFile}
                   onMoveFile={(fileId, targetFolderId) =>
                     setProject((p) =>
                       p ? moveFileToFolder(p, fileId, targetFolderId) : p
@@ -1275,6 +1744,7 @@ export function App() {
                 {(viewMode === "diagram" || viewMode === "split") && (
                   <WhiteboardCanvas
                     activeFile={activeFile}
+                    onFolioNotesChange={handleFolioNotesChange}
                     reflectedFunctions={schema.apiContract?.functions ?? []}
                     stateSingletons={schema.apiContract?.singletons ?? []}
                     beatActions={beatActions}
@@ -1443,6 +1913,16 @@ export function App() {
                 onClose={() => setPublishOpen(false)}
                 onPublished={(result) => {
                   setAuthExpiredNotice(false);
+                  setRemoteAhead(false);
+                  notify({
+                    kind: "info",
+                    title: result.pullRequestUrl
+                      ? `PR opened from ${result.branch ?? project.branch} · commit ${result.newCommitSha.slice(0, 7)}`
+                      : `Pushed to ${result.branch ?? project.branch} · commit ${result.newCommitSha.slice(0, 7)}`,
+                    detail: `${result.committedPaths.length} file(s) committed${
+                      result.pullRequestUrl ? ` · ${result.pullRequestUrl}` : ""
+                    }`,
+                  });
                   // The published AST is the new baseline; old undo steps would
                   // resurrect already-committed drafts against it.
                   clearAllHistory();
@@ -1455,15 +1935,16 @@ export function App() {
                     );
                   });
                 }}
-                onMergeCompleted={(result) =>
+                onMergeCompleted={(result) => {
                   setProject((prev) => {
                     // Only advance the recorded base when the merge landed on the
                     // branch the studio is actually tracking.
                     if (!prev || result.baseBranch !== prev.branch) return prev;
                     if (!result.mergeCommitSha) return prev;
                     return { ...prev, baseCommitSha: result.mergeCommitSha };
-                  })
-                }
+                  });
+                  void checkDrift();
+                }}
               />
 
               <FeaturesTutorialPage

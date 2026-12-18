@@ -89,13 +89,20 @@ export interface WhiteboardActions {
   /** Discard one ephemeral staged card (undoable). */
   removeStagedNode: (stagedId: string) => void;
   /** Removes ONLY the jump/terminal link a canvas wire represents. */
-  disconnectWire: (edgeId: string) => void;
-  /** Splits a multi-row dialogue card at a row boundary and flashes the lower card. */
+  disconnectWire: (edgeId: string) => void;  /** Splits a multi-row dialogue card at a row boundary and flashes the lower card. */
   splitCardAtRow: (
     anchorBeatUid: string,
     splitAfterRowIndex: number,
     lowerFirstBeatUid: string
   ) => void;
+
+  /* ------------------------------ sticky notes ------------------------------ */
+  /** Edits a sticky note's text (persisted to the `.folionote` sidecar only). */
+  setStickyNoteText: (stickyNodeId: string, text: string) => void;
+  /** Removes a sticky note; its sidecar entry dies with it. */
+  removeStickyNote: (stickyNodeId: string) => void;
+  /** Cycles the note through the shared palette; stored as `color` in JSON. */
+  cycleStickyNoteColor: (stickyNodeId: string) => void;
 
   /* -------------------------------- history -------------------------------- */
 

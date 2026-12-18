@@ -5,20 +5,20 @@
  * Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z and Ctrl+Y stay in lockstep with the canvas AND
  * the live `.dialogue` split-diff, the disabled states track the stacks, a
  * typing burst collapses into one undo step, and stepping all the way back
- * restores the exact initial AST ("Synced ✓", VERBATIM diff).
+ * restores the exact initial AST ("Up to date ✓", VERBATIM diff).
  */
 import { expect, test, type Page } from "@playwright/test";
 
 async function enterSandbox(page: Page) {
   await page.goto("/");
   await page.getByRole("button", { name: /Try Offline Sandbox/i }).click();
-  await expect(page.getByRole("button", { name: /Publish/i })).toBeVisible();
+  await expect(page.getByTestId("mss-publish-button")).toBeVisible();
 }
 
 const undoBtn = (page: Page) => page.getByTestId("mss-undo");
 const redoBtn = (page: Page) => page.getByTestId("mss-redo");
-const syncedBadge = (page: Page) => page.getByText("Synced ✓");
-const editedBadge = (page: Page) => page.getByText(/1 edited/);
+const syncedBadge = (page: Page) => page.getByText("Up to date ✓");
+const editedBadge = (page: Page) => page.getByText(/1 unpublished/);
 
 test.describe("Studio undo/redo history", () => {
   test("UR-01: buttons + chords step authoring edits and the diff reverts to synced", async ({
@@ -158,7 +158,7 @@ test.describe("Studio undo/redo history", () => {
       .click();
     await expect(rows).toHaveCount(rowsBefore + 1);
 
-    await page.getByRole("button", { name: /Publish to GitHub/i }).click();
+    await page.getByTestId("mss-publish-button").click();
     await expect(page.getByTestId("mss-publish-confirm")).toBeVisible();
 
     // Chords hit while the modal is open: state must not move.

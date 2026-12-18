@@ -48,8 +48,54 @@ export interface PulledWorkspace {
   folders: ScriptFolder[];
   files: PulledScriptBlob[];
   metadataFiles: Record<string, string>;
+  /**
+   * Raw `.folionote` sidecar JSON keyed by the annotated script's repo path.
+   * Absent/empty when the repository has no sticky notes yet.
+   */
+  folioNotes?: Record<string, string>;
   allRepoPaths: string[];
 }
+
+/**
+ * Real-time milestone emitted while `pullWorkspace` runs. Drives the onboarding
+ * Pull Activity Console; every field is derived from ACTUAL GitHub calls, so
+ * progress is never faked (`total` is only known once the tree has arrived).
+ */
+export interface PullProgressEvent {
+  step: "auth" | "branch" | "tree" | "fetch" | "parse" | "done" | "error";
+  message: string;
+  current?: number;
+  total?: number;
+  /** e.g. the repo path of the file being downloaded. */
+  detail?: string;
+  timestamp: number;
+}
+
+/**
+ * Live milestones emitted by the push pipeline. Like the pull console, every
+ * line maps to a real GitHub API step that just completed; `total` is known
+ * up-front (the mutation list), so push progress is always determinate.
+ */
+export interface PushProgressEvent {
+  step:
+    | "scope"
+    | "base"
+    | "blob"
+    | "tree"
+    | "commit"
+    | "ref"
+    | "pr"
+    | "done"
+    | "error";
+  message: string;
+  current?: number;
+  total?: number;
+  detail?: string;
+  timestamp: number;
+}
+
+/** Any console line, pull or push (the drawer renders both). */
+export type ActivityEvent = PullProgressEvent | PushProgressEvent;
 
 export interface UpstreamDriftStatus {
   baseCommitSha: string;
@@ -63,6 +109,11 @@ export interface RepoFileUpsert {
   repoPath: string;
   content: string;
   isGitkeep?: boolean;
+  /**
+   * Previous repo path when the file was renamed in the sidebar. The push
+   * driver moves the `.dialogue.uid` sidecar and never leaves a ghost copy.
+   */
+  oldRepoPath?: string;
 }
 
 export interface RepoFileDelete {
@@ -226,7 +277,8 @@ export interface RepositoryDriver {
 
   pullWorkspace(
     session: RepositorySession,
-    targetDialogueDir: string
+    targetDialogueDir: string,
+    onProgress?: (event: PullProgressEvent) => void
   ): Promise<PulledWorkspace>;
 
   checkUpstreamDrift(
@@ -262,7 +314,8 @@ export interface RepositoryDriver {
   pushToBranch(
     session: RepositorySession,
     branch: string,
-    request: Omit<PushBatchRequest, "mode" | "prTitle" | "prBody">
+    request: Omit<PushBatchRequest, "mode" | "prTitle" | "prBody">,
+    onProgress?: (event: PushProgressEvent) => void
   ): Promise<PushBatchResult>;
 
   /** Opens a PR (`POST /repos/{owner}/{repo}/pulls`) and returns its number + URL. */

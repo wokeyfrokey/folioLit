@@ -30,6 +30,7 @@ import {
   TAP_DETENT,
 } from "../../ui/motion-tokens";
 import { useWhiteboardActions } from "../WhiteboardActionsContext";
+import { useFunctionDragActive } from "../function-dock/function-drag-broadcast";
 import { SocketTargetHandle } from "./SocketTargetHandle";
 import type { StudioNode } from "./node-types";
 import {
@@ -553,6 +554,9 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
     null
   );
   const [dividerHint, setDividerHint] = useState<string | null>(null);
+  // While a ƒ pill is mid-drag, every divider grows an invisible ±12px
+  // magnetic band so the gap between two lines is hard to miss.
+  const fnDrag = useFunctionDragActive();
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   const beatUid = data.beatUid ?? id;
@@ -668,7 +672,14 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
                     e.dataTransfer.dropEffect = "copy";
                     setDividerHint(row.uid);
                   }}
-                  onDragLeave={() => setDividerHint(null)}
+                  onDragLeave={(e) => {
+                    // Crossing into a child (the hint pill, the expanded
+                    // hitbox) must not flicker the armed band off.
+                    if (e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      return;
+                    }
+                    setDividerHint(null);
+                  }}
                   onDrop={(e) => onDividerDrop(rows[index - 1]!.uid, e)}
                   animate={{ height: dividerHint === row.uid ? 26 : 16 }}
                   transition={SPRING_GENTLE}
@@ -676,6 +687,14 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
                     dividerHint === row.uid ? "mss-divider-breathing" : ""
                   }`}
                 >
+                  {/* Invisible magnetic band, only live during pill drags. */}
+                  {fnDrag && (
+                    <span
+                      aria-hidden
+                      data-testid="mss-divider-hitbox"
+                      className="absolute -inset-y-3 left-0 right-0"
+                    />
+                  )}
                   <span
                     className="block w-full border-t border-dashed"
                     style={{
