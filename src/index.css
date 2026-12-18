@@ -193,6 +193,96 @@
   animation: mss-divider-breathe 1200ms ease-in-out infinite;
 }
 
+/* ==========================================================================
+ * BBCODE PREVIEW — CSS approximations of Godot RichTextLabel text effects.
+ * The per-character `animation-delay` is set inline by the preview popover;
+ * continuous motion is gated behind `prefers-reduced-motion: no-preference`.
+ * ========================================================================== */
+@keyframes bbcode-wave {
+  0%,
+  100% {
+    transform: translateY(-0.18em);
+  }
+  50% {
+    transform: translateY(0.18em);
+  }
+}
+@keyframes bbcode-shake {
+  0% {
+    transform: translate(0, 0);
+  }
+  25% {
+    transform: translate(0.06em, -0.05em);
+  }
+  50% {
+    transform: translate(-0.05em, 0.05em);
+  }
+  75% {
+    transform: translate(0.05em, 0.04em);
+  }
+  100% {
+    transform: translate(-0.04em, 0);
+  }
+}
+@keyframes bbcode-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@keyframes bbcode-tornado {
+  0% {
+    transform: translate(0, 0) rotate(0deg);
+  }
+  25% {
+    transform: translate(0.12em, -0.06em) rotate(90deg);
+  }
+  50% {
+    transform: translate(0, 0.12em) rotate(180deg);
+  }
+  75% {
+    transform: translate(-0.12em, -0.06em) rotate(270deg);
+  }
+  100% {
+    transform: translate(0, 0) rotate(360deg);
+  }
+}
+@keyframes bbcode-rainbow {
+  0% {
+    filter: hue-rotate(0deg);
+  }
+  100% {
+    filter: hue-rotate(360deg);
+  }
+}
+
+.mss-bbcode-char {
+  display: inline-block;
+  will-change: transform, opacity, filter;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mss-bbcode-wave {
+    animation: bbcode-wave 900ms ease-in-out infinite;
+  }
+  .mss-bbcode-shake {
+    animation: bbcode-shake 220ms steps(1, end) infinite;
+  }
+  .mss-bbcode-pulse {
+    animation: bbcode-pulse 1200ms ease-in-out infinite;
+  }
+  .mss-bbcode-tornado {
+    animation: bbcode-tornado 1400ms linear infinite;
+  }
+  .mss-bbcode-rainbow {
+    color: #f43f5e;
+    animation: bbcode-rainbow 2000ms linear infinite;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mss-arrival-ring,
   .mss-socket-beacon,

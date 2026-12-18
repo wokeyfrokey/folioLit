@@ -42,6 +42,8 @@ import {
   useCommitOnLeave,
 } from "./inline-editors";
 import { narrationReparseRisk } from "../../utils/narration-safety";
+import { hasBBCode } from "@drivers/dialects/godot-nathan-hoad/bbcode-utils";
+import { RichTextPreviewPopover } from "./RichTextPreviewPopover";
 
 /** A single-line card without `data.beats` still renders through one row. */
 function rowFromLegacyData(data: StudioNode["data"]): DialogueBeatRow {
@@ -126,8 +128,22 @@ const DialogueRow = React.memo(function DialogueRow({
     remaining.trimEnd().length > 0 &&
     remaining.slice(caret.start).trimStart().length > 0;
 
+  // BBCode preview/toolbar popover: opens above the canvas, edits flow through
+  // the same editDialogue mutation the textarea uses (live diff + undo included).
+  const [bbcodeAnchor, setBbcodeAnchor] = useState<DOMRect | null>(null);
+  const applyLineText = (next: string, selStart: number, selEnd: number) => {
+    mutations.editDialogue(row.uid, { text: next });
+    setCaret({ start: selStart, end: selEnd });
+  };
+  const openBBCode = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    // Commit any in-progress typing first so the popover previews AST text.
+    body.flush();
+    setBbcodeAnchor(e.currentTarget.getBoundingClientRect());
+  };
+
   const runSplit = (start: number, end: number) => {
-    // Flush any uncommitted typing first so the offsets land on the AST text…
     body.flush();
     setCaret(null);
     // …then defer the split one macrotask: React commits the flushed file to
@@ -247,15 +263,60 @@ const DialogueRow = React.memo(function DialogueRow({
         )}
       </div>
 
-      <InlineProse
-        field={body}
-        rows={rows}
-        ariaLabel="Dialogue prose"
-        testId="mss-inline-prose"
-        placeholder="What is said…"
-        onSelectionChange={(start, end) => setCaret({ start, end })}
-        onShiftEnter={(start, end) => runSplit(start, end)}
-      />
+      <div className="flex items-start gap-1">
+        <m.button
+          type="button"
+          aria-label="Rich text & BBCode effects"
+          title="Rich text & BBCode effects"
+          data-testid="mss-bbcode-trigger"
+          onMouseDown={(e) => {
+            // Never steal the caret from the prose textarea.
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onClick={openBBCode}
+          whileHover={HOVER_LIFT}
+          whileTap={TAP_DETENT}
+          transition={SPRING_TACTILE}
+          className="mt-1 shrink-0 rounded border px-1 text-[10px] leading-4"
+          style={{
+            borderColor: "var(--mss-border)",
+            color: hasBBCode(body.value) ? "var(--mss-cta)" : "var(--mss-ink-muted)",
+            background: hasBBCode(body.value) ? "var(--accent-soft)" : "transparent",
+            position: "relative",
+          }}
+        >
+          ✦
+          {hasBBCode(body.value) && (
+            <span
+              aria-hidden
+              data-testid="mss-bbcode-active-dot"
+              className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full"
+              style={{ background: "var(--mss-cta)" }}
+            />
+          )}
+        </m.button>
+        <div className="min-w-0 flex-1">
+          <InlineProse
+            field={body}
+            rows={rows}
+            ariaLabel="Dialogue prose"
+            testId="mss-inline-prose"
+            placeholder="What is said…"
+            onSelectionChange={(start, end) => setCaret({ start, end })}
+            onShiftEnter={(start, end) => runSplit(start, end)}
+          />
+        </div>
+      </div>
+      {bbcodeAnchor && (
+        <RichTextPreviewPopover
+          text={body.value}
+          selection={caret ?? { start: 0, end: 0 }}
+          anchorRect={bbcodeAnchor}
+          onApply={applyLineText}
+          onClose={() => setBbcodeAnchor(null)}
+        />
+      )}
       {narrationColonRisk && (
         <div
           role="note"

@@ -16,6 +16,7 @@ import {
 } from "./gdscript-reflector";
 
 export * from "./dialogue-syntax";
+export * from "./bbcode-utils";
 export * from "./cst-parser";
 export * from "./cst-emitter";
 export * from "./dm-linter";
