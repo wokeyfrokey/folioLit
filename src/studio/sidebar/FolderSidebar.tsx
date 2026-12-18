@@ -8,6 +8,12 @@ import {
 } from "@core/ast/folder-model";
 import type { NarrativeProjectAST, ScriptFileAST } from "@core/ast/narrative-ast";
 import type { ProjectSchema } from "@core/ast/schema-contract";
+import {
+  characterNameTaken,
+  emptyCharacterRegistry,
+  normalizeCharacterName,
+  type CharacterRegistryFile,
+} from "@core/characters";
 import { SidebarConfirmDialog } from "./SidebarConfirmDialog";
 
 export interface FolderSidebarProps {
@@ -28,11 +34,40 @@ export interface FolderSidebarProps {
   onRenameFile: (fileId: string, newName: string) => void;
   onDeleteFile: (fileId: string) => void;
   onMoveFile?: (fileId: string, targetFolderId: string) => void;
+  /** Workspace cast (`characters.foliocast`); undefined = cast unsupported. */
+  characterRegistry?: CharacterRegistryFile;
+  onCastAdd: (name: string) => void;
+  /**
+   * Renames the cast entry; `updateScripts` additionally rewrites every
+   * matching dialogue-line speaker across the workspace (undoable per file).
+   */
+  onCastRename: (id: string, newName: string, updateScripts: boolean) => void;
+  onCastDelete: (id: string) => void;
+  /** Dialogue lines across all scripts currently using this speaker name. */
+  castUsage: (name: string) => number;
+  /**
+   * Story maps (`.foliomap`, v3.0.0 Narrative Architecture). Empty/undefined
+   * until the workspace has at least one map.
+   */
+  folioMaps?: Array<{ path: string; title: string; dirty: boolean; nodes: number }>;
+  activeMapPath?: string | null;
+  onOpenMap?: (path: string) => void;
+  /** Create a new map from a human name (slugified by App). */
+  onCreateMap?: (name: string) => void;
+  onDeleteMap?: (path: string) => void;
+  /**
+   * Set when a map's folder portal asks to reveal a folder here: path is the
+   * repo folder path, nonce re-fires the effect for repeat focuses.
+   */
+  folderFocus?: { path: string; nonce: number } | null;
 }
 
 type ConfirmState =
   | { kind: "file"; fileId: string; fileName: string }
   | { kind: "folder"; folderId: string; folderName: string; fileCount: number }
+  | { kind: "cast"; id: string; name: string; usages: number }
+  | { kind: "cast-rename"; id: string; from: string; to: string; usages: number }
+  | { kind: "map"; path: string; title: string; nodes: number }
   | null;
 
 export function FolderSidebar({
@@ -50,6 +85,17 @@ export function FolderSidebar({
   onRenameFile,
   onDeleteFile,
   onMoveFile,
+  characterRegistry,
+  onCastAdd,
+  onCastRename,
+  onCastDelete,
+  castUsage,
+  folioMaps,
+  activeMapPath,
+  onOpenMap,
+  onCreateMap,
+  onDeleteMap,
+  folderFocus,
 }: FolderSidebarProps) {
   const [search, setSearch] = useState("");
   const [showApiModal, setShowApiModal] = useState(false);
@@ -63,6 +109,37 @@ export function FolderSidebar({
   const [createValue, setCreateValue] = useState("");
   const [createError, setCreateError] = useState<string | null>(null);
   const createInputRef = useRef<HTMLInputElement | null>(null);
+  /* Characters section (workspace cast) state. */
+  const [castOpen, setCastOpen] = useState(false);
+  const [castDraft, setCastDraft] = useState("");
+  const [castError, setCastError] = useState<string | null>(null);
+  const [castRenamingId, setCastRenamingId] = useState<string | null>(null);
+
+  /* Story Maps section (`.foliomap`) state + folder-reveal focus. */
+  const [mapsOpen, setMapsOpen] = useState(true);
+  const [mapCreating, setMapCreating] = useState(false);
+  const [mapDraft, setMapDraft] = useState("");
+  const [mapError, setMapError] = useState<string | null>(null);
+  const [highlightedFolder, setHighlightedFolder] = useState<string | null>(null);
+  const folderListRef = useRef<HTMLDivElement | null>(null);
+  const dialogueDir = (project?.targetDialogueDir ?? "dialogue").replace(/\/+$/, "");
+  useEffect(() => {
+    if (!folderFocus) return;
+    const slug = folderFocus.path.slice(folderFocus.path.lastIndexOf("/") + 1);
+    const isDirect = !folderFocus.path.includes("/");
+    const key = isDirect ? "__default__" : slug;
+    const el = folderListRef.current?.querySelector<HTMLElement>(
+      `[data-folder-slug="${CSS.escape(key)}"]`
+    );
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      setHighlightedFolder(key);
+      const t = setTimeout(() => setHighlightedFolder(null), 1600);
+      return () => clearTimeout(t);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [folderFocus?.nonce]);
+  const [castRenameValue, setCastRenameValue] = useState("");
 
   useEffect(() => {
     if (creating && createInputRef.current) {
@@ -74,6 +151,39 @@ export function FolderSidebar({
     setCreating(null);
     setCreateValue("");
     setCreateError(null);
+  };
+
+  /* ---- Characters (workspace cast `characters.foliocast`) ---- */
+  const castFile = characterRegistry ?? emptyCharacterRegistry();
+  const submitCastAdd = () => {
+    const name = normalizeCharacterName(castDraft);
+    if (name === "") {
+      setCastError("Name can't be empty.");
+      return;
+    }
+    if (characterNameTaken(castFile, name)) {
+      setCastError(`${name} is already in the cast.`);
+      return;
+    }
+    onCastAdd(name);
+    setCastDraft("");
+    setCastError(null);
+  };
+  const finishCastRename = (id: string, fromName: string) => {
+    const to = normalizeCharacterName(castRenameValue);
+    setCastRenamingId(null);
+    if (to === "" || to === fromName) return;
+    if (characterNameTaken(castFile, to, id)) {
+      setCastError(`${to} is already in the cast.`);
+      return;
+    }
+    const usages = castUsage(fromName);
+    if (usages > 0) {
+      // Scripts reference speakers by text — ask before rewiring them.
+      setConfirm({ kind: "cast-rename", id, from: fromName, to, usages });
+    } else {
+      onCastRename(id, to, false);
+    }
   };
 
   const commitCreate = () => {
@@ -274,16 +384,22 @@ export function FolderSidebar({
         )}
       </div>
 
-      <div className="flex-1 overflow-y-auto p-2 space-y-2">
+      <div
+        ref={folderListRef}
+        className="flex-1 overflow-y-auto p-2 space-y-2"
+      >
         {folders.map((folder) => {
           const folderFiles = filteredFiles.filter((f) => f.folderId === folder.id);
           const isDefault = folder.id === DEFAULT_FOLDER_ID || folder.isDefault;
+          const folderKey = isDefault ? "__default__" : folder.slug;
+          const folderRepoPath = isDefault ? dialogueDir : `${dialogueDir}/${folder.slug}`;
 
           return (
             <div
               key={folder.id}
               className="space-y-1"
               data-testid="mss-folder-row"
+              data-folder-slug={folderKey}
               onDragOver={(e) => {
                 if (e.dataTransfer.types.includes("application/mss-file-id")) {
                   e.preventDefault();
@@ -298,7 +414,30 @@ export function FolderSidebar({
               }}
             >
               <div className="group flex items-center justify-between px-1.5 py-1 text-xs font-semibold">
-                <span className="truncate">
+                <span
+                  draggable
+                  title="Drag onto the story map to create a folder portal"
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData(
+                      "application/x-foliolit-scriptref",
+                      JSON.stringify({
+                        path: folderRepoPath,
+                        kind: "folder",
+                        label: isDefault ? "Default" : folder.name,
+                      })
+                    );
+                  }}
+                  className="truncate rounded px-0.5"
+                  style={
+                    highlightedFolder === folderKey
+                      ? {
+                          background:
+                            "color-mix(in srgb, var(--mss-cta) 18%, transparent)",
+                          outline: "1px solid var(--mss-cta)",
+                        }
+                      : undefined
+                  }
+                >
                   {isDefault ? "📁 Default" : `📂 ${folder.name}`}
                 </span>
                 <div className="flex items-center gap-1">
@@ -424,6 +563,15 @@ export function FolderSidebar({
                                 "application/mss-file-id",
                                 file.fileId
                               );
+                              // `.foliomap` canvas drop payload (v3.0.0).
+                              e.dataTransfer.setData(
+                                "application/x-foliolit-scriptref",
+                                JSON.stringify({
+                                  path: file.repoPath,
+                                  kind: "file",
+                                  label: file.fileName,
+                                })
+                              );
                             }}
                             onClick={() => onSelectFile(file.fileId)}
                             className="flex min-w-0 items-center gap-1 rounded-md px-2 py-1 text-left"
@@ -494,6 +642,311 @@ export function FolderSidebar({
           );
         })}
       </div>
+
+      {/* Characters: workspace-wide speaker cast, stored in `characters.foliocast`. */}
+      <div className="border-t" style={{ borderColor: "var(--mss-border)" }}>
+        <button
+          type="button"
+          aria-expanded={castOpen}
+          data-testid="mss-cast-toggle"
+          onClick={() => setCastOpen((v) => !v)}
+          className="flex w-full items-center gap-1.5 px-3 py-2 text-left text-[11px] font-bold uppercase tracking-wide"
+          style={{ color: "var(--mss-ink-muted)" }}
+        >
+          <span
+            aria-hidden
+            className={`inline-block text-[9px] transition-transform duration-150 ${
+              castOpen ? "rotate-90" : ""
+            }`}
+          >
+            ▶
+          </span>
+          Characters
+          <span
+            className="ml-auto rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+            style={{
+              background: "color-mix(in srgb, var(--mss-ink-muted) 14%, transparent)",
+            }}
+          >
+            {castFile.characters.length}
+          </span>
+        </button>
+        {castOpen && (
+          <div className="px-3 pb-2">
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                spellCheck={false}
+                aria-label="New character name"
+                data-testid="mss-cast-new-name"
+                placeholder="+ New character name"
+                value={castDraft}
+                onChange={(e) => {
+                  setCastDraft(e.target.value);
+                  setCastError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") submitCastAdd();
+                  if (e.key === "Escape") {
+                    setCastDraft("");
+                    setCastError(null);
+                  }
+                }}
+                className="min-w-0 flex-1 rounded-lg border bg-transparent px-2 py-1 text-xs outline-none focus:border-current"
+                style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink)" }}
+              />
+              <button
+                type="button"
+                data-testid="mss-cast-add"
+                disabled={castDraft.trim() === ""}
+                onClick={submitCastAdd}
+                className="rounded-lg border px-2 py-1 text-xs font-semibold disabled:opacity-40"
+                style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink)" }}
+              >
+                Add
+              </button>
+            </div>
+            {castError && (
+              <p
+                data-testid="mss-cast-error"
+                className="mt-1 text-[10px]"
+                style={{ color: "#E11D48" }}
+              >
+                {castError}
+              </p>
+            )}
+            <ul className="mt-1.5 space-y-0.5">
+              {castFile.characters.length === 0 && (
+                <li className="py-1 text-[10px]" style={{ color: "var(--mss-ink-muted)" }}>
+                  No cast yet — recurring speakers added here land in
+                  characters.foliocast on the next push.
+                </li>
+              )}
+              {castFile.characters.map((c) => {
+                const usages = castUsage(c.name);
+                return (
+                  <li
+                    key={c.id}
+                    data-testid="mss-cast-entry"
+                    className="group/cast flex items-center gap-1.5 rounded px-1 py-0.5 text-xs"
+                    style={{ color: "var(--mss-ink)" }}
+                  >
+                    {c.color && (
+                      <span
+                        aria-hidden
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ background: c.color }}
+                      />
+                    )}
+                    {castRenamingId === c.id ? (
+                      <input
+                        type="text"
+                        autoFocus
+                        spellCheck={false}
+                        aria-label={`Rename ${c.name}`}
+                        data-testid="mss-cast-rename-input"
+                        value={castRenameValue}
+                        onChange={(e) => setCastRenameValue(e.target.value)}
+                        onBlur={() => finishCastRename(c.id, c.name)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") finishCastRename(c.id, c.name);
+                          if (e.key === "Escape") setCastRenamingId(null);
+                        }}
+                        className="min-w-0 flex-1 rounded border bg-transparent px-1 py-0.5 text-xs outline-none"
+                        style={{ borderColor: "var(--mss-border)" }}
+                      />
+                    ) : (
+                      <>
+                        <span className="truncate font-medium">{c.name}</span>
+                        {usages > 0 && (
+                          <span
+                            className="shrink-0 text-[9px]"
+                            style={{ color: "var(--mss-ink-muted)" }}
+                            title={`${usages} dialogue line${
+                              usages === 1 ? "" : "s"
+                            } use this speaker`}
+                          >
+                            {usages}×
+                          </span>
+                        )}
+                        <span className="ml-auto flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/cast:opacity-100 group-focus-within/cast:opacity-100">
+                          <button
+                            type="button"
+                            title="Rename character"
+                            aria-label={`Rename ${c.name}`}
+                            data-testid="mss-cast-rename-btn"
+                            onClick={() => {
+                              setCastRenamingId(c.id);
+                              setCastRenameValue(c.name);
+                              setCastError(null);
+                            }}
+                            className="rounded px-1 text-[10px] hover:opacity-75"
+                            style={{ color: "var(--mss-ink-muted)" }}
+                          >
+                            ✎
+                          </button>
+                          <button
+                            type="button"
+                            title="Delete from cast"
+                            aria-label={`Delete ${c.name} from cast`}
+                            data-testid="mss-cast-delete"
+                            onClick={() =>
+                              setConfirm({
+                                kind: "cast",
+                                id: c.id,
+                                name: c.name,
+                                usages,
+                              })
+                            }
+                            className="rounded px-1 text-[10px] text-rose-500 hover:opacity-75"
+                          >
+                            🗑
+                          </button>
+                        </span>
+                      </>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
+      </div>
+
+      {/* Story Maps: `.foliomap` planning canvases (v3.0.0). */}
+      {(folioMaps && folioMaps.length > 0) || onCreateMap ? (
+        <div className="border-t" style={{ borderColor: "var(--mss-border)" }}>
+          <button
+            type="button"
+            aria-expanded={mapsOpen}
+            data-testid="mss-map-toggle"
+            onClick={() => setMapsOpen((o) => !o)}
+            className="flex w-full items-center justify-between px-2 py-1.5 text-[11px] font-bold uppercase tracking-wide"
+            style={{ color: "var(--mss-ink-muted)" }}
+          >
+            <span>Story Maps</span>
+            <span aria-hidden>{mapsOpen ? "▾" : "▸"}</span>
+          </button>
+          {mapsOpen && (
+            <div className="px-2 pb-1.5 space-y-1">
+              {folioMaps?.map((m) => {
+                const fileName = m.path.split("/").pop() ?? m.path;
+                const isActive = m.path === activeMapPath;
+                return (
+                  <div
+                    key={m.path}
+                    data-testid="mss-map-row"
+                    className="group flex items-center gap-1 rounded px-1.5 py-1 text-xs"
+                    style={{
+                      background: isActive
+                        ? "color-mix(in srgb, var(--mss-cta) 12%, transparent)"
+                        : undefined,
+                    }}
+                  >
+                    <button
+                      type="button"
+                      data-testid="mss-map-open"
+                      onClick={() => onOpenMap?.(m.path)}
+                      className="min-w-0 flex-1 truncate text-left font-medium"
+                      title={`${m.path}${m.dirty ? " (unsynced changes)" : ""}`}
+                    >
+                      🗺️ {m.title || fileName}
+                      {m.dirty && (
+                        <span
+                          data-testid="mss-map-dirty-dot"
+                          aria-label="unsynced map changes"
+                          className="ml-1 inline-block h-1.5 w-1.5 rounded-full align-middle"
+                          style={{ background: "var(--mss-warning, #d97706)" }}
+                        />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      title="Delete story map"
+                      aria-label={`Delete story map ${m.title || fileName}`}
+                      data-testid="mss-map-delete"
+                      onClick={() =>
+                        setConfirm({
+                          kind: "map",
+                          path: m.path,
+                          title: m.title || fileName,
+                          nodes: m.nodes,
+                        })
+                      }
+                      className="rounded px-1 text-[10px] text-rose-500 hover:opacity-75"
+                    >
+                      🗑
+                    </button>
+                  </div>
+                );
+              })}
+              {mapCreating ? (
+                <div>
+                  <input
+                    autoFocus
+                    data-testid="mss-map-name-input"
+                    aria-label="New story map name"
+                    value={mapDraft}
+                    onChange={(e) => {
+                      setMapDraft(e.target.value);
+                      setMapError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        const clean = mapDraft.trim();
+                        if (!clean) return;
+                        if (/^[^/\\:*?"<>|.]+$/.test(clean) === false) {
+                          setMapError("Use letters, numbers, spaces or - only.");
+                          return;
+                        }
+                        onCreateMap?.(clean);
+                        setMapCreating(false);
+                        setMapDraft("");
+                      }
+                      if (e.key === "Escape") {
+                        setMapCreating(false);
+                        setMapError(null);
+                      }
+                    }}
+                    placeholder="act-2 (no extension)"
+                    className="w-full rounded border px-1.5 py-0.5 text-xs outline-none"
+                    style={{
+                      background: "var(--mss-canvas-bg)",
+                      borderColor: mapError ? "#E11D48" : "var(--mss-border)",
+                    }}
+                  />
+                  {mapError && (
+                    <p
+                      data-testid="mss-map-create-error"
+                      className="mt-0.5 px-0.5 text-[10px] leading-snug"
+                      style={{ color: "#E11D48" }}
+                    >
+                      {mapError}
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="mss-map-create"
+                  onClick={() => {
+                    setMapCreating(true);
+                    setMapDraft("");
+                    setMapError(null);
+                  }}
+                  className="w-full rounded border border-dashed px-1.5 py-1 text-[11px] font-medium"
+                  style={{
+                    borderColor: "var(--mss-border)",
+                    color: "var(--mss-ink-muted)",
+                  }}
+                >
+                  + New map
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      ) : null}
 
       <div
         className="border-t p-2 space-y-1.5"
@@ -668,6 +1121,97 @@ export function FolderSidebar({
                   setConfirm(null);
                 }
           }
+        />
+      )}
+
+      {confirm?.kind === "map" && (
+        <SidebarConfirmDialog
+          title={`Delete story map "${confirm.title}"?`}
+          body={
+            <>
+              <p>
+                The {confirm.nodes} node{confirm.nodes === 1 ? "" : "s"} on
+                this planning map are removed. Your scripts, folders and
+                sticky notes are NOT touched.
+              </p>
+              <p style={{ color: "var(--mss-ink-muted)" }}>
+                On your next push, GitHub deletes {confirm.path}. Script text
+                is never affected — only the planning canvas goes away.
+              </p>
+            </>
+          }
+          confirmLabel="Delete map"
+          onCancel={() => setConfirm(null)}
+          onConfirm={() => {
+            onDeleteMap?.(confirm.path);
+            setConfirm(null);
+          }}
+        />
+      )}
+
+      {confirm?.kind === "cast" && (
+        <SidebarConfirmDialog
+          title={`Delete "${confirm.name}" from the cast?`}
+          body={
+            <>
+              <p>
+                The character is removed from characters.foliocast, so the
+                speaker dropdown will no longer suggest it.
+              </p>
+              <p>
+                {confirm.usages > 0
+                  ? `${confirm.usages} dialogue line${
+                      confirm.usages === 1 ? "" : "s"
+                    } in your scripts still ${
+                      confirm.usages === 1 ? "uses" : "use"
+                    } this speaker name — that text stays exactly as written.`
+                  : "No script lines use this speaker right now."}
+              </p>
+              <p style={{ color: "var(--mss-ink-muted)" }}>
+                Script text is never touched. On your next push, GitHub updates
+                the cast file.
+              </p>
+            </>
+          }
+          confirmLabel="Delete character"
+          onCancel={() => setConfirm(null)}
+          onConfirm={() => {
+            onCastDelete(confirm.id);
+            setConfirm(null);
+          }}
+        />
+      )}
+
+      {confirm?.kind === "cast-rename" && (
+        <SidebarConfirmDialog
+          title={`Rename "${confirm.from}" → "${confirm.to}"?`}
+          body={
+            <>
+              <p>
+                The cast entry is always renamed. You can also rewrite the
+                speaker label on the {confirm.usages} dialogue line
+                {confirm.usages === 1 ? "" : "s"} that currently use
+                “{confirm.from}”.
+              </p>
+              <p style={{ color: "var(--mss-ink-muted)" }}>
+                Updating scripts rewrites the matching lines right away; Ctrl+Z
+                restores each affected file.
+              </p>
+            </>
+          }
+          confirmLabel={`Rename in cast + ${confirm.usages} line${
+            confirm.usages === 1 ? "" : "s"
+          }`}
+          onCancel={() => setConfirm(null)}
+          onConfirm={() => {
+            onCastRename(confirm.id, confirm.to, true);
+            setConfirm(null);
+          }}
+          secondaryLabel="Cast entry only"
+          onSecondary={() => {
+            onCastRename(confirm.id, confirm.to, false);
+            setConfirm(null);
+          }}
         />
       )}
     </aside>

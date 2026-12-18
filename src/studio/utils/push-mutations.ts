@@ -1,4 +1,9 @@
 import { getNoteFilePath, serializeFolioNoteFile, withScriptRef } from "@core/folionote";
+import {
+  getCastFilePath,
+  serializeCharacterRegistry,
+} from "@core/characters";
+import { serializeFolioMap } from "@core/foliomap";
 import type { NarrativeProjectAST, ScriptFileAST } from "@core/ast/narrative-ast";
 import type { RepoFileUpsert, RepoMutation } from "@core/ports/repository-driver.port";
 
@@ -45,6 +50,10 @@ export interface PushMutationPlan {
   renamedFileIds: string[];
   /** fileIds whose note sidecar is published (baseline rebasing). */
   notedFileIds: string[];
+  /** True when the push creates/updates/deletes `characters.foliocast`. */
+  castChanged: boolean;
+  /** Repo paths of `.foliomap` files this push creates/updates/deletes. */
+  mapPaths: string[];
 }
 
 export function buildWorkspacePushPlan(
@@ -114,7 +123,67 @@ export function buildWorkspacePushPlan(
     }
   }
 
-  return { mutations, deletedFileIds, renamedFileIds, notedFileIds };
+  // Workspace-wide cast file: upsert when it drifts from the synced baseline,
+  // delete when the last character was removed from a repo that had one.
+  const castPath = getCastFilePath(project.targetDialogueDir);
+  const castSerialized =
+    project.characterRegistry && project.characterRegistry.characters.length > 0
+      ? serializeCharacterRegistry(project.characterRegistry)
+      : null;
+  let castChanged = false;
+  if (castSerialized && castSerialized !== project.characterRegistryBaseline) {
+    mutations.push({ kind: "upsert", repoPath: castPath, content: castSerialized });
+    castChanged = true;
+  } else if (!castSerialized && project.characterRegistryBaseline !== undefined) {
+    mutations.push({ kind: "delete", repoPath: castPath });
+    castChanged = true;
+  }
+
+  // Story maps (`.foliomap`): per-path upsert when live serialization drifts
+  // from the synced baseline; delete when the map was removed in-app.
+  const mapPaths: string[] = [];
+  const liveMaps = project.folioMaps ?? {};
+  const baselines = project.folioMapsBaseline ?? {};
+  for (const path of new Set([...Object.keys(liveMaps), ...Object.keys(baselines)])) {
+    const doc = liveMaps[path];
+    const serialized = doc ? serializeFolioMap(doc) : null;
+    const baseline = baselines[path];
+    if (serialized !== null && serialized !== baseline) {
+      mutations.push({ kind: "upsert", repoPath: path, content: serialized });
+      mapPaths.push(path);
+    } else if (serialized === null && baseline !== undefined) {
+      mutations.push({ kind: "delete", repoPath: path });
+      mapPaths.push(path);
+    }
+  }
+
+  return { mutations, deletedFileIds, renamedFileIds, notedFileIds, castChanged, mapPaths };
+}
+
+/** True when any story map differs from what GitHub last saw. */
+export function projectFolioMapsPending(
+  project: NarrativeProjectAST
+): boolean {
+  const liveMaps = project.folioMaps ?? {};
+  const baselines = project.folioMapsBaseline ?? {};
+  for (const path of new Set([...Object.keys(liveMaps), ...Object.keys(baselines)])) {
+    const doc = liveMaps[path];
+    const serialized = doc ? serializeFolioMap(doc) : null;
+    if (serialized !== baselines[path]) return true;
+  }
+  return false;
+}
+
+/** True when the cast registry differs from what GitHub last saw. */
+export function projectCastPending(project: NarrativeProjectAST): boolean {
+  const serialized =
+    project.characterRegistry && project.characterRegistry.characters.length > 0
+      ? serializeCharacterRegistry(project.characterRegistry)
+      : null;
+  return Boolean(
+    (serialized && serialized !== project.characterRegistryBaseline) ||
+      (!serialized && project.characterRegistryBaseline !== undefined)
+  );
 }
 
 /**

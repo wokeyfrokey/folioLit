@@ -4,6 +4,8 @@ import {
   sanitizeFolderSlug,
   type ScriptFolder,
 } from "@core/ast/folder-model";
+import { isCastFilePath } from "@core/characters";
+import { isFolioMapPath } from "@core/foliomap";
 import type {
   PullProgressEvent,
   PulledScriptBlob,
@@ -237,6 +239,10 @@ export async function pullGitHubWorkspace(
     const dialogueEntries: Array<{ path: string; sha: string }> = [];
     const metadataEntries: Array<{ path: string; sha: string }> = [];
     const noteEntries: Array<{ path: string; sha: string }> = [];
+    const mapEntries: Array<{ path: string; sha: string }> = [];
+    // Workspace-wide speaker registry (`characters.foliocast`); first hit in
+    // the (sorted) tree wins so repeated files elsewhere never shadow it.
+    let castEntry: { path: string; sha: string } | null = null;
     const customFolderSlugs = new Set<string>();
     let gdCount = 0;
 
@@ -270,6 +276,11 @@ export async function pullGitHubWorkspace(
           dialogueEntries.push({ path: entry.path, sha: entry.sha });
         } else if (entry.path.endsWith(".folionote")) {
           noteEntries.push({ path: entry.path, sha: entry.sha });
+        } else if (isFolioMapPath(entry.path)) {
+          // Every `.foliomap` in the dialogue root travels whole (tiny JSON).
+          mapEntries.push({ path: entry.path, sha: entry.sha });
+        } else if (isCastFilePath(entry.path)) {
+          castEntry ??= { path: entry.path, sha: entry.sha };
         }
       }
     }
@@ -283,7 +294,11 @@ export async function pullGitHubWorkspace(
 
     let fetchedCount = 0;
     const totalFetches =
-      dialogueEntries.length + metadataEntries.length + noteEntries.length;
+      dialogueEntries.length +
+      metadataEntries.length +
+      noteEntries.length +
+      mapEntries.length +
+      (castEntry ? 1 : 0);
     const fetchedDialogue = await mapWithSemaphore(
       dialogueEntries,
       MAX_CONCURRENT_BLOB_FETCHES,
@@ -369,6 +384,40 @@ export async function pullGitHubWorkspace(
       });
     });
 
+    // Story maps travel whole (tiny deterministic JSON); keyed by repo path.
+    const folioMaps: Record<string, string> = {};
+    await mapWithSemaphore(mapEntries, MAX_CONCURRENT_BLOB_FETCHES, async (item) => {
+      folioMaps[item.path] = await fetchBlobUtf8(
+        client,
+        session.owner,
+        session.repo,
+        item.sha
+      );
+      fetchedCount += 1;
+      emit("fetch", `Read ${item.path}`, {
+        current: fetchedCount,
+        total: totalFetches,
+        detail: item.path,
+      });
+    });
+
+    // The workspace cast file travels whole (single blob, tiny).
+    let characterRegistry: string | undefined;
+    if (castEntry) {
+      characterRegistry = await fetchBlobUtf8(
+        client,
+        session.owner,
+        session.repo,
+        castEntry.sha
+      );
+      fetchedCount += 1;
+      emit("fetch", `Read ${castEntry.path}`, {
+        current: fetchedCount,
+        total: totalFetches,
+        detail: castEntry.path,
+      });
+    }
+
     emit(
       "done",
       `Pulled ${dialogueEntries.length} dialogue file${
@@ -383,6 +432,8 @@ export async function pullGitHubWorkspace(
       files: fetchedDialogue,
       metadataFiles,
       folioNotes,
+      folioMaps,
+      characterRegistry,
       allRepoPaths,
     };
   } catch (err) {

@@ -4,6 +4,88 @@ All notable changes to FolioLit (Master Script Studio) are documented here.
 Versions follow semantic release numbering; GitHub is the source of truth for
 issue threads.
 
+## Unreleased
+
+### Added — Character Speaker Constants (`.foliocast`)
+- **Workspace cast.** Recurring speakers are now first-class constants stored
+  in `characters.foliocast` at the dialogue root — pulled, edited, diffed,
+  published and rebased like scripts, but never merged into any `.dialogue`
+  text (scripts still carry plain `Name:` strings).
+- **Sidebar Characters section.** Collapsible list with counts, inline rename
+  (with an honest "also update N dialogue lines?" prompt — the bulk rewrite is
+  undoable per file), validated create, and always-confirm delete that warns
+  how many lines still use the name.
+- **Speaker combobox on every dialogue row.** The datalist is gone: a ▾ menu
+  lists cast entries first (with color dots), one-off names under
+  *In this script*, and a `+ Add new character…` flow that registers into the
+  cast and selects it in one step. Free-typing a speaker still works.
+- **Sync clarity.** Cast edits surface in the Changes popover, the
+  "N unpublished changes" badge and the push plan; speaker picks keep flowing
+  through the existing beat-mutation pipeline, so undo, diff and CST emit are
+  untouched.
+
+### Changed — Top bar layout (single row, grouped clusters)
+- **No more wrapping.** The bar is one non-wrapping row at ≥640px: fixed 32px
+  control heights, `whitespace-nowrap` on every pill/button, and the repo title
+  truncates (`min-w-0 truncate`) so long slugs can never push Push onto a
+  second line.
+- **Conceptual clusters with hairline dividers.** Left: identity + branch/status
+  pills + Pull/Push sync pair (Refresh API moved out of the commit loop to the
+  right-side utilities next to *Guide*). Center: joined Undo/Redo segmented
+  group + view-mode control. Right: Guide, Refresh, Theme/Accent pair, and the
+  Invite/Disconnect session pair.
+- **Compact labels, full meaning kept.** Visible text shortened (`↓ Pull`,
+  `↑ Push N`, `★ Guide`, `🔗 Invite`); complete phrasing stays in aria-labels
+  and tooltips ("Push 1 file to main", "Copy Writer Invite Link", …). Long
+  forms re-appear at ≥1280px. The status pill now reads `N unpublished` and
+  shows the change-scope sentence in its tooltip.
+- **Mobile ergonomics preserved.** Below `sm` the bar wraps gracefully and
+  every visible control grows to ≥40×40px touch targets (UX-08); all
+  `data-testid`s, handlers, popovers and dropdown behavior unchanged.
+
+### Changed — Canvas performance
+- **Identity caches, not stale snapshots.** An experiment feeding the
+  whole-workspace diff/lint index from a `useDeferredValue` project snapshot
+  was tried and reverted: change-highlight chips feed the exact boxes the
+  layout engine measures, so a one-commit-lagging index produced phantom card
+  overlaps after Rearranger (MN-03). The keystroke path is still protected by
+  the existing 160 ms inline-edit debounce.
+- **Node/edge identity cache.** Fixed a latent rebuild loop where a
+  `.folionote` pending on *any* inactive file forced a full React Flow graph
+  rebuild (~every 200 ms), re-rendering every card. Cards for the active file
+  are now built once per state signature and reused, with cross-file edits
+  pinned to the correct file's mutators.
+- **Off-screen paint culling evaluated & rejected.** `content-visibility: auto`
+  on `.react-flow__node` was trialed and reverted: culled subtrees lose their
+  layout boxes, so clicking a below-fold card's controls becomes impossible
+  (hit-test falls through to the canvas pane). Interaction integrity wins over
+  paint time; the identity cache and deferred index deliver the keystroke-path
+  savings DOM-safe.
+
+### Added — Narrative Architecture View (`.foliomap`)
+- **Story maps.** A new **Map** view mode hosts a macro planning canvas backed
+  by `story.foliomap` (seeded automatically on first entry; create more —
+  e.g. per act — from the sidebar's Story Maps section). Freeform notes plus
+  *portal* cards that reference `.dialogue` files and folders **by path only**:
+  no script prose is duplicated, so `.dialogue` exports and diffing are
+  provably untouched (FM-13).
+- **Teleport navigation.** Double-click a file portal to jump straight into
+  that script's beat canvas; double-click a folder portal to reveal and pulse
+  the folder in the sidebar. Stale references degrade to a `missing` warning
+  badge and an inert double-click instead of crashing.
+- **Rename/delete safety net.** Script renames cascade into every map (folder
+  renames cascade `old/** → new/**` preserving child labels); deletions prune
+  the portals *and* their connected edges across all maps, not just the open
+  one.
+- **GitHub sync.** Maps travel as whole deterministic JSON blobs: pulled on
+  connect/branch-switch/pull, listed in the Changes popover as synthetic
+  entries, upsert/delete planned by the same push planner, baselines rebased
+  after publish — and a last-writer-wins pull guard mirrors the cast's
+  "don't clobber unpublished map edits".
+- **Feeds.** Drag scripts or folders from the sidebar to drop portals;
+  double-click edges to label connections (`leads into`, `mirrors`, …);
+  `+ Note` for instant planning sticky notes.
+
 ## v1.5.1 — Flagship Bugfix Release (2026-12-18)
 
 A writer-paper-cut release: every item below was field-reported friction in the

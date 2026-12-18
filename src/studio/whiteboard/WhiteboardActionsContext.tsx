@@ -10,6 +10,10 @@
  */
 import { createContext, useContext, type ReactNode } from "react";
 import type { BeatNode } from "@core/ast/narrative-ast";
+import type {
+  CharacterConstant,
+  SpeakerOption,
+} from "@core/characters";
 import type { BeatMutationActions } from "./useBeatMutations";
 import type { QuickCreateSource } from "./NodeQuickCreateMenu";
 
@@ -41,8 +45,16 @@ export interface WhiteboardActions {
 
   /** Autocomplete hints for condition expressions (reflected state/flags). */
   conditionHints: readonly string[];
-  /** `Name:` values to suggest in the speaker combobox. */
-  knownSpeakers: readonly string[];
+  /**
+   * Merged speaker dropdown source: `.foliocast` registry entries first
+   * (`fromRegistry`), then schema/in-script one-off speakers.
+   */
+  castOptions: readonly SpeakerOption[];
+  /**
+   * Registers a new character constant in the workspace cast
+   * (`characters.foliocast`) and returns it; null for empty/duplicate names.
+   */
+  registerCharacter: (rawName: string) => CharacterConstant | null;
   /** Portrait expressions to suggest in the expression pill. */
   knownExpressions: readonly string[];
 

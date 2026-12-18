@@ -55,6 +55,9 @@ export function ChangesPopover({
 
   const handleSelectChange = (entry: WorkspaceChangeEntry) => {
     onClose();
+    // Cast-file rows describe registry metadata, not a beat — nothing to
+    // teleport to on the canvas.
+    if (entry.fileId === "cast" || entry.fileId.startsWith("map:")) return;
     onTeleportToTarget({
       repoPath: entry.repoPath,
       beatUid: entry.beatUid,
@@ -182,7 +185,7 @@ export function ChangesPopover({
                           </span>
                         </span>
 
-                        {onRevertFile && file.pendingDelete && (
+                        {onRevertFile && !file.revertDisabled && file.pendingDelete && (
                           <m.button
                             type="button"
                             whileTap={TAP_DETENT}

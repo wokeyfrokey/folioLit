@@ -62,7 +62,7 @@ export function AccentMenu() {
         onClick={() => setOpen((v) => !v)}
         whileTap={TAP_DETENT}
         transition={SPRING_TACTILE}
-        className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium"
+        className="mss-pill inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap border px-3 text-xs font-medium sm:h-8 sm:min-h-0 sm:min-w-0 sm:justify-start sm:px-2.5"
         style={{
           borderColor: "var(--mss-border)",
           background: "var(--mss-card-bg)",
@@ -74,7 +74,7 @@ export function AccentMenu() {
           className="inline-block h-3.5 w-3.5 rounded-full border"
           style={{ background: current.swatch, borderColor: "var(--mss-border)" }}
         />
-        <span className="hidden md:inline">Accent</span>
+        <span className="hidden 2xl:inline">Accent</span>
       </m.button>
 
       <AnimatePresence>

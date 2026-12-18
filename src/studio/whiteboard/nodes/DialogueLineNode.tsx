@@ -132,13 +132,34 @@ const DialogueRow = React.memo(function DialogueRow({
   /** Hands the freshly created half-line's uid up for caret autofocus. */
   onSplitFocus: (newBeatUid: string) => void;
 }) {
-  const { mutations, knownSpeakers, knownExpressions, detachNode } =
+  const { mutations, castOptions, registerCharacter, knownExpressions, detachNode } =
     useWhiteboardActions();
   const listSalt = row.uid.replace(/[^a-zA-Z0-9]/g, "");
 
   const speaker = useCommitOnLeave(row.speaker, (next) =>
     mutations.editDialogue(row.uid, { speaker: next.trim() })
   );
+  // Speaker combobox: cast registry first, "In this script" one-offs second,
+  // and an in-place "+ New character" that registers straight into the
+  // workspace cast. Free-typing the InlineField above always still works.
+  const [speakerMenu, setSpeakerMenu] = useState(false);
+  const [castAdding, setCastAdding] = useState(false);
+  const [castNewName, setCastNewName] = useState("");
+  const pickSpeaker = (name: string) => {
+    mutations.editDialogue(row.uid, { speaker: name });
+    // Drop any half-typed local draft so the committed name shows through,
+    // then let the AST echo adopt into the field (useCommitOnLeave sync).
+    speaker.cancel();
+    setSpeakerMenu(false);
+    setCastAdding(false);
+    setCastNewName("");
+  };
+  const commitNewCharacter = () => {
+    const created = registerCharacter(castNewName);
+    if (created) pickSpeaker(created.name);
+  };
+  const castOptionsHere = castOptions.filter((o) => o.fromRegistry);
+  const scriptOptionsHere = castOptions.filter((o) => !o.fromRegistry);
   const expression = useCommitOnLeave(row.expression, (next) =>
     mutations.editExpression(row.uid, next)
   );
@@ -235,19 +256,157 @@ const DialogueRow = React.memo(function DialogueRow({
   return (
     <div data-testid="mss-dialogue-row" data-beat-uid={row.uid}>
       <div className="mb-1 flex items-center gap-1">
-        <InlineField
-          field={speaker}
-          ariaLabel="Speaker (empty for narration)"
-          placeholder="Narrator"
-          testId="mss-inline-speaker"
-          listId={`mss-speakers-${listSalt}`}
-          className="w-[96px] shrink-0 font-semibold"
-        />
-        <datalist id={`mss-speakers-${listSalt}`}>
-          {knownSpeakers.map((name) => (
-            <option key={name} value={name} />
-          ))}
-        </datalist>
+        <div className="relative z-40 shrink-0">
+          <InlineField
+            field={speaker}
+            ariaLabel="Speaker (empty for narration)"
+            placeholder="Narrator"
+            testId="mss-inline-speaker"
+            className="w-[96px] font-semibold"
+          />
+          <m.button
+            type="button"
+            aria-label="Pick speaker from cast"
+            aria-expanded={speakerMenu}
+            title="Pick a speaker from the cast"
+            data-testid="mss-speaker-pick"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              setCastAdding(false);
+              setSpeakerMenu((v) => !v);
+            }}
+            whileTap={TAP_DETENT}
+            className="absolute -right-0.5 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-[9px] leading-none"
+            style={{ color: "var(--mss-ink-muted)" }}
+          >
+            ▾
+          </m.button>
+          <AnimatePresence>
+            {speakerMenu && (
+              <>
+                {/* Transparent dismissal layer: click anywhere outside the
+                    speaker control closes (the wrapper stacks above it). */}
+                <div
+                  className="fixed inset-0 z-30"
+                  data-testid="mss-speaker-dismiss"
+                  onMouseDown={() => setSpeakerMenu(false)}
+                />
+                <m.div
+                  initial={{ opacity: 0, y: -4, scale: 0.97 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -4, scale: 0.97 }}
+                  transition={SPRING_GENTLE}
+                  role="menu"
+                  aria-label="Speaker cast"
+                  data-testid="mss-speaker-menu"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  className="absolute left-0 top-full z-40 mt-1 max-h-56 w-44 overflow-y-auto rounded-lg border p-1 shadow-lg"
+                  style={{
+                    borderColor: "var(--mss-border)",
+                    background: "var(--mss-card-bg)",
+                    color: "var(--mss-ink)",
+                  }}
+                >
+                  {castOptionsHere.map((o) => (
+                    <button
+                      key={o.name}
+                      type="button"
+                      role="menuitem"
+                      data-testid="mss-speaker-option"
+                      onClick={() => pickSpeaker(o.name)}
+                      className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-xs hover:bg-[color-mix(in_srgb,var(--mss-accent)_12%,transparent)]"
+                    >
+                      {o.color && (
+                        <span
+                          aria-hidden
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ background: o.color }}
+                        />
+                      )}
+                      <span className="truncate">{o.name}</span>
+                    </button>
+                  ))}
+                  {scriptOptionsHere.length > 0 && (
+                    <>
+                      <div
+                        className="mt-1 px-2 pb-0.5 pt-1.5 text-[9px] font-bold uppercase tracking-wide"
+                        style={{ color: "var(--mss-ink-muted)" }}
+                      >
+                        In this script
+                      </div>
+                      {scriptOptionsHere.map((o) => (
+                        <button
+                          key={o.name}
+                          type="button"
+                          role="menuitem"
+                          data-testid="mss-speaker-option"
+                          onClick={() => pickSpeaker(o.name)}
+                          className="block w-full truncate rounded px-2 py-1 text-left text-xs opacity-80 hover:bg-[color-mix(in_srgb,var(--mss-accent)_12%,transparent)] hover:opacity-100"
+                        >
+                          {o.name}
+                        </button>
+                      ))}
+                    </>
+                  )}
+                  <div
+                    className="mt-1 border-t pt-1"
+                    style={{ borderColor: "var(--mss-border)" }}
+                  >
+                    {castAdding ? (
+                      <div className="flex items-center gap-1 px-1 py-0.5">
+                        <input
+                          type="text"
+                          autoFocus
+                          spellCheck={false}
+                          aria-label="New character name"
+                          data-testid="mss-speaker-new-name"
+                          placeholder="Character name"
+                          value={castNewName}
+                          onChange={(e) => setCastNewName(e.target.value)}
+                          onKeyDown={(e) => {
+                            isolateKey(e);
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              commitNewCharacter();
+                            } else if (e.key === "Escape") {
+                              e.preventDefault();
+                              setCastAdding(false);
+                            }
+                          }}
+                          className={`${EDIT_CLASS} min-w-0 flex-1 rounded border bg-transparent px-1.5 py-1 text-xs outline-none`}
+                          style={{ borderColor: "var(--mss-border)" }}
+                        />
+                        <button
+                          type="button"
+                          aria-label="Register new character"
+                          data-testid="mss-speaker-new-confirm"
+                          disabled={castNewName.trim() === ""}
+                          onClick={commitNewCharacter}
+                          className="rounded px-1.5 py-1 text-[10px] font-bold disabled:opacity-40"
+                          style={{ color: "var(--mss-accent)" }}
+                        >
+                          Add
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="mss-speaker-add-new"
+                        onClick={() => setCastAdding(true)}
+                        className="block w-full rounded px-2 py-1 text-left text-xs font-semibold"
+                        style={{ color: "var(--mss-accent)" }}
+                      >
+                        + Add new character…
+                      </button>
+                    )}
+                  </div>
+                </m.div>
+              </>
+            )}
+          </AnimatePresence>
+        </div>
         <span
           className="ml-auto shrink-0 truncate text-[9px] uppercase tracking-wide"
           style={{ color: "var(--mss-ink-muted)" }}

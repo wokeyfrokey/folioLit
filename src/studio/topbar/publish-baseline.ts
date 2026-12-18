@@ -7,6 +7,8 @@ import {
   serializeFolioNoteFile,
   withScriptRef,
 } from "@core/folionote";
+import { getCastFilePath, serializeCharacterRegistry } from "@core/characters";
+import { serializeFolioMap } from "@core/foliomap";
 import { fileHasPendingRemoteChange } from "../utils/push-mutations";
 
 /**
@@ -115,5 +117,75 @@ export function applyPublishedBaseline(
     ...project,
     baseCommitSha: result.newCommitSha || project.baseCommitSha,
     files,
+    ...rebasePublishedCast(project, committed, deleted),
+    ...rebasePublishedMaps(project, committed, deleted),
+  };
+}
+
+/**
+ * Advance story-map baselines once GitHub has the new JSON: each published
+ * map's live document becomes the synced state; a published removal drops
+ * both entries for that path.
+ */
+function rebasePublishedMaps(
+  project: NarrativeProjectAST,
+  committed: Set<string>,
+  deleted: Set<string>
+): {
+  folioMaps?: Record<string, import("@core/foliomap").FolioMapDocument>;
+  folioMapsBaseline?: Record<string, string>;
+} {
+  const live = project.folioMaps;
+  const base = project.folioMapsBaseline;
+  if (!live && !base) return {};
+  const nextMaps: Record<string, import("@core/foliomap").FolioMapDocument> = {};
+  const nextBase: Record<string, string> = {};
+  let touched = false;
+  for (const [path, doc] of Object.entries(live ?? {})) {
+    const p = normalizePath(path);
+    if (deleted.has(p)) {
+      touched = true;
+      continue;
+    }
+    if (committed.has(p)) {
+      touched = true;
+      nextMaps[path] = doc;
+      nextBase[path] = serializeFolioMap(doc);
+      continue;
+    }
+    nextMaps[path] = doc;
+    if (base?.[path] !== undefined) nextBase[path] = base[path];
+  }
+  if (!touched) return {};
+  return {
+    ...(Object.keys(nextMaps).length > 0 ? { folioMaps: nextMaps } : {}),
+    ...(Object.keys(nextBase).length > 0 ? { folioMapsBaseline: nextBase } : {}),
+  };
+}
+
+/**
+ * Advances the cast baseline once GitHub has the new JSON: the live registry
+ * becomes the synced state; a published removal clears both fields.
+ */
+function rebasePublishedCast(
+  project: NarrativeProjectAST,
+  committed: Set<string>,
+  deleted: Set<string>
+): { characterRegistry?: import("@core/characters").CharacterRegistryFile; characterRegistryBaseline?: string } {
+  const castPath = normalizePath(getCastFilePath(project.targetDialogueDir));
+  if (deleted.has(castPath)) {
+    // The cast file was removed on GitHub — drop both local sync fields.
+    return { characterRegistry: undefined, characterRegistryBaseline: undefined };
+  }
+  if (!committed.has(castPath) || !project.characterRegistry) return {};
+  const published =
+    project.characterRegistry.characters.length > 0
+      ? project.characterRegistry
+      : undefined;
+  return {
+    ...(published ? { characterRegistry: published } : {}),
+    characterRegistryBaseline: published
+      ? serializeCharacterRegistry(published)
+      : undefined,
   };
 }

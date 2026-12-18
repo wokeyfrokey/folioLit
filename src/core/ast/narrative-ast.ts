@@ -1,5 +1,7 @@
 import type { ScriptFolder } from "./folder-model";
 import type { FolioNoteFile } from "../folionote";
+import type { CharacterRegistryFile } from "../characters";
+import type { FolioMapDocument } from "../foliomap";
 import type { IndentStyle, LineEnding, SourceSpan } from "./source-span";
 
 /**
@@ -222,4 +224,25 @@ export interface NarrativeProjectAST {
    * without re-pulling the repository. Repository-level, engine-agnostic.
    */
   metadataFiles?: Record<string, string>;
+  /**
+   * Workspace-wide character (speaker) registry, persisted as
+   * `characters.foliocast` inside the dialogue root folder. Never emitted
+   * into any `.dialogue` file — the scripts only ever see clean speaker
+   * strings chosen from this cast.
+   */
+  characterRegistry?: CharacterRegistryFile;
+  /** Verbatim JSON of the last synced `.foliocast`; undefined = no remote file. */
+  characterRegistryBaseline?: string;
+  /**
+   * Narrative-architecture story maps keyed by repo path (`story.foliomap`,
+   * `act2.foliomap`, …). Planning canvases holding notes + path references
+   * ONLY — never emitted into any `.dialogue` text. Multiple maps per
+   * workspace are legal; a fresh workspace seeds one root `story.foliomap`.
+   */
+  folioMaps?: Record<string, FolioMapDocument>;
+  /**
+   * Verbatim JSON of each last-synced `.foliomap` (key = repo path).
+   * Absent key = remote has no such file yet (created on next push).
+   */
+  folioMapsBaseline?: Record<string, string>;
 }

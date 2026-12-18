@@ -18,6 +18,12 @@ import {
   serializeFolioNoteFile,
   withScriptRef,
 } from "@core/folionote";
+import {
+  getCastFilePath,
+  parseCharacterRegistry,
+  serializeCharacterRegistry,
+} from "@core/characters";
+import { parseFolioMap, serializeFolioMap } from "@core/foliomap";
 import type { DialectDriver } from "@core/ports/dialect-driver.port";
 
 export interface WorkspaceChangeEntry {
@@ -48,6 +54,8 @@ export interface WorkspaceEditedFile {
   removedCount: number;
   pendingDelete: boolean;
   changes: WorkspaceChangeEntry[];
+  /** Synthetic entries (e.g. the cast file) have no per-file revert action. */
+  revertDisabled?: boolean;
 }
 
 export interface WorkspaceChangesIndex {
@@ -491,6 +499,187 @@ export function buildWorkspaceChangesIndex(
       pendingDelete: false,
       changes,
     });
+  }
+
+  // --- Workspace cast (`characters.foliocast`) synthetic entry ---
+  const castPath = getCastFilePath(project.targetDialogueDir);
+  const liveCast = project.characterRegistry;
+  const liveSerialized =
+    liveCast && liveCast.characters.length > 0
+      ? serializeCharacterRegistry(liveCast)
+      : null;
+  const castDirty =
+    liveSerialized !== project.characterRegistryBaseline &&
+    (liveSerialized !== null || project.characterRegistryBaseline !== undefined);
+  if (castDirty) {
+    const baseCast = parseCharacterRegistry(project.characterRegistryBaseline);
+    const liveList = liveCast?.characters ?? [];
+    const baseNames = new Set(baseCast.characters.map((c) => c.name.toLowerCase()));
+    const renamedIds = new Set(
+      liveList
+        .filter((c) => {
+          const prev = baseCast.characters.find((b) => b.id === c.id);
+          return prev !== undefined && prev.name !== c.name;
+        })
+        .map((c) => c.id)
+    );
+    const castChanges: WorkspaceChangeEntry[] = [];
+    for (const c of liveList) {
+      const prev = baseCast.characters.find((b) => b.id === c.id);
+      if (prev && prev.name !== c.name) {
+        castChanges.push({
+          id: `cast::rename-${c.id}`,
+          fileId: "cast",
+          repoPath: castPath,
+          sectionTitle: null,
+          lineNumber: 1,
+          beatUid: null,
+          summary: `Renamed character ${prev.name} → ${c.name}`,
+          removedLine: prev.name,
+          addedLine: c.name,
+        });
+      } else if (!baseNames.has(c.name.toLowerCase()) && !renamedIds.has(c.id)) {
+        castChanges.push({
+          id: `cast::add-${c.id}`,
+          fileId: "cast",
+          repoPath: castPath,
+          sectionTitle: null,
+          lineNumber: 1,
+          beatUid: null,
+          summary: `Added character ${c.name}`,
+          removedLine: null,
+          addedLine: c.name,
+        });
+      }
+    }
+    for (const c of baseCast.characters) {
+      const kept = liveList.some(
+        (l) => l.id === c.id || l.name.toLowerCase() === c.name.toLowerCase()
+      );
+      if (!kept && !renamedIds.has(c.id)) {
+        castChanges.push({
+          id: `cast::remove-${c.id}`,
+          fileId: "cast",
+          repoPath: castPath,
+          sectionTitle: null,
+          lineNumber: 1,
+          beatUid: null,
+          summary: `Removed character ${c.name}`,
+          removedLine: c.name,
+          addedLine: null,
+        });
+      }
+    }
+    if (castChanges.length > 0) {
+      const addedCount = castChanges.filter(
+        (c) => !c.summary.startsWith("Removed")
+      ).length;
+      const removedCount = castChanges.filter((c) =>
+        c.summary.startsWith("Removed")
+      ).length;
+      totalAdded += addedCount;
+      totalRemoved += removedCount;
+      editedFiles.push({
+        fileId: "cast",
+        repoPath: castPath,
+        fileName: "characters.foliocast",
+        folderPath: extractFolderPath(castPath),
+        addedCount,
+        removedCount,
+        pendingDelete: liveSerialized === null,
+        changes: castChanges,
+        revertDisabled: true,
+      });
+    }
+  }
+
+  // --- Story maps (`.foliomap`) synthetic entries ---
+  for (const [path, doc] of Object.entries(project.folioMaps ?? {})) {
+    const rawBaseline = project.folioMapsBaseline?.[path];
+    const liveSerialized = serializeFolioMap(doc);
+    if (liveSerialized === rawBaseline) continue;
+    const baseDoc = parseFolioMap(rawBaseline, path);
+    const baseNodes = new Map(baseDoc.nodes.map((n) => [n.id, n]));
+    const liveNodeIds = new Set(doc.nodes.map((n) => n.id));
+    const mapChanges: WorkspaceChangeEntry[] = [];
+    let mapAdded = 0;
+    let mapRemoved = 0;
+    const brief = (s: string) =>
+      s.length > 40 ? `${s.slice(0, 37)}…` : s.replace(/\s+/g, " ").trim();
+    const push = (kind: string, text: string, removed: string | null, added: string | null) => {
+      if (added !== null) mapAdded += 1;
+      else mapRemoved += 1;
+      mapChanges.push({
+        id: `map:${path}::${kind}`,
+        fileId: `map:${path}`,
+        repoPath: path,
+        sectionTitle: doc.title,
+        lineNumber: 1,
+        beatUid: null,
+        summary: text,
+        removedLine: removed,
+        addedLine: added,
+      });
+    };
+    for (const node of doc.nodes) {
+      const prev = baseNodes.get(node.id);
+      if (!prev) {
+        push("add", `Added ${node.type === "note" ? "note" : "portal"} to map`, null, brief(node.type === "note" ? (node.data as { text: string }).text : (node.data as { label: string }).label));
+        continue;
+      }
+      const moved =
+        prev.position.x !== node.position.x || prev.position.y !== node.position.y;
+      const mutated = JSON.stringify(prev.data) !== JSON.stringify(node.data);
+      if (mutated) {
+        push("edit", `Edited map node`, brief(prev.type === "note" ? (prev.data as { text: string }).text : (prev.data as { label: string }).label), brief(node.type === "note" ? (node.data as { text: string }).text : (node.data as { label: string }).label));
+      } else if (moved) {
+        mapChanges.push({
+          id: `map:${path}::move-${node.id}`,
+          fileId: `map:${path}`,
+          repoPath: path,
+          sectionTitle: doc.title,
+          lineNumber: 1,
+          beatUid: null,
+          summary: `Moved map node`,
+          removedLine: null,
+          addedLine: null,
+        });
+      }
+    }
+    for (const [id, prev] of baseNodes) {
+      if (!liveNodeIds.has(id)) {
+        push("remove", `Removed map node`, brief(prev.type === "note" ? (prev.data as { text: string }).text : (prev.data as { label: string }).label), null);
+      }
+    }
+    const baseEdgeIds = new Set(baseDoc.edges.map((e) => e.id));
+    const liveEdgeIds = new Set(doc.edges.map((e) => e.id));
+    for (const e of doc.edges) {
+      if (!baseEdgeIds.has(e.id)) {
+        push("edge", `Linked map nodes`, null, e.label ? brief(e.label) : "connection");
+      }
+    }
+    for (const e of baseDoc.edges) {
+      if (!liveEdgeIds.has(e.id)) {
+        push("edge", "Unlinked map nodes", e.label ? brief(e.label) : "connection", null);
+      }
+    }
+    if (mapChanges.length > 0) {
+      totalAdded += mapAdded;
+      totalRemoved += mapRemoved;
+      editedFiles.push({
+        fileId: `map:${path}`,
+        repoPath: path,
+        fileName: path.split("/").pop() ?? path,
+        folderPath: extractFolderPath(path),
+        addedCount: mapAdded,
+        removedCount: mapRemoved,
+        pendingDelete: false,
+        changes: mapChanges,
+        // Map reverting lives on the map canvas itself (history is per-edit);
+        // same policy as the cast synthetic entry.
+        revertDisabled: true,
+      });
+    }
   }
 
   return {
