@@ -172,6 +172,77 @@ async function recordedCues(page: Page): Promise<string[]> {
   });
 }
 
+/**
+ * #14 flake fix (2nd gen): during a wire drop the main thread is saturated
+ * (drag input + React Flow re-render storm + dev-mode double renders), so
+ * rAF-paced sampling of computed styles routinely lands between the shake's
+ * extremes. Instead, record the WAAPI animation's KEYFRAMES themselves from a
+ * MutationObserver installed BEFORE the drop: the reject cue stamps
+ * `data-socket-cue="reject"` in the same commit that starts the animation, so
+ * reading `getAnimations()` right after yields the authored translateX values
+ * (±3px) with zero frame-timing sensitivity.
+ */
+async function startShakeRecorder(page: Page) {
+  await page.evaluate(() => {
+    const w = window as unknown as {
+      __shakeTx: number[];
+      __shakeObs?: MutationObserver;
+    };
+    w.__shakeTx = [];
+    const capture = (dot: Element) => {
+      for (const anim of dot.getAnimations()) {
+        const effect = anim.effect as KeyframeEffect | null;
+        if (typeof effect?.getKeyframes !== "function") continue;
+        for (const kf of effect.getKeyframes()) {
+          const raw = (kf as Keyframe & { transform?: string }).transform;
+          if (!raw) continue;
+          try {
+            w.__shakeTx.push(new DOMMatrix(raw).e);
+          } catch {
+            /* unparsable transform list: ignore */
+          }
+        }
+      }
+    };
+    w.__shakeObs = new MutationObserver((muts) => {
+      for (const m of muts) {
+        const handle = m.target as HTMLElement;
+        if (handle.getAttribute("data-socket-cue") !== "reject") continue;
+        const dot = handle.querySelector('[data-testid="mss-socket-dot"]');
+        if (!dot) continue;
+        // The animation starts in the same commit; give it a couple of beats
+        // and sample repeatedly across the cue window to be robust.
+        capture(dot);
+        let ticks = 0;
+        const again = () => {
+          capture(dot);
+          if (++ticks < 30) requestAnimationFrame(again);
+        };
+        requestAnimationFrame(again);
+      }
+    });
+    w.__shakeObs.observe(document.body, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-socket-cue"],
+    });
+  });
+}
+
+/** Max translateX travel recorded from reject-cue keyframes (px). */
+async function readShakeSpread(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const w = window as unknown as {
+      __shakeTx: number[];
+      __shakeObs?: MutationObserver;
+    };
+    const tx = w.__shakeTx ?? [];
+    w.__shakeObs?.disconnect();
+    if (tx.length === 0) return 0;
+    return Math.max(...tx) - Math.min(...tx);
+  });
+}
+
 /** 100% zoom + TOC teleport so the hub & stay_quiet sockets sit on-screen. */
 async function frameHub(page: Page) {
   await page.getByTestId("mss-zoom-readout").click();
@@ -260,6 +331,7 @@ test.describe("Socket Wiggle & Micro-Vibration Polish (#14)", () => {
       const to = (await option1.boundingBox())!;
       const edgesBefore = await page.locator(".react-flow__edge").count();
       await startCueRecorder(page);
+      await startShakeRecorder(page);
 
       await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
       await page.mouse.down();
@@ -271,10 +343,11 @@ test.describe("Socket Wiggle & Micro-Vibration Polish (#14)", () => {
       });
       await page.mouse.up();
 
-      // Sample immediately: the shake lives ~280ms and is gone by the time
-      // any post-hoc locator poll could see the attribute.
+      // The swell is slow enough to sample live; the 280ms shake travel is
+      // measured from the WAAPI keyframes the pre-drop recorder captured.
       const option1Dot = option1.getByTestId("mss-socket-dot");
-      const { maxScale, txSpread } = await sampleDot(page, option1Dot, 400);
+      const { maxScale } = await sampleDot(page, option1Dot, 400);
+      const shakeSpread = await readShakeSpread(page);
 
       // The refused socket recorded the reject cue…
       expect(await recordedCues(page)).toContain(
@@ -282,10 +355,12 @@ test.describe("Socket Wiggle & Micro-Vibration Polish (#14)", () => {
       );
       expect(maxScale).toBeGreaterThan(1.02);
       if (reducedMotion === "no-preference") {
-        // Shake: x in [0,-3,3,-2,2,0] ⇒ ≥ ~4px of travel.
-        expect(txSpread).toBeGreaterThan(2);
+        // Shake: x in [0,-3,3,-2,2,0] ⇒ ~6px of authored travel.
+        expect(shakeSpread).toBeGreaterThan(2);
       } else {
-        expect(txSpread).toBeLessThan(0.6);
+        // Reduced motion: the reject target is pure scale — no x keyframes
+        // beyond the static rest position.
+        expect(shakeSpread).toBeLessThan(0.6);
       }
 
       // …and nothing in the document changed: rejection is pure feedback.
