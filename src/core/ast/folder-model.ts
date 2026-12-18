@@ -307,13 +307,20 @@ export function renameCustomFolder(
   const updatedFiles: Record<string, ScriptFileAST> = {};
   for (const [fileId, file] of Object.entries(ensured.files)) {
     if (file.folderId === folderId) {
+      const nextPath = resolveScriptFileRepoPath(
+        ensured.targetDialogueDir,
+        renamedFolder,
+        file.fileName
+      );
       updatedFiles[fileId] = {
         ...file,
-        repoPath: resolveScriptFileRepoPath(
-          ensured.targetDialogueDir,
-          renamedFolder,
-          file.fileName
-        ),
+        repoPath: nextPath,
+        // Folder rename moved the file's remote location: track the origin so
+        // the next push renames on GitHub instead of duplicating.
+        renamedFromPath:
+          nextPath !== file.repoPath
+            ? file.renamedFromPath ?? file.repoPath
+            : file.renamedFromPath,
       };
     } else {
       updatedFiles[fileId] = file;
@@ -331,6 +338,9 @@ export function renameCustomFolder(
  * Deletes a custom folder from the project.
  * Throws ImmutableFolderError if targeting the Default folder.
  * In "move-to-default" mode, child files are reassigned to __default__ with zero data loss.
+ * In "delete-files" mode, remote-backed children flip to the `pendingDelete`
+ * contract (so the next push really deletes them) while local-only children are
+ * dropped immediately — no silent remote ghosts.
  */
 export function deleteCustomFolder(
   project: NarrativeProjectAST,
@@ -345,17 +355,23 @@ export function deleteCustomFolder(
   for (const [fileId, file] of Object.entries(ensured.files)) {
     if (file.folderId === folderId) {
       if (mode === "move-to-default") {
+        const nextPath = resolveScriptFileRepoPath(
+          ensured.targetDialogueDir,
+          defaultFolder,
+          file.fileName
+        );
         updatedFiles[fileId] = {
           ...file,
           folderId: DEFAULT_FOLDER_ID,
-          repoPath: resolveScriptFileRepoPath(
-            ensured.targetDialogueDir,
-            defaultFolder,
-            file.fileName
-          ),
+          repoPath: nextPath,
+          renamedFromPath:
+            nextPath !== file.repoPath ? file.renamedFromPath ?? file.repoPath : file.renamedFromPath,
         };
+      } else if (existsOnRemote(file)) {
+        // Keep the record so the push builder can emit the GitHub delete.
+        updatedFiles[fileId] = { ...file, pendingDelete: true };
       }
-      // In "delete-files" mode, omit child files
+      // Local-only files in "delete-files" mode: dropped outright.
     } else {
       updatedFiles[fileId] = file;
     }
@@ -395,6 +411,11 @@ export function moveFileToFolder(
       file.fileName
     ),
   };
+  if (updatedFile.repoPath !== file.repoPath && existsOnRemote(file)) {
+    // Dragging a synced script between folders is a remote move: remember the
+    // origin so the next push cleans the old path off GitHub.
+    updatedFile.renamedFromPath = file.renamedFromPath ?? file.repoPath;
+  }
 
   return {
     ...ensured,
@@ -444,4 +465,184 @@ export function computeGitKeepPaths(
     }
   }
   return gitKeepPaths;
+}
+
+/* ── Sidebar file management (rename / soft-delete / impact counts) ─────── */
+
+/**
+ * True when the file corresponds to something on the synced remote (it was
+ * pulled, or previously pushed). Such files must keep their origin path
+ * visible to the push builder when renamed/moved/soft-deleted; purely local
+ * files (e.g. sandbox drafts) can be renamed or dropped with zero remote
+ * consequence.
+ */
+function existsOnRemote(file: ScriptFileAST): boolean {
+  return file.baseBlobSha !== null && file.baseBlobSha !== undefined;
+}
+
+/** Characters forbidden in file names by Windows/GitHub path rules + control chars. */
+const INVALID_FILE_NAME_CHARS = /[\u0000-\u001f<>:"/\\|?*]/;
+
+export const DIALOGUE_EXTENSION = ".dialogue";
+
+/**
+ * Normalizes a user-entered file name to always end in `.dialogue`
+ * (case-insensitively), e.g. "Prologue" -> "Prologue.dialogue".
+ */
+export function enforceDialogueExtension(rawName: string): string {
+  const trimmed = rawName.trim();
+  if (trimmed.toLowerCase().endsWith(DIALOGUE_EXTENSION)) {
+    return trimmed;
+  }
+  // A trailing dot-something that isn't an extension (e.g. "draft.") keeps the
+  // base and still gains `.dialogue`.
+  return `${trimmed}${DIALOGUE_EXTENSION}`;
+}
+
+/**
+ * Pure validation used by the sidebar for inline error messaging AND by
+ * `renameScriptFile` as the authoritative guard. `takenNames` must already
+ * exclude the editing file itself and any `pendingDelete` siblings.
+ * Returns a human-readable error, or null when the name is acceptable.
+ */
+export function validateScriptFileName(
+  candidate: string,
+  takenNames: readonly string[],
+  currentFileName?: string
+): string | null {
+  const trimmed = candidate.trim();
+  if (!trimmed) {
+    return "File name can't be empty.";
+  }
+  const withExt = enforceDialogueExtension(trimmed);
+  const base = withExt.slice(0, -DIALOGUE_EXTENSION.length).trim();
+  if (!base) {
+    return "Enter a file name before the .dialogue extension.";
+  }
+  if (INVALID_FILE_NAME_CHARS.test(trimmed) || INVALID_FILE_NAME_CHARS.test(base)) {
+    return 'A file name cannot contain \\ / : * ? " < > | or control characters.';
+  }
+  if (WINDOWS_RESERVED_NAMES.has(base.split(".")[0]?.toUpperCase() ?? "")) {
+    return `File name "${base}" is a reserved operating system name.`;
+  }
+  const lower = withExt.toLowerCase();
+  if (
+    takenNames.some(
+      (name) =>
+        name.toLowerCase() === lower &&
+        (!currentFileName || name.toLowerCase() !== currentFileName.toLowerCase())
+    )
+  ) {
+    return `"${withExt}" already exists in this folder.`;
+  }
+  return null;
+}
+
+/**
+ * Renames a `.dialogue` file in place, recomputing its repo path through the
+ * folder model (single source of truth). For files that exist on the remote
+ * (they carry a synced baseline), the origin path is remembered in
+ * `renamedFromPath` so the next push performs a real rename (sidecar `.uid`
+ * move included) instead of leaving a ghost copy. Local-only files rename
+ * purely offline. Throws `FolderValidationError` on invalid or duplicate names.
+ */
+export function renameScriptFile(
+  project: NarrativeProjectAST,
+  fileId: string,
+  newFileName: string
+): NarrativeProjectAST {
+  const ensured = ensureDefaultFolder(project);
+  const file = ensured.files[fileId];
+  if (!file) {
+    throw new FolderValidationError(`File "${fileId}" not found.`);
+  }
+  const folder =
+    ensured.folders.find((f) => f.id === file.folderId) ?? createDefaultFolder();
+  const takenNames = Object.values(ensured.files)
+    .filter(
+      (f) => f.folderId === file.folderId && f.fileId !== fileId && !f.pendingDelete
+    )
+    .map((f) => f.fileName);
+  const error = validateScriptFileName(newFileName, takenNames);
+  if (error) {
+    throw new FolderValidationError(error);
+  }
+
+  const fileName = enforceDialogueExtension(newFileName);
+  const repoPath = resolveScriptFileRepoPath(
+    ensured.targetDialogueDir,
+    folder,
+    fileName
+  );
+  const existsRemote = existsOnRemote(file);
+  // Renaming back onto the origin path resolves the pending rename.
+  const nextRenamedFrom =
+    existsRemote && repoPath !== (file.renamedFromPath ?? file.repoPath)
+      ? file.renamedFromPath ?? file.repoPath
+      : undefined;
+
+  return {
+    ...ensured,
+    files: {
+      ...ensured.files,
+      [fileId]: {
+        ...file,
+        fileName,
+        repoPath,
+        renamedFromPath: nextRenamedFrom,
+      },
+    },
+  };
+}
+
+/**
+ * Soft-deletes a script file: flags the existing `pendingDelete` contract so
+ * the ChangesPopover can list it and the push builder can turn it into a real
+ * GitHub delete (with sidecars). Undo is `restoreScriptFile` until pushed.
+ */
+export function deleteScriptFile(
+  project: NarrativeProjectAST,
+  fileId: string
+): NarrativeProjectAST {
+  const ensured = ensureDefaultFolder(project);
+  const file = ensured.files[fileId];
+  if (!file) {
+    throw new FolderValidationError(`File "${fileId}" not found.`);
+  }
+  return {
+    ...ensured,
+    files: { ...ensured.files, [fileId]: { ...file, pendingDelete: true } },
+  };
+}
+
+/** Clears a pending soft-delete before it has been pushed. */
+export function restoreScriptFile(
+  project: NarrativeProjectAST,
+  fileId: string
+): NarrativeProjectAST {
+  const ensured = ensureDefaultFolder(project);
+  const file = ensured.files[fileId];
+  if (!file) {
+    throw new FolderValidationError(`File "${fileId}" not found.`);
+  }
+  return {
+    ...ensured,
+    files: { ...ensured.files, [fileId]: { ...file, pendingDelete: false } },
+  };
+}
+
+/**
+ * Impact summary for the delete-folder warning modal: counts only LIVE
+ * `.dialogue` children (pendingDelete files are already gone from the
+ * writer's point of view). Folders are flat in this model, so there are no
+ * nested subfolders to count.
+ */
+export function folderDeleteImpact(
+  project: NarrativeProjectAST,
+  folderId: string
+): { fileCount: number; empty: boolean } {
+  const fileCount = Object.values(project.files).filter(
+    (f) => f.folderId === folderId && !f.pendingDelete
+  ).length;
+  return { fileCount, empty: fileCount === 0 };
 }

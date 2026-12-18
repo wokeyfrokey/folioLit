@@ -94,7 +94,7 @@ export function ChangesPopover({
             ✓
           </span>
           <p className="text-xs font-medium" style={{ color: "var(--mss-ink)" }}>
-            Workspace synced with {branch} — no local edits yet.
+            All published — the workspace matches {branch} on GitHub.
           </p>
         </div>
       ) : (
@@ -181,6 +181,24 @@ export function ChangesPopover({
                             -{file.removedCount}
                           </span>
                         </span>
+
+                        {onRevertFile && file.pendingDelete && (
+                          <m.button
+                            type="button"
+                            whileTap={TAP_DETENT}
+                            transition={SPRING_TACTILE}
+                            data-testid="mss-changes-undo-delete"
+                            onClick={() => onRevertFile(file.fileId)}
+                            title="Keep this file — cancels the pending delete before it is pushed"
+                            className="rounded border px-1.5 py-0.5 text-[10px] font-medium transition-colors"
+                            style={{
+                              borderColor: "var(--mss-border)",
+                              color: "var(--mss-ink-muted)",
+                            }}
+                          >
+                            Undo delete
+                          </m.button>
+                        )}
 
                         {onRevertFile && !file.pendingDelete && (
                           <m.button

@@ -12,6 +12,9 @@ import type {
   RepositorySession,
 } from "@core/ports/repository-driver.port";
 import { driverRegistry } from "@core/registry/driver-registry";
+import { buildFilesFromPull } from "../utils/workspace-pull";
+import { PullConsole } from "./PullConsole";
+import type { PullProgressEvent } from "@core/ports/repository-driver.port";
 import {
   SANDBOX_SCHEMA,
   createSandboxProject,
@@ -157,6 +160,20 @@ export function ConnectRepoModal({
   const [candidateDirs, setCandidateDirs] = useState<string[]>([]);
   const [errorInfo, setErrorInfo] = useState<FormattedAuthError | null>(null);
   const [loading, setLoading] = useState(false);
+  // — Live Pull Activity Console state (initial connect + retries) —
+  const [pullEvents, setPullEvents] = useState<PullProgressEvent[]>([]);
+  const [pullPhase, setPullPhase] = useState<"idle" | "running" | "ready" | "error">(
+    "idle"
+  );
+  const lastConnectRef = useRef<{
+    repo: string;
+    branch: string;
+    dir: string;
+    token: string;
+  } | null>(null);
+  const pushPullEvent = useCallback((e: Omit<PullProgressEvent, "timestamp">) => {
+    setPullEvents((prev) => [...prev, { ...e, timestamp: Date.now() }]);
+  }, []);
   /**
    * The OAuth redirect hands its payload back in the URL hash, which this
    * component must scrub. The effect below re-runs whenever an identity it
@@ -198,6 +215,14 @@ export function ConnectRepoModal({
       }
 
       setLoading(true);
+      setPullEvents([]);
+      setPullPhase("running");
+      lastConnectRef.current = {
+        repo: normalized,
+        branch: rawBranch,
+        dir: rawDir,
+        token: authToken,
+      };
       try {
         const repoDriver = driverRegistry.getActiveRepository();
         const session = await repoDriver.connect({
@@ -207,10 +232,19 @@ export function ConnectRepoModal({
           token: authToken.trim(),
         });
         const perms = await repoDriver.checkPermissions(session);
-        const pulled = await repoDriver.pullWorkspace(session, rawDir.trim());
+        const pulled = await repoDriver.pullWorkspace(
+          session,
+          rawDir.trim(),
+          (event) => setPullEvents((prev) => [...prev, event])
+        );
         const dialect = driverRegistry.getActiveDialect();
 
         if (pulled.files.length === 0) {
+          pushPullEvent({
+            step: "error",
+            message: `No .dialogue scripts found under “${rawDir.trim()}”.`,
+          });
+          setPullPhase("error");
           setErrorInfo({
             kind: "404",
             message: `No .dialogue scripts found under Dialogue Folder "${rawDir.trim()}". Check the Dialogue Folder path.`,
@@ -219,20 +253,11 @@ export function ConnectRepoModal({
           return;
         }
 
-        const files: NarrativeProjectAST["files"] = {};
-        for (const blob of pulled.files) {
-          const folder = pulled.folders.find((f) => f.slug === blob.folderSlug);
-          const fileId = blob.repoPath;
-          files[fileId] = dialect.parseFile({
-            fileId,
-            folderId: folder?.id ?? "__default__",
-            folderSlug: blob.folderSlug,
-            fileName: blob.fileName,
-            repoPath: blob.repoPath,
-            baseBlobSha: blob.blobSha,
-            rawText: blob.rawText,
-          });
-        }
+        pushPullEvent({
+          step: "parse",
+          message: `Parsing ${pulled.files.length} .dialogue script(s) into the narrative graph…`,
+        });
+        const files = buildFilesFromPull(dialect, pulled);
 
         const metadataMap = new Map(Object.entries(pulled.metadataFiles));
         const schema: ProjectSchema = {
@@ -240,6 +265,14 @@ export function ConnectRepoModal({
           targetDialogueDir: pulled.targetDialogueDir,
         };
         const apiContract = await dialect.reflectApi(metadataMap, schema);
+
+        pushPullEvent({
+          step: "done",
+          message: `Graph ready — ${Object.keys(files).length} script(s) loaded.`,
+        });
+        setPullPhase("ready");
+        // Brief hold so the summary is readable before the studio mounts.
+        await new Promise((resolve) => setTimeout(resolve, 750));
 
         onConnected({
           project: {
@@ -259,12 +292,21 @@ export function ConnectRepoModal({
           token: authToken.trim(),
         });
       } catch (err) {
-        setErrorInfo(formatGitHubError(err));
+        const fmt = formatGitHubError(err);
+        setPullPhase("error");
+        // The driver emits its own `error` milestone; only backfill when the
+        // failure happened outside `pullWorkspace` (connect, permissions…).
+        setPullEvents((prev) =>
+          prev[prev.length - 1]?.step === "error"
+            ? prev
+            : [...prev, { step: "error", message: fmt.message, timestamp: Date.now() }]
+        );
+        setErrorInfo(fmt);
       } finally {
         setLoading(false);
       }
     },
-    [onConnected]
+    [onConnected, pushPullEvent]
   );
 
   useEffect(() => {
@@ -819,6 +861,44 @@ export function ConnectRepoModal({
                     </button>
                   )}
                 </div>
+              </div>
+            )}
+
+            {pullPhase !== "idle" && (
+              <div className="space-y-2">
+                <PullConsole events={pullEvents} phase={pullPhase} />
+                {pullPhase === "error" && (
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      data-testid="mss-pull-retry"
+                      disabled={loading}
+                      onClick={() => {
+                        const last = lastConnectRef.current;
+                        if (last) {
+                          void connectAndHydrate(last.repo, last.branch, last.dir, last.token);
+                        }
+                      }}
+                      className="min-h-[36px] rounded-lg px-3 text-xs font-semibold disabled:opacity-50"
+                      style={{ background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }}
+                    >
+                      ↻ Retry Pull
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="mss-pull-change-target"
+                      onClick={() => {
+                        setPullPhase("idle");
+                        setPullEvents([]);
+                        setErrorInfo(null);
+                      }}
+                      className="min-h-[36px] rounded-lg border px-3 text-xs font-medium"
+                      style={{ borderColor: "var(--mss-border)" }}
+                    >
+                      Change Branch / Repo
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 

@@ -6,6 +6,8 @@ import type {
   MergeMethod,
   MergeResult,
   PulledWorkspace,
+  PullProgressEvent,
+  PushProgressEvent,
   PullRequestResult,
   PullRequestSummary,
   PushBatchRequest,
@@ -147,9 +149,10 @@ export function createGitHubOctokitDriver(
 
     pullWorkspace(
       session: RepositorySession,
-      targetDialogueDir: string
+      targetDialogueDir: string,
+      onProgress?: (event: PullProgressEvent) => void
     ): Promise<PulledWorkspace> {
-      return pullGitHubWorkspace(requireClient(), session, targetDialogueDir);
+      return pullGitHubWorkspace(requireClient(), session, targetDialogueDir, onProgress);
     },
 
     checkUpstreamDrift(
@@ -185,13 +188,14 @@ export function createGitHubOctokitDriver(
     async pushToBranch(
       session: RepositorySession,
       branch: string,
-      request: Omit<PushBatchRequest, "mode" | "prTitle" | "prBody">
+      request: Omit<PushBatchRequest, "mode" | "prTitle" | "prBody">,
+      onProgress?: (event: PushProgressEvent) => void
     ): Promise<PushBatchResult> {
       const result = await pushGitHubBatch(
         requireClient(),
         { ...session, branch },
         { ...request, mode: "direct" },
-        pushOptions
+        { ...pushOptions, onProgress }
       );
       return { ...result, branch };
     },

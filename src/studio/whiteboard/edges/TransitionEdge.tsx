@@ -9,6 +9,7 @@ import {
 } from "@xyflow/react";
 import { m } from "motion/react";
 import { useWhiteboardActions } from "../WhiteboardActionsContext";
+import { useFunctionDragActive } from "../function-dock/function-drag-broadcast";
 import { SPRING_TACTILE, TAP_DETENT } from "../../ui/motion-tokens";
 
 export type TransitionPillKind =
@@ -104,11 +105,15 @@ function convergencePath(
   targetY: number,
   branchIndex = 0
 ): string {
-  const radius = 14;
   const drop = targetY >= sourceY ? 1 : -1;
   // Stagger vertical spine per branchIndex so sibling wires never share a trunk.
   const base = sourceX + Math.min(80, Math.max(40, (targetX - sourceX) * 0.4));
-  const x = Math.min(targetX - radius - 8, Math.max(sourceX + radius + 8, base + (branchIndex - 1) * 18));
+  const x = Math.min(targetX - 14 - 8, Math.max(sourceX + 14 + 8, base + (branchIndex - 1) * 18));
+  // Radii shrink to fit the shortest leg so bends stay round, never overshoot.
+  const radius = Math.max(
+    0,
+    Math.min(14, Math.abs(x - sourceX) * 0.45, Math.abs(targetY - sourceY) * 0.45)
+  );
   return [
     `M ${sourceX},${sourceY}`,
     `L ${x - (x > sourceX ? radius : -radius)},${sourceY}`,
@@ -130,16 +135,25 @@ function corridorPath(
   targetY: number,
   channelX: number
 ): string {
-  const radius = 14;
   const down = targetY >= sourceY;
-  const bendOut = channelX > sourceX ? radius : -radius;
-  const bendIn = targetX > channelX ? radius : -radius;
+  const bendOut = channelX > sourceX ? 1 : -1;
+  const bendIn = targetX > channelX ? 1 : -1;
+  // Rounded corners that adapt to the shortest leg (refined, never rigid-clip).
+  const radius = Math.max(
+    0,
+    Math.min(
+      14,
+      Math.abs(channelX - sourceX) * 0.45,
+      Math.abs(targetY - sourceY) * 0.45,
+      Math.abs(targetX - channelX) * 0.45
+    )
+  );
   return [
     `M ${sourceX},${sourceY}`,
-    `L ${channelX - bendOut},${sourceY}`,
+    `L ${channelX - bendOut * radius},${sourceY}`,
     `Q ${channelX},${sourceY} ${channelX},${sourceY + (down ? radius : -radius)}`,
     `L ${channelX},${targetY - (down ? radius : -radius)}`,
-    `Q ${channelX},${targetY} ${channelX + bendIn},${targetY}`,
+    `Q ${channelX},${targetY} ${channelX + bendIn * radius},${targetY}`,
     `L ${targetX},${targetY}`,
   ].join(" ");
 }
@@ -161,7 +175,10 @@ export const TransitionEdge = React.memo(function TransitionEdge({
   const { mutations, requestFunctionDrop, disconnectWire, connectingFrom } =
     useWhiteboardActions();
   const { zoom } = useViewport();
+  const fnDrag = useFunctionDragActive();
   const [dragHover, setDragHover] = React.useState(false);
+  // Plain pointer hover (no drag) lifts this wire + label above its siblings.
+  const [hovered, setHovered] = React.useState(false);
   // Blender bleed: while a wire is dragged out of THIS socket, every wire it
   // already owns lights up in the accent colour, marking the slot that is
   // about to be re-pointed (or taken over) on drop.
@@ -184,7 +201,12 @@ export const TransitionEdge = React.memo(function TransitionEdge({
     ? [
         corridorPath(sourceX, sourceY, targetX, targetY, channelX as number),
         channelX as number,
-        (sourceY + targetY) / 2,
+        // Keep the pill clear of BOTH horizontal runs: at least ~28px away
+        // from the source row and the target handle row, so it never crowds
+        // the magenta target handle on short corridors.
+        Math.abs(targetY - sourceY) >= 64
+          ? Math.min(Math.max((sourceY + targetY) / 2, Math.min(sourceY, targetY) + 28), Math.max(sourceY, targetY) - 28)
+          : (sourceY + targetY) / 2 - 28,
       ]
     : data?.isConvergence
       ? [
@@ -219,6 +241,9 @@ export const TransitionEdge = React.memo(function TransitionEdge({
   const showPill = Boolean(data?.pillKind) && zoom >= 0.45;
   const pillScale = Math.min(1.1, Math.max(0.65, zoom));
   const highlighted = Boolean(data?.isDropHighlighted) || dragHover;
+  // Visual hierarchy: idle wires recede, jump wires get a distinct muted
+  // portal tone, and hover/selection brings any wire forward crisply.
+  const lifted = hovered || selected;
 
   const pillBackground = isJump
     ? "var(--mss-pill-portal-bg)"
@@ -237,25 +262,37 @@ export const TransitionEdge = React.memo(function TransitionEdge({
 
   return (
     <>
-      {/* 24px-wide invisible hit-target path for wire drag-and-drop */}
+      {/*
+        Invisible hit-target path. At rest it stays a normal 24px wire target;
+        while a GAME FUNCTIONS pill is mid-drag it balloons to a forgiving
+        56px magnetic band and OWNS the drag events (stopPropagation), so the
+        canvas never double-arms a competing slot hint under the same cursor.
+      */}
       <path
         d={edgePath}
         fill="none"
         stroke="transparent"
-        strokeWidth={24}
+        strokeWidth={fnDrag ? 56 : 24}
         className="react-flow__edge-interaction"
+        onPointerEnter={() => setHovered(true)}
+        onPointerLeave={() => setHovered(false)}
         onDragOver={(e) => {
           if (e.dataTransfer.types.includes("application/mss-function")) {
             e.preventDefault();
+            e.stopPropagation();
             setDragHover(true);
           }
         }}
-        onDragLeave={() => setDragHover(false)}
+        onDragLeave={(e) => {
+          e.stopPropagation();
+          setDragHover(false);
+        }}
         onDrop={(e) => {
           const fnJson = e.dataTransfer.getData("application/mss-function");
           setDragHover(false);
           if (fnJson) {
             e.preventDefault();
+            e.stopPropagation();
             requestFunctionDrop(source, fnJson, {
               x: e.clientX,
               y: e.clientY,
@@ -266,25 +303,36 @@ export const TransitionEdge = React.memo(function TransitionEdge({
       <BaseEdge
         id={id}
         path={edgePath}
+        markerEnd="url(#mss-edge-arrow)"
         data-testid={dragHover ? "mss-edge-drop-glow" : undefined}
-        className={`${bleeding ? "mss-wire-bleed" : ""} ${
+        className={`mss-edge-visual ${bleeding ? "mss-wire-bleed" : ""} ${
           selected || highlighted || bleeding ? "mss-edge-active" : ""
-        }`.trim() || undefined}
+        }`.trim()}
         style={{
           stroke: bleeding
             ? "var(--mss-cta)"
             : highlighted
               ? "#0D9488"
-              : selected
-                ? "var(--accent)"
-                : "var(--mss-border)",
-          strokeWidth: bleeding || highlighted || selected ? 3 : 2,
-          strokeDasharray: isJump ? "7 5" : undefined,
+              : selected || hovered
+                ? isJump
+                  ? "var(--mss-pill-portal-ink)"
+                  : "var(--accent)"
+                : isJump
+                  ? // Muted portal blue: traceable without hovering, still calm.
+                    "color-mix(in srgb, var(--mss-pill-portal-ink) 55%, var(--mss-border))"
+                  : // Primary flow: a touch more ink than the raw hairline border.
+                    "color-mix(in srgb, var(--mss-border) 68%, var(--mss-ink))",
+          strokeWidth: bleeding || highlighted ? 3 : selected || hovered ? 2.5 : 2,
+          strokeDasharray: isJump ? "8 6" : undefined,
           filter: dragHover
             ? "drop-shadow(0 0 6px #0D9488)"
             : bleeding
               ? "drop-shadow(0 0 5px var(--mss-cta))"
-              : undefined,
+              : hovered || selected
+                ? isJump
+                  ? "drop-shadow(0 0 4px color-mix(in srgb, var(--mss-pill-portal-ink) 60%, transparent))"
+                  : undefined
+                : undefined,
         }}
       />
       {(showPill || data?.canDisconnect || data?.canMergeDialogue) && (
@@ -301,6 +349,8 @@ export const TransitionEdge = React.memo(function TransitionEdge({
               position: "absolute",
               transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px) scale(${pillScale})`,
               pointerEvents: "all",
+              // Hovered/selected edges (and their labels) rise above siblings.
+              zIndex: lifted ? 6 : isJump ? 3 : 1,
             }}
           >
             {showPill && (
@@ -308,9 +358,11 @@ export const TransitionEdge = React.memo(function TransitionEdge({
                 data-testid="mss-edge-pill"
                 data-pill-kind={data?.pillKind}
                 style={{
-                  background: pillBackground,
+                  // Opaque surface: mix the kind tint onto the card colour so
+                  // the underlying wire can never bleed through the text.
+                  background: `color-mix(in srgb, ${pillBackground} 84%, var(--mss-card-bg))`,
                   color: pillInk,
-                  borderColor: "color-mix(in srgb, var(--mss-border) 85%, transparent)",
+                  borderColor: `color-mix(in srgb, ${pillInk} 38%, transparent)`,
                   // Fork badges must fit inside the lane gutter they float in, so the
                   // canvas never shows a wire label sitting on top of a beat card.
                   maxWidth: isJump ? 150 : 96,
@@ -360,9 +412,14 @@ export const TransitionEdge = React.memo(function TransitionEdge({
                 whileTap={TAP_DETENT}
                 transition={SPRING_TACTILE}
                 className={`mss-pill flex h-4 w-4 shrink-0 items-center justify-center rounded-full border text-[10px] font-bold leading-none transition-all duration-150 ${
-                  selected
+                  selected || hovered
                     ? "scale-100 opacity-100"
-                    : "scale-90 opacity-0 group-hover:scale-100 group-hover:opacity-100"
+                    : // Invisible ≠ clickable: without this, the 16px hitbox
+                      // floats over whatever card sits behind the wire label
+                      // and steals its clicks (EXTEND-01 regression class).
+                      // Hovering the wire (path under the badge) or the label
+                      // group reveals the button and re-arms pointer events.
+                      "scale-90 opacity-0 pointer-events-none group-hover:pointer-events-auto group-hover:scale-100 group-hover:opacity-100"
                 }`}
                 style={{
                   borderColor: "var(--mss-border)",

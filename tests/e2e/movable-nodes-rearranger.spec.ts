@@ -9,7 +9,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 async function enterSandbox(page: Page) {
   await page.goto("/");
   await page.getByRole("button", { name: /Try Offline Sandbox/i }).click();
-  await expect(page.getByRole("button", { name: /Publish/i })).toBeVisible();
+  await expect(page.getByTestId("mss-publish-button")).toBeVisible();
 }
 
 /** Wait until the camera (viewport transform) stops animating. */
@@ -193,7 +193,7 @@ test.describe("Movable nodes & Sugiyama Rearranger (#7)", () => {
     await waitForCameraSettled(page);
 
     // Fresh sandbox boot is byte-identical to the seeded repo state.
-    await expect(page.getByText(/Synced/)).toBeVisible();
+    await expect(page.getByText(/Up to date/)).toBeVisible();
 
     const beat = page.getByTestId("mss-beat-card").first();
     const screenBefore = await nodeOf(beat).boundingBox();
@@ -208,7 +208,7 @@ test.describe("Movable nodes & Sugiyama Rearranger (#7)", () => {
     expect(Math.abs(screenAfter!.y - screenBefore!.y - 90)).toBeLessThan(8);
 
     // Moving cards is ephemeral canvas state: the git diff stays clean.
-    await expect(page.getByText(/Synced/)).toBeVisible();
+    await expect(page.getByText(/Up to date/)).toBeVisible();
     await expect(page.getByText(/edited/)).toHaveCount(0);
 
     // Editing prose rebuilds the CST projection; the manual override must win.

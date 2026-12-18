@@ -13,13 +13,21 @@ import {
   isMergeConflictError,
   type BranchInfo,
   type MergeMethod,
+  type PushProgressEvent,
   type PullRequestResult,
   type PullRequestSummary,
   type RepoMutation,
   type RepositorySession,
 } from "@core/ports/repository-driver.port";
 import { driverRegistry } from "@core/registry/driver-registry";
+import {
+  PullConsole,
+  PUSH_PHASE_LABELS,
+  type PullConsolePhase,
+} from "../onboarding/PullConsole";
 import { collectDraftTexts } from "./publish-baseline";
+import { buildWorkspacePushPlan } from "../utils/push-mutations";
+import { sanitizeBranchName } from "../utils/branch-name";
 
 import { findDanglingPortals } from "@core/beat-mutations";
 import type { MergeConflict } from "@core/merge/three-way-cst-merge";
@@ -44,6 +52,8 @@ export interface PublishModalProps {
     committedPaths: string[];
     deletedPaths: string[];
     pullRequestUrl?: string;
+    /** Branch the commit actually landed on (echoed back for toasts/links). */
+    branch?: string;
   }) => void;
   /**
    * Called after a branch/PR merge lands on `baseBranch`, so the studio can advance
@@ -92,8 +102,39 @@ export function PublishModal({
   );
   const [publishing, setPublishing] = useState(false);
   const [resultMsg, setResultMsg] = useState<string | null>(null);
+  const [resultLinks, setResultLinks] = useState<
+    Array<{ label: string; url: string }>
+  >([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isConflictError, setIsConflictError] = useState(false);
+
+  /* ── Push Activity console (same drawer as pull, push milestone labels).
+   * Events come from the octokit driver's real API steps; the modal only
+   * backfills a final error line when the driver never got to emit one. */
+  const [pushEvents, setPushEvents] = useState<PushProgressEvent[]>([]);
+  const [pushPhase, setPushPhase] = useState<PullConsolePhase>("running");
+  const pushProgress = useCallback((event: PushProgressEvent) => {
+    setPushEvents((prev) => [...prev, event]);
+    if (event.step === "done") setPushPhase("ready");
+    else if (event.step === "error") setPushPhase("error");
+  }, []);
+  const beginPushConsole = useCallback(() => {
+    setPushEvents([]);
+    setPushPhase("running");
+  }, []);
+  const finishPushConsoleWithError = useCallback(
+    (message: string) => {
+      setPushEvents((prev) => {
+        if (prev[prev.length - 1]?.step === "error") return prev;
+        return [
+          ...prev,
+          { step: "error", message, timestamp: Date.now() },
+        ];
+      });
+      setPushPhase("error");
+    },
+    []
+  );
 
   // Branch plumbing
   const [branches, setBranches] = useState<BranchInfo[]>([]);
@@ -125,6 +166,21 @@ export function PublishModal({
 
   const blockers = diagnostics.filter((d) => d.severity === "error");
   const warnings = diagnostics.filter((d) => d.severity === "warning");
+
+  // — Explicit target context so the writer always knows WHERE this lands —
+  const defaultBranch = useMemo(
+    () => branches.find((b) => b.isDefault)?.name ?? project.branch,
+    [branches, project.branch]
+  );
+  const repoUrl = session
+    ? `https://github.com/${session.owner}/${session.repo}`
+    : null;
+  const fileCount = useMemo(() => Object.keys(project.files).length, [project.files]);
+  const effectivePushBranch = createNewBranch
+    ? sanitizeBranchName(newBranchName) || "new-branch"
+    : targetBranch;
+  const pushingToDefault =
+    workflow === "push" && !createNewBranch && targetBranch === defaultBranch;
 
   const danglingPortals = useMemo(() => {
     if (!isOpen) return [];
@@ -165,8 +221,11 @@ export function PublishModal({
   useEffect(() => {
     if (!isOpen) return;
     setResultMsg(null);
+    setResultLinks([]);
     setErrorMsg(null);
     setIsConflictError(false);
+    setPushEvents([]);
+    setPushPhase("running");
     void refreshBranches();
     if (session) {
       const driver = driverRegistry.getActiveRepository();
@@ -190,11 +249,9 @@ export function PublishModal({
 
   const draftMutations = useCallback((): RepoMutation[] => {
     const drafts = collectDraftTexts(project, driverRegistry.getActiveDialect());
-    return Object.values(project.files).map((file) => ({
-      kind: "upsert" as const,
-      repoPath: file.repoPath,
-      content: drafts[file.fileId] ?? "",
-    }));
+    // Shared, tested builder: upserts + pending deletes (with sidecars) +
+    // rename cleanup + `.folionote` sidecar sync, in deterministic order.
+    return buildWorkspacePushPlan(project, drafts).mutations;
   }, [project]);
 
   /**
@@ -233,11 +290,26 @@ export function PublishModal({
       return;
     }
     const conflict = isMergeConflictError(err);
+    const raw = describeError(err);
+    // Stale base / rejected ref update: the remote moved while we were writing.
+    if (
+      /not a fast.?forward|stale info|reference.*(behind|changed)|has new commits/i.test(
+        raw
+      )
+    ) {
+      setIsConflictError(false);
+      setErrorMsg(
+        `The remote branch has newer commits, so this push was rejected — ` +
+          `nothing was overwritten. Click “Pull latest” in the top bar first, ` +
+          `review the incoming changes, then push again.`
+      );
+      return;
+    }
     setIsConflictError(conflict);
     setErrorMsg(
       conflict
-        ? `Merge conflict · ${describeError(err)}`
-        : describeError(err)
+        ? `Merge conflict · ${raw}`
+        : raw
     );
   };
 
@@ -256,23 +328,47 @@ export function PublishModal({
         );
         return;
       }
+      beginPushConsole();
       const driver = driverRegistry.getActiveRepository();
-      const result = await driver.pushToBranch(session, branch, {
-        baseCommitSha: project.baseCommitSha ?? "",
-        targetDialogueDir: project.targetDialogueDir,
-        commitMessage,
-        mutations,
-      });
+      const result = await driver.pushToBranch(
+        session,
+        branch,
+        {
+          baseCommitSha: project.baseCommitSha ?? "",
+          targetDialogueDir: project.targetDialogueDir,
+          commitMessage,
+          mutations,
+        },
+        pushProgress
+      );
       onPublished?.({
         newCommitSha: result.newCommitSha,
         committedPaths: result.committedPaths,
         deletedPaths: result.deletedPaths,
+        branch,
       });
+      const links: Array<{ label: string; url: string }> = [];
+      if (repoUrl) {
+        links.push({
+          label: `View commit ${result.newCommitSha.slice(0, 7)} on GitHub`,
+          url: `${repoUrl}/commit/${result.newCommitSha}`,
+        });
+        links.push({ label: `Browse branch ${branch}`, url: `${repoUrl}/tree/${encodeURIComponent(branch)}` });
+        if (branch !== defaultBranch) {
+          links.push({
+            label: `Open a Pull Request ${branch} → ${defaultBranch}`,
+            url: `${repoUrl}/pull/new/${encodeURIComponent(branch)}`,
+          });
+        }
+      }
+      setResultLinks(links);
       setResultMsg(
         `Pushed ${result.committedPaths.length} file(s) to ${branch} · ` +
           `${result.newCommitSha.slice(0, 7)} · baseline rebaselined`
       );
     } catch (err) {
+      const message = describeError(err);
+      finishPushConsoleWithError(message || "Push failed.");
       fail(err);
     } finally {
       setPublishing(false);
@@ -297,13 +393,19 @@ export function PublishModal({
         );
         return;
       }
+      beginPushConsole();
       const driver = driverRegistry.getActiveRepository();
-      const pushed = await driver.pushToBranch(session, head, {
-        baseCommitSha: project.baseCommitSha ?? "",
-        targetDialogueDir: project.targetDialogueDir,
-        commitMessage,
-        mutations,
-      });
+      const pushed = await driver.pushToBranch(
+        session,
+        head,
+        {
+          baseCommitSha: project.baseCommitSha ?? "",
+          targetDialogueDir: project.targetDialogueDir,
+          commitMessage,
+          mutations,
+        },
+        pushProgress
+      );
       const pr = await driver.createPullRequest(session, {
         headBranch: head,
         baseBranch: prBase,
@@ -316,13 +418,23 @@ export function PublishModal({
         committedPaths: pushed.committedPaths,
         deletedPaths: pushed.deletedPaths,
         pullRequestUrl: pr.url,
+        branch: head,
       });
       setMergeHead(head);
       setMergePrNumber(pr.number);
+      setResultLinks([
+        { label: `Review PR #${pr.number} on GitHub`, url: pr.url },
+      ]);
       setResultMsg(
         `Pull request #${pr.number} opened: ${head} → ${prBase} (${pr.url})`
       );
+      pushProgress({
+        step: "done",
+        message: `Push + PR complete · commit ${pushed.newCommitSha.slice(0, 7)} · PR #${pr.number}`,
+        timestamp: Date.now(),
+      });
     } catch (err) {
+      finishPushConsoleWithError(describeError(err) || "Publish failed.");
       fail(err);
     } finally {
       setPublishing(false);
@@ -411,7 +523,20 @@ export function PublishModal({
         }}
       >
         <div className="flex items-center justify-between">
-          <h2 className="text-base font-semibold">Publish to GitHub</h2>
+          <div>
+            <h2 className="text-base font-semibold">Publish to GitHub</h2>
+            <p
+              data-testid="mss-publish-target"
+              className="mt-0.5 text-[11px]"
+              style={{ color: "var(--mss-ink-muted)" }}
+            >
+              {workflow === "push"
+                ? `Target: ${session ? `${session.owner}/${session.repo}` : project.repoSlug} · branch ${createNewBranch ? `${newBranchName.trim() || "new-branch"} (new)` : targetBranch}`
+                : workflow === "pull-request"
+                  ? `Target: PR ${createNewBranch ? newBranchName.trim() || "new-branch" : prHead || "—"} → ${prBase}`
+                  : `Target: merge ${mergeSource === "pr" ? `PR #${mergePrNumber ?? "—"}` : mergeHead || "—"} → ${mergeBase}`}
+            </p>
+          </div>
           <m.button
             type="button"
             onClick={onClose}
@@ -623,6 +748,29 @@ export function PublishModal({
                 {targetBranch} is protected — prefer a Pull Request.
               </p>
             )}
+            {pushingToDefault && !branchProtected && (
+              <div
+                data-testid="mss-publish-main-hint"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-amber-900"
+              >
+                <span>
+                  Pushing directly to <code>{defaultBranch}</code> updates
+                  everyone&apos;s main script. Prefer creating a new branch for
+                  experiments.
+                </span>
+                <button
+                  type="button"
+                  data-testid="mss-publish-create-branch-shortcut"
+                  onClick={() => {
+                    setCreateNewBranch(true);
+                    setNewBranchFrom(targetBranch);
+                  }}
+                  className="rounded border border-amber-400 bg-white px-2 py-0.5 font-semibold"
+                >
+                  + Create a new branch instead
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -804,14 +952,45 @@ export function PublishModal({
           </div>
         )}
 
+        {publishing || pushEvents.length > 0 ? (
+          <PullConsole
+            events={pushEvents}
+            phase={pushPhase}
+            idPrefix="push"
+            title="Push Activity"
+            labels={PUSH_PHASE_LABELS}
+          />
+        ) : null}
+
         {resultMsg && (
-          <p
-            className="rounded-lg bg-emerald-100 px-3 py-2 text-xs text-emerald-900"
-            role="status"
-            data-testid="mss-publish-status"
-          >
-            {resultMsg}
-          </p>
+          <div className="space-y-1.5">
+            <p
+              className="rounded-lg bg-emerald-100 px-3 py-2 text-xs text-emerald-900"
+              role="status"
+              data-testid="mss-publish-status"
+            >
+              {resultMsg}
+            </p>
+            {resultLinks.length > 0 && (
+              <div
+                data-testid="mss-publish-result-links"
+                className="flex flex-wrap gap-x-3 gap-y-1 px-1"
+              >
+                {resultLinks.map((link) => (
+                  <a
+                    key={link.url}
+                    href={link.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-[11px] font-medium underline"
+                    style={{ color: "var(--mss-cta)" }}
+                  >
+                    {link.label} ↗
+                  </a>
+                ))}
+              </div>
+            )}
+          </div>
         )}
 
         {errorMsg && (
@@ -845,7 +1024,8 @@ export function PublishModal({
               isSandbox ||
               publishing ||
               Boolean(pushLockHolder) ||
-              (workflow !== "merge" && blockers.length > 0)
+              (workflow !== "merge" &&
+                (blockers.length > 0 || !commitMessage.trim()))
             }
             onClick={() =>
               void (
@@ -865,9 +1045,9 @@ export function PublishModal({
               : publishing
                 ? "Working…"
                 : workflow === "push"
-                  ? "Commit & Push"
+                  ? `Push ${fileCount} file${fileCount === 1 ? "" : "s"} to ${effectivePushBranch}`
                   : workflow === "pull-request"
-                    ? "Push & Open Pull Request"
+                    ? `Push & open PR ${createNewBranch ? newBranchName.trim() || "new-branch" : prHead || "head"} → ${prBase}`
                     : "Merge Now"}
           </button>
         </div>

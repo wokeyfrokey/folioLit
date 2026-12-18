@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, m } from "motion/react";
 import { useStudioTheme, type StudioTheme } from "../theme/ThemeProvider";
 import { AccentMenu } from "./AccentMenu";
+import { BranchMenu } from "./BranchMenu";
 import { ChangesPopover, type TeleportTarget } from "./ChangesPopover";
 import type { WorkspaceChangesIndex } from "../utils/workspace-changes";
+import type { BranchInfo } from "@core/ports/repository-driver.port";
 import { TAP_DETENT, SPRING_TACTILE } from "../ui/motion-tokens";
 
 export interface TopBarProps {
@@ -23,8 +25,21 @@ export interface TopBarProps {
   onToggleSidebar: () => void;
   onRefreshApi: () => void;
   onOpenFeatures?: () => void;
-  hasUpstreamDrift?: boolean;
-  onRebaseSync?: () => void;
+  // — GitHub branch/sync clarity (all no-ops hidden in Sandbox mode) —
+  defaultBranch: string;
+  branches: BranchInfo[];
+  branchesLoading: boolean;
+  branchesError: string | null;
+  /** True when the remote head of the tracked branch moved past our baseline. */
+  remoteAhead: boolean;
+  /** Any branch switch / create / pull network operation is in flight. */
+  syncBusy: boolean;
+  onListBranches: () => void;
+  onSwitchBranch: (branch: string) => void;
+  onCreateBranch: (name: string) => void;
+  onPullLatest: () => void;
+  /** Fold remote commits into the local drafts (CST 3-way) instead of discarding. */
+  onMergePull: () => void;
   onDisconnect?: () => void;
   /**
    * Optional dedicated sign-out (POST /auth/logout + disconnect). When
@@ -65,28 +80,50 @@ export function TopBar({
   onToggleSidebar,
   onRefreshApi,
   onOpenFeatures,
-  hasUpstreamDrift,
-  onRebaseSync,
+  defaultBranch,
+  branches,
+  branchesLoading,
+  branchesError,
+  remoteAhead,
+  syncBusy,
+  onListBranches,
+  onSwitchBranch,
+  onCreateBranch,
+  onPullLatest,
+  onMergePull,
   onDisconnect,
   onSignOut,
   onPublishClick,
 }: TopBarProps) {
   const { theme, setTheme } = useStudioTheme();
   const [changesOpen, setChangesOpen] = useState(false);
+  const [branchOpen, setBranchOpen] = useState(false);
+  const [pullConfirmOpen, setPullConfirmOpen] = useState(false);
   const changesWrapRef = useRef<HTMLDivElement | null>(null);
+  const branchWrapRef = useRef<HTMLDivElement | null>(null);
+  const pullWrapRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!changesOpen) {
+    if (!changesOpen && !branchOpen && !pullConfirmOpen) {
       return;
     }
     const onDocMouseDown = (e: MouseEvent) => {
-      if (!changesWrapRef.current?.contains(e.target as Node)) {
+      const node = e.target as Node;
+      if (changesOpen && !changesWrapRef.current?.contains(node)) {
         setChangesOpen(false);
+      }
+      if (branchOpen && !branchWrapRef.current?.contains(node)) {
+        setBranchOpen(false);
+      }
+      if (pullConfirmOpen && !pullWrapRef.current?.contains(node)) {
+        setPullConfirmOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setChangesOpen(false);
+        setBranchOpen(false);
+        setPullConfirmOpen(false);
       }
     };
     document.addEventListener("mousedown", onDocMouseDown);
@@ -95,7 +132,22 @@ export function TopBar({
       document.removeEventListener("mousedown", onDocMouseDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [changesOpen]);
+  }, [changesOpen, branchOpen, pullConfirmOpen]);
+
+  const syncStatusLabel =
+    editedCount > 0
+      ? `${editedCount} unpublished ${editedCount === 1 ? "change" : "changes"}`
+      : remoteAhead
+        ? "Remote updates available"
+        : "Up to date ✓";
+
+  const requestPull = () => {
+    if (editedCount > 0) {
+      setPullConfirmOpen((v) => !v);
+      return;
+    }
+    onPullLatest();
+  };
 
   return (
     <header
@@ -119,6 +171,103 @@ export function TopBar({
         <span className="truncate text-sm font-semibold tracking-tight max-w-[120px] sm:max-w-none">
           {repoSlug}
         </span>
+
+        {/* Branch context: which branch am I editing? Click → switch/create. */}
+        {!isSandbox && (
+          <div ref={branchWrapRef} className="relative inline-flex">
+            <m.button
+              type="button"
+              data-testid="mss-branch-pill"
+              aria-expanded={branchOpen}
+              aria-haspopup="menu"
+              aria-label={`Branch ${branch} — switch or create a branch`}
+              title={branch === defaultBranch ? `${branch} · default branch` : branch}
+              onClick={() => {
+                setBranchOpen((v) => !v);
+                if (!branchOpen) onListBranches();
+              }}
+              whileTap={TAP_DETENT}
+              transition={SPRING_TACTILE}
+              className="mss-pill inline-flex min-h-[28px] items-center gap-1.5 border px-2.5 py-0.5 text-xs font-medium"
+              style={{
+                borderColor: "var(--mss-border)",
+                color: "var(--mss-ink)",
+                background: "var(--mss-card-bg)",
+              }}
+            >
+              <svg
+                aria-hidden
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <line x1="6" y1="3" x2="6" y2="15" />
+                <circle cx="18" cy="6" r="3" />
+                <circle cx="6" cy="18" r="3" />
+                <path d="M18 9a9 9 0 0 1-9 9" />
+              </svg>
+              <span className="max-w-[160px] truncate font-mono">{branch}</span>
+              {branch === defaultBranch && (
+                <span
+                  className="hidden rounded px-1 py-0.5 text-[9px] font-semibold lg:inline"
+                  style={{
+                    background: "var(--mss-pill-condition-bg)",
+                    color: "var(--mss-pill-condition-ink)",
+                  }}
+                >
+                  default
+                </span>
+              )}
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 12 12"
+                fill="none"
+                aria-hidden="true"
+                className={`transition-transform duration-150 ${branchOpen ? "rotate-180" : ""}`}
+              >
+                <path
+                  d="M3 4.5 6 7.5 9 4.5"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </m.button>
+            <AnimatePresence>
+              {branchOpen && (
+                <BranchMenu
+                  currentBranch={branch}
+                  defaultBranch={defaultBranch}
+                  branches={branches}
+                  loading={branchesLoading}
+                  error={branchesError}
+                  dirtyCount={editedCount}
+                  busy={syncBusy}
+                  canSwitch
+                  onRefresh={onListBranches}
+                  onSwitch={(target) => {
+                    setBranchOpen(false);
+                    onSwitchBranch(target);
+                  }}
+                  onCreate={(name) => {
+                    setBranchOpen(false);
+                    onCreateBranch(name);
+                  }}
+                  onClose={() => setBranchOpen(false)}
+                />
+              )}
+            </AnimatePresence>
+          </div>
+        )}
+
+        {/* Status badge: plain-language sync state; click → per-file changes. */}
         <div ref={changesWrapRef} className="relative hidden md:inline-flex">
           <m.button
             type="button"
@@ -127,22 +276,23 @@ export function TopBar({
             aria-haspopup="dialog"
             aria-label={
               editedCount > 0
-                ? `${branch}: ${editedCount} edited files — inspect changes`
-                : `${branch}: workspace synced — inspect changes`
+                ? `${editedCount} unpublished ${editedCount === 1 ? "change" : "changes"} — inspect them`
+                : remoteAhead
+                  ? `Remote branch has newer commits — inspect changes`
+                  : `${branch}: everything published — inspect changes`
             }
             onClick={() => setChangesOpen((v) => !v)}
             whileTap={TAP_DETENT}
             transition={SPRING_TACTILE}
             className="mss-pill inline-flex min-h-[28px] items-center gap-1.5 border px-2.5 py-0.5 text-xs font-medium transition-colors"
             style={{
-              borderColor: editedCount > 0 ? "var(--mss-cta)" : "var(--mss-border)",
+              borderColor:
+                editedCount > 0 || remoteAhead ? "var(--mss-cta)" : "var(--mss-border)",
               color: editedCount > 0 ? "var(--mss-ink)" : "var(--mss-ink-muted)",
               background: "var(--mss-card-bg)",
             }}
           >
-            <span>
-              {branch} · {editedCount > 0 ? `${editedCount} edited` : "Synced ✓"}
-            </span>
+            <span>{syncStatusLabel}</span>
             <svg
               width="12"
               height="12"
@@ -173,6 +323,7 @@ export function TopBar({
             )}
           </AnimatePresence>
         </div>
+
         {isSandbox && (
           <span
             className="mss-pill hidden px-2.5 py-0.5 text-xs font-medium lg:inline-flex"
@@ -187,6 +338,99 @@ export function TopBar({
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+        {!isSandbox && (
+          <div ref={pullWrapRef} className="relative">
+            <m.button
+              type="button"
+              onClick={requestPull}
+              disabled={syncBusy}
+              aria-label={`Pull latest from ${branch}`}
+              title={`Downloads the newest commits of ${repoSlug}/${branch} into this workspace`}
+              data-testid="mss-pull-latest"
+              whileTap={syncBusy ? undefined : TAP_DETENT}
+              transition={SPRING_TACTILE}
+              className="mss-pill inline-flex min-h-[40px] items-center gap-1.5 border px-2.5 py-1 text-xs font-medium sm:min-h-[28px]"
+              style={{
+                borderColor: remoteAhead ? "var(--mss-cta)" : "var(--mss-border)",
+                color: remoteAhead ? "var(--mss-cta)" : "var(--mss-ink)",
+                background: remoteAhead ? "var(--accent-soft)" : "transparent",
+              }}
+            >
+              ↓ {syncBusy ? "Syncing…" : remoteAhead ? "Pull latest" : `Pull from ${branch}`}
+            </m.button>
+
+            {pullConfirmOpen && (
+              <div
+                role="alertdialog"
+                aria-label={`Discard local changes and pull ${branch}?`}
+                data-testid="mss-pull-confirm"
+                className="absolute right-0 top-full z-50 mt-1.5 w-[300px] max-w-[calc(100vw-24px)] rounded-xl border p-3 text-[11px] shadow-xl"
+                style={{
+                  borderColor: "var(--mss-border)",
+                  background: "var(--mss-card-bg)",
+                  color: "var(--mss-ink)",
+                }}
+              >
+                <p className="font-semibold">
+                  Pull {branch} with {editedCount} unpublished{" "}
+                  {editedCount === 1 ? "change" : "changes"}?
+                </p>
+                <p className="mt-1 leading-relaxed" style={{ color: "var(--mss-ink-muted)" }}>
+                  Pulling replaces the local drafts with GitHub&apos;s latest files.
+                  {remoteAhead
+                    ? ` GitHub also has new commits on ${branch}.`
+                    : ""}{" "}
+                  {remoteAhead
+                    ? "Merge & Pull folds those commits into your drafts without losing them."
+                    : "Push first to keep them, or discard and pull."}
+                </p>
+                <div className="mt-2 flex flex-wrap justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPullConfirmOpen(false)}
+                    data-testid="mss-pull-confirm-cancel"
+                    className="rounded border px-2.5 py-1 font-medium"
+                    style={{ borderColor: "var(--mss-border)" }}
+                  >
+                    Cancel
+                  </button>
+                  {remoteAhead && (
+                    <button
+                      type="button"
+                      disabled={syncBusy}
+                      onClick={() => {
+                        setPullConfirmOpen(false);
+                        onMergePull();
+                      }}
+                      data-testid="mss-pull-confirm-merge"
+                      className="mss-pill rounded border px-2.5 py-1 font-semibold disabled:opacity-50"
+                      style={{
+                        borderColor: "var(--mss-cta)",
+                        background: "var(--accent-soft)",
+                        color: "var(--mss-cta)",
+                      }}
+                    >
+                      Merge &amp; Pull
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={syncBusy}
+                    onClick={() => {
+                      setPullConfirmOpen(false);
+                      onPullLatest();
+                    }}
+                    data-testid="mss-pull-confirm-discard"
+                    className="rounded border border-rose-400 px-2.5 py-1 font-semibold text-rose-700 disabled:opacity-50"
+                  >
+                    Discard &amp; Pull
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         <m.button
           type="button"
           onClick={onUndo}
@@ -282,20 +526,6 @@ export function TopBar({
           </m.button>
         )}
 
-        {hasUpstreamDrift && onRebaseSync && (
-          <button
-            type="button"
-            onClick={onRebaseSync}
-            className="mss-pill min-h-[40px] px-3 py-1 text-xs font-semibold sm:min-h-[28px]"
-            style={{
-              background: "var(--mss-pill-condition-bg)",
-              color: "var(--mss-pill-condition-ink)",
-            }}
-          >
-            ⇄ Rebase &amp; Sync
-          </button>
-        )}
-
         <button
           type="button"
           onClick={onRefreshApi}
@@ -355,6 +585,17 @@ export function TopBar({
         <m.button
           type="button"
           onClick={onPublishClick}
+          data-testid="mss-publish-button"
+          aria-label={
+            isSandbox
+              ? `Push ${editedCount} file(s) to ${branch} (disabled in Sandbox)`
+              : `Push ${editedCount} file(s) to ${branch} on GitHub`
+          }
+          title={
+            isSandbox
+              ? "Sandbox drafts stay local — connect GitHub to push"
+              : `Upload your local drafts to ${repoSlug} · branch ${branch}`
+          }
           whileTap={TAP_DETENT}
           whileHover={{ scale: 1.02 }}
           transition={SPRING_TACTILE}
@@ -372,8 +613,10 @@ export function TopBar({
               style={{ background: "var(--mss-cta-ink)" }}
             />
           )}
-          <span className="sm:hidden">↑ Publish ({editedCount})</span>
-          <span className="hidden sm:inline">↑ Publish to GitHub ({editedCount})</span>
+          <span className="sm:hidden">↑ Push {editedCount}</span>
+          <span className="hidden sm:inline">
+            ↑ Push {editedCount} file{editedCount === 1 ? "" : "s"} to {branch}
+          </span>
         </m.button>
       </div>
     </header>

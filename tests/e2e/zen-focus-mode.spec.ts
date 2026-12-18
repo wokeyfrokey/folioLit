@@ -16,7 +16,7 @@ import { expect, test, type Page } from "@playwright/test";
 async function enterSandbox(page: Page) {
   await page.goto("/");
   await page.getByRole("button", { name: /Try Offline Sandbox/i }).click();
-  await expect(page.getByRole("button", { name: /Publish/i })).toBeVisible();
+  await expect(page.getByTestId("mss-publish-button")).toBeVisible();
   await expect(page.locator(".react-flow__node").first()).toBeVisible();
 }
 
@@ -134,7 +134,7 @@ test.describe("Focus / Zen Mode (#13)", () => {
         .not.toBe(before);
 
       // 5. Zen mode is pure UI: no content edit was ever registered.
-      await expect(page.getByText(/1 edited/)).toBeHidden();
+      await expect(page.getByText(/1 unpublished/)).toBeHidden();
 
       // 6. Ctrl+\ glides everything back and controls are interactive.
       await page.keyboard.press("Control+Backslash");

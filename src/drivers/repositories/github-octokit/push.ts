@@ -4,6 +4,7 @@ import type { DialectDriver } from "@core/ports/dialect-driver.port";
 import type {
   PushBatchRequest,
   PushBatchResult,
+  PushProgressEvent,
   RepositorySession,
 } from "@core/ports/repository-driver.port";
 import {
@@ -63,6 +64,8 @@ export interface PushBatchOptions {
   schema?: ProjectSchema;
   dateProvider?: () => Date;
   baseBlobShas?: Record<string, string>;
+  /** Live milestone sink (Push Activity console). Never fails the push. */
+  onProgress?: (event: PushProgressEvent) => void;
 }
 
 export async function pushGitHubBatch(
@@ -71,6 +74,23 @@ export async function pushGitHubBatch(
   request: PushBatchRequest,
   options?: PushBatchOptions
 ): Promise<PushBatchResult> {
+  const emit = (
+    step: PushProgressEvent["step"],
+    message: string,
+    rest?: Partial<Pick<PushProgressEvent, "current" | "total" | "detail">>
+  ) => {
+    try {
+      options?.onProgress?.({ step, message, timestamp: Date.now(), ...rest });
+    } catch {
+      /* a broken listener must never fail a push */
+    }
+  };
+  emit(
+    "scope",
+    `Checked ${request.mutations.length} change${
+      request.mutations.length === 1 ? "" : "s"
+    } against ${request.targetDialogueDir}/ + linter`
+  );
   // 1. Enforce targetDialogueDir path allowlist before any GitHub API call
   for (const mutation of request.mutations) {
     assertPathInScope(mutation.repoPath, request.targetDialogueDir);
@@ -100,6 +120,11 @@ export async function pushGitHubBatch(
       repo: session.repo,
       commit_sha: request.baseCommitSha,
     });
+    emit(
+      "base",
+      `Base commit ${request.baseCommitSha.slice(0, 7)} loaded`,
+      { total: request.mutations.length, current: 0 }
+    );
 
     const treeEntries: Array<{
       path: string;
@@ -110,6 +135,7 @@ export async function pushGitHubBatch(
     const committedPaths: string[] = [];
     const deletedPaths: string[] = [];
 
+    let pushedCount = 0;
     for (const mutation of request.mutations) {
       const cleanPath = normalizePath(mutation.repoPath);
       if (mutation.kind === "upsert") {
@@ -183,6 +209,19 @@ export async function pushGitHubBatch(
           }
         }
       }
+      pushedCount += 1;
+      const leaf = cleanPath.split("/").pop() ?? cleanPath;
+      emit(
+        "blob",
+        mutation.kind === "upsert"
+          ? `Uploaded ${leaf}`
+          : `Removed ${leaf}${
+              mutation.sidecarPaths?.length
+                ? ` (+${mutation.sidecarPaths.length} sidecar)`
+                : ""
+            }`,
+        { current: pushedCount, total: request.mutations.length, detail: cleanPath }
+      );
     }
 
     const newTree = await client.git.createTree({
@@ -191,6 +230,7 @@ export async function pushGitHubBatch(
       base_tree: baseCommit.data.tree.sha,
       tree: treeEntries,
     });
+    emit("tree", `Commit tree assembled (${treeEntries.length} entries)`);
 
     const newCommit = await client.git.createCommit({
       owner: session.owner,
@@ -199,6 +239,7 @@ export async function pushGitHubBatch(
       tree: newTree.data.sha,
       parents: [request.baseCommitSha],
     });
+    emit("commit", `Commit ${newCommit.data.sha.slice(0, 7)} created`);
 
     const newCommitSha = newCommit.data.sha;
 
@@ -210,6 +251,14 @@ export async function pushGitHubBatch(
         sha: newCommitSha,
         force: false,
       });
+      emit(
+        "ref",
+        `Branch ${session.branch} moved to ${newCommitSha.slice(0, 7)}`
+      );
+      emit(
+        "done",
+        `Pushed ${committedPaths.length} file(s), removed ${deletedPaths.length}`
+      );
 
       return {
         newCommitSha,
@@ -245,6 +294,7 @@ export async function pushGitHubBatch(
         sha: newCommitSha,
       });
     }
+    emit("ref", `Branch ${prBranch} points at ${newCommitSha.slice(0, 7)}`);
 
     const existingPrs = await client.pulls.list({
       owner: session.owner,
@@ -267,7 +317,18 @@ export async function pushGitHubBatch(
           `Automated narrative batch from Master Script Studio.\n\n- Updated: ${committedPaths.length}\n- Deleted: ${deletedPaths.length}`,
       });
       pullRequestUrl = createdPr.data.html_url;
+      emit("pr", `Pull request opened → ${pullRequestUrl}`, {
+        detail: pullRequestUrl,
+      });
+    } else {
+      emit("pr", `Existing open PR reused → ${pullRequestUrl}`, {
+        detail: pullRequestUrl,
+      });
     }
+    emit(
+      "done",
+      `Pushed ${committedPaths.length} file(s) onto ${prBranch} for PR`
+    );
 
     return {
       newCommitSha,

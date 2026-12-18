@@ -366,8 +366,10 @@ test.describe("GitHub Authentication & Repository Sync Usability", () => {
     await page.goto(
       "/?repo=AlaineMagz/Across-The-Table&branch=main&dir=Resources/Dialogue+Scripts"
     );
-    await expect(page.getByText("AlaineMagz/Across-The-Table")).toBeVisible();
-    await expect(page.getByText("Gab's Old Diary (Week1).dialogue")).toBeVisible();
+    // Scoped: the Pull Activity Console + branch pill can echo these strings, so
+    // assert on the first match rather than a strict single match.
+    await expect(page.getByText("AlaineMagz/Across-The-Table").first()).toBeVisible();
+    await expect(page.getByText("Gab's Old Diary (Week1).dialogue").first()).toBeVisible();
   });
 
   test("AUTH-10: Tab-indented ~ start, same-indent beats, CRLF, and StoryState autoload hydrate with 0 false edits", async ({
@@ -507,7 +509,7 @@ test.describe("GitHub Authentication & Repository Sync Usability", () => {
     await page.getByRole("button", { name: "Open Narrative Workspace" }).click();
 
     await expect(page.getByText("Gab's DVD (Week2).dialogue")).toBeVisible();
-    await expect(page.getByText(/main · Synced ✓/)).toBeVisible();
+    await expect(page.getByText(/Up to date ✓/)).toBeVisible();
 
     // All beats inside `\t~ start` and `\t~ after_section_1` must expand onto canvas.
     await expect(page.getByText("Good morning.", { exact: false }).first()).toBeVisible();

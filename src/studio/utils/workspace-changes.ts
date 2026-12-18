@@ -12,6 +12,12 @@ import {
   type LineDiffHunk,
   type LineDiffRow,
 } from "@core/diff/line-diff";
+import {
+  emptyFolioNoteFile,
+  getNoteFilePath,
+  serializeFolioNoteFile,
+  withScriptRef,
+} from "@core/folionote";
 import type { DialectDriver } from "@core/ports/dialect-driver.port";
 
 export interface WorkspaceChangeEntry {
@@ -380,7 +386,20 @@ export function buildWorkspaceChangesIndex(
           : draftText;
 
     const diff = diffLineTexts(baselineText, draftText);
-    if (diff.unchanged) {
+    const renamed = !!file.renamedFromPath;
+    const notesPublishedPath = file.repoPath;
+    const notesDirty =
+      (file.folioNotes !== undefined && file.folioNotes.notes.length > 0) ||
+      file.folioNotesBaseline !== undefined
+        ? serializeFolioNoteFile(
+            withScriptRef(
+              file.folioNotes ?? emptyFolioNoteFile(notesPublishedPath),
+              notesPublishedPath
+            )
+          ) !== file.folioNotesBaseline
+        : false;
+
+    if (diff.unchanged && !renamed && !notesDirty) {
       continue;
     }
 
@@ -388,7 +407,39 @@ export function buildWorkspaceChangesIndex(
     const hunks = groupLineHunks(diff, 0);
     const beatRefs = flattenFileBeats(file);
 
-    const changes: WorkspaceChangeEntry[] = hunks.map((hunk) => {
+    const changes: WorkspaceChangeEntry[] = [];
+    if (renamed) {
+      changes.push({
+        id: `${file.fileId}::renamed`,
+        fileId: file.fileId,
+        repoPath: file.repoPath,
+        sectionTitle: null,
+        lineNumber: 1,
+        beatUid: null,
+        summary: `Renamed from ${file.renamedFromPath!.split("/").pop() ?? file.renamedFromPath}`,
+        removedLine: file.renamedFromPath ?? null,
+        addedLine: file.repoPath,
+      });
+    }
+    if (notesDirty) {
+      const count = file.folioNotes?.notes.length ?? 0;
+      changes.push({
+        id: `${file.fileId}::notes`,
+        fileId: file.fileId,
+        repoPath: getNoteFilePath(file.repoPath),
+        sectionTitle: null,
+        lineNumber: 1,
+        beatUid: null,
+        summary:
+          count === 0
+            ? "Removed sticky notes"
+            : `Updated ${count} sticky note${count === 1 ? "" : "s"}`,
+        removedLine: null,
+        addedLine: null,
+      });
+    }
+
+    const hunkChanges = hunks.map((hunk) => {
       const addedLines = hunk.rows
         .filter((r) => r.kind === "add")
         .map((r) => r.content);
@@ -425,6 +476,7 @@ export function buildWorkspaceChangesIndex(
         addedLine: pickPreviewLine(addedLines),
       };
     });
+    changes.push(...hunkChanges);
 
     totalAdded += diff.additions;
     totalRemoved += diff.deletions;

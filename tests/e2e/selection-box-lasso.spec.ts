@@ -105,7 +105,7 @@ test.describe("Box/Lasso Select (V) & Floating Selection Action Bar", () => {
     await expect(page.getByTestId("mss-staged-badge").first()).toContainText(
       "Staged · Not in .dialogue"
     );
-    await expect(page.getByText(/main · Synced ✓/)).toBeVisible();
+    await expect(page.getByText(/Up to date ✓/)).toBeVisible();
     expect(await overlappingPairs(page)).toBe(0);
     expect(errors).toEqual([]);
   });

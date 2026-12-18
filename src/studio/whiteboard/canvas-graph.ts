@@ -856,11 +856,82 @@ function findOptionOwner(
  * Cross-section `=> target` wires, including inline jump options. Each jump gets
  * its own routing channel x so parallel long jumps never share a corridor.
  */
+/**
+ * Places the jump trunk OUTSIDE every card the corridor could clip: right of
+ * both endpoint cards, then pushed past each obstacle that crosses the trunk
+ * band, the exit run (source row) or the entry run (target row). Backward
+ * jumps (`=> after_section_1` written in a later section) previously parked
+ * the trunk just right of the TARGET column, so the vertical drop cut through
+ * every section in between — the loop now clears the whole span. Monotonic
+ * rightward growth with a bounded pass count keeps layout deterministic.
+ */
+function routeChannelX(
+  boxes: Map<string, PlacedBox>,
+  sourceId: string,
+  targetId: string,
+  sourceBox: PlacedBox,
+  targetBox: PlacedBox,
+  startX?: number
+): number {
+  const CLEAR = 28;
+  // The label pill sits ON the trunk and is up to ~150px wide; no foreign
+  // card may fall inside that envelope, so the trunk band clears a wider box
+  // than the bare wire needs.
+  const PILL = 84;
+  let x = Math.max(
+    startX ?? 0,
+    Math.max(
+      sourceBox.x + sourceBox.width,
+      targetBox.x + targetBox.width
+    ) + JUMP_CHANNEL_OFFSET
+  );
+  const bandY0 = Math.min(sourceBox.y, targetBox.y) - 12;
+  const bandY1 =
+    Math.max(sourceBox.y + sourceBox.height, targetBox.y + targetBox.height) + 12;
+  const overlapsBand = (b: PlacedBox, y0: number, y1: number) =>
+    b.y < y1 && b.y + b.height > y0;
+  for (let pass = 0; pass < 32; pass++) {
+    let moved = false;
+    for (const [id, b] of boxes) {
+      if (id === sourceId || id === targetId) continue;
+      // Trunk band: any card inside the corridor+pill envelope gets skirted.
+      if (b.x < x + PILL && b.x + b.width > x - PILL && overlapsBand(b, bandY0, bandY1)) {
+        x = Math.max(x, b.x + b.width + PILL);
+        moved = true;
+        continue;
+      }
+      // Exit run: cards between the source card and the trunk, on its row.
+      if (
+        b.x < x &&
+        b.x + b.width > sourceBox.x + sourceBox.width + 2 &&
+        overlapsBand(b, sourceBox.y - 6, sourceBox.y + sourceBox.height + 6)
+      ) {
+        x = Math.max(x, b.x + b.width + CLEAR);
+        moved = true;
+        continue;
+      }
+      // Entry run: cards between the trunk and the target card, on its row.
+      if (
+        b.x < x &&
+        b.x + b.width > targetBox.x + targetBox.width + 2 &&
+        b.x > targetBox.x - 2 &&
+        overlapsBand(b, targetBox.y - 6, targetBox.y + targetBox.height + 6)
+      ) {
+        x = Math.max(x, b.x + b.width + CLEAR);
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+  return x;
+}
+
 function buildJumpEdges(
   file: ScriptFileAST,
   ctx: LayoutCtx,
   sectionChannels: Map<string, { x: number; used: number }>
 ): void {
+  const occupiedChannels: number[] = [];
   for (const edge of file.edges) {
     if (edge.kind !== "jump") {
       continue;
@@ -890,19 +961,47 @@ function buildJumpEdges(
       continue;
     }
 
-    // Corridor lives to the right of both sections so it never cuts through cards.
+    // Obstacle-free trunk, shared by every jump aimed at the same section.
     const sourceBox = ctx.boxes.get(sourceId)!;
-    const channel = sectionChannels.get(edge.targetUid) ?? {
-      x:
-        Math.max(
-          targetBox.x + targetBox.width,
-          sourceBox.x + sourceBox.width
-        ) + JUMP_CHANNEL_OFFSET,
-      used: 0,
-    };
-    channel.used += 1;
-    const channelX = channel.x + (channel.used - 1) * JUMP_CHANNEL_WIDTH;
-    sectionChannels.set(edge.targetUid, channel);
+    const routed = routeChannelX(
+      ctx.boxes,
+      sourceId,
+      targetId,
+      sourceBox,
+      targetBox
+    );
+    const prev = sectionChannels.get(edge.targetUid);
+    const sharesBase = !!prev && Math.abs(prev.x - routed) < 64;
+    // Staggered siblings re-run the obstacle sweep so their label envelopes
+    // clear cards too, not just the first trunk.
+    let channelX = sharesBase
+      ? routeChannelX(
+          ctx.boxes,
+          sourceId,
+          targetId,
+          sourceBox,
+          targetBox,
+          prev!.x + prev!.used * JUMP_CHANNEL_WIDTH
+        )
+      : routed;
+    // No two trunks — even for different targets — may visually merge.
+    while (
+      occupiedChannels.some((cx) => Math.abs(cx - channelX) < JUMP_CHANNEL_WIDTH / 2)
+    ) {
+      channelX = routeChannelX(
+        ctx.boxes,
+        sourceId,
+        targetId,
+        sourceBox,
+        targetBox,
+        channelX + JUMP_CHANNEL_WIDTH
+      );
+    }
+    occupiedChannels.push(channelX);
+    sectionChannels.set(edge.targetUid, {
+      x: sharesBase ? prev!.x : channelX,
+      used: (prev?.used ?? 0) + 1,
+    });
 
     pushEdge(ctx, {
       id: `wire_${edge.id}`,

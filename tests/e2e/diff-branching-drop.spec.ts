@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 async function enterSandbox(page: Page) {
   await page.goto("/");
   await page.getByRole("button", { name: /Try Offline Sandbox/i }).click();
-  await expect(page.getByRole("button", { name: /Publish/i })).toBeVisible();
+  await expect(page.getByTestId("mss-publish-button")).toBeVisible();
 }
 
 /** Brings up the `.dialogue` drawer, which opens in Diff View. */
@@ -158,7 +158,7 @@ test.describe("Publish workflows (branch / PR / merge)", () => {
     await page.setViewportSize({ width: 1600, height: 1000 });
     await enterSandbox(page);
 
-    await page.getByRole("button", { name: /Publish to GitHub/i }).click();
+    await page.getByTestId("mss-publish-button").click();
     const tabs = page.getByTestId("mss-workflow-tabs");
     await expect(tabs).toBeVisible();
     await expect(tabs.getByRole("tab")).toHaveCount(3);
@@ -264,5 +264,92 @@ test.describe("Drag-and-drop game functions", () => {
 
     await card.getByRole("button", { name: /Cancel function parameters/ }).click();
     await expect(card).toHaveCount(0);
+  });
+
+  test("DROP-03: drop magnet arms the nearest slot when the pill hovers the GAP between cards", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await enterSandbox(page);
+    await page.getByRole("button", { name: "diagram" }).click();
+    await page.getByTestId("mss-zoom-fit").click();
+
+    // dragstart fills a shared DataTransfer; then aim at an empty point that
+    // sits ~30px BELOW a card's bottom edge (verified not over any node).
+    await page.evaluate(() => {
+      const dock = document.querySelector('[data-testid="mss-game-functions"]');
+      const pill = Array.from(dock?.querySelectorAll("button") ?? []).find((b) =>
+        (b.textContent ?? "").includes("set_flag")
+      );
+      if (!pill) throw new Error("pill missing");
+      const data = new DataTransfer();
+      const init = (x: number, y: number) =>
+        ({ bubbles: true, cancelable: true, dataTransfer: data, clientX: x, clientY: y }) as DragEventInit;
+      pill.dispatchEvent(new DragEvent("dragstart", init(0, 0)));
+      let target: { x: number; y: number } | null = null;
+      for (const node of Array.from(document.querySelectorAll(".react-flow__node-dialogue_line"))) {
+        const r = node.getBoundingClientRect();
+        const x = r.left + r.width / 2;
+        const y = r.bottom + 30;
+        const under = document.elementFromPoint(x, y);
+        if (under && !under.closest(".react-flow__node")) {
+          target = { x, y };
+          break;
+        }
+      }
+      if (!target) throw new Error("no gap point");
+      (window as unknown as { __mssGap: { init: (x: number, y: number) => DragEventInit; p: { x: number; y: number } } }).__mssGap =
+        { init, p: target };
+      document
+        .querySelector(".react-flow__renderer")!
+        .dispatchEvent(new DragEvent("dragover", init(target.x, target.y)));
+    });
+
+    const indicator = page.getByTestId("mss-drop-indicator");
+    await expect(indicator).toBeVisible({ timeout: 2000 });
+    await expect(indicator).toHaveAttribute("data-slot", "after");
+    await expect(indicator).toContainText(/insert here/i);
+
+    await page.evaluate(() => {
+      const g = (window as unknown as { __mssGap: { init: (x: number, y: number) => DragEventInit; p: { x: number; y: number } } }).__mssGap;
+      document
+        .querySelector(".react-flow__renderer")!
+        .dispatchEvent(new DragEvent("drop", g.init(g.p.x, g.p.y)));
+    });
+    await expect(page.getByTestId("mss-param-configurator")).toBeVisible();
+    await page
+      .getByTestId("mss-param-configurator")
+      .getByRole("button", { name: /Cancel function parameters/ })
+      .click();
+  });
+
+  test("DROP-04: wire hit band widens only while a pill drag is active", async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await enterSandbox(page);
+    await page.getByRole("button", { name: "diagram" }).click();
+    await page.getByTestId("mss-zoom-fit").click();
+
+    const band = page.locator(".react-flow__edge-interaction").first();
+    await expect(band).toHaveAttribute("stroke-width", "24");
+
+    await page.evaluate(() => {
+      const dock = document.querySelector('[data-testid="mss-game-functions"]');
+      const pill = Array.from(dock?.querySelectorAll("button") ?? []).find((b) =>
+        (b.textContent ?? "").includes("set_flag")
+      );
+      if (!pill) throw new Error("pill missing");
+      const data = new DataTransfer();
+      pill.dispatchEvent(
+        new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: data })
+      );
+      (window as unknown as { __mssPill: HTMLElement }).__mssPill = pill;
+    });
+    await expect(band).toHaveAttribute("stroke-width", "56", { timeout: 2000 });
+
+    await page.evaluate(() => {
+      const pill = (window as unknown as { __mssPill: HTMLElement }).__mssPill;
+      pill.dispatchEvent(new DragEvent("dragend", { bubbles: true, cancelable: true }));
+    });
+    await expect(band).toHaveAttribute("stroke-width", "24");
   });
 });

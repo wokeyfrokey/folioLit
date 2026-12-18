@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 async function enterSandbox(page: Page) {
   await page.goto("/");
   await page.getByRole("button", { name: /Try Offline Sandbox/i }).click();
-  await expect(page.getByRole("button", { name: /Publish/i })).toBeVisible();
+  await expect(page.getByTestId("mss-publish-button")).toBeVisible();
   await expect(page.locator(".react-flow__node").first()).toBeVisible();
 }
 
@@ -97,16 +97,16 @@ test.describe("Change Notification Toast Stack & Cross-File Teleport (#11)", () 
     await page.setViewportSize({ width: 1440, height: 900 });
     await enterSandbox(page);
 
-    await expect(page.getByText(/main · Synced ✓/)).toBeVisible();
+    await expect(page.getByText(/Up to date ✓/)).toBeVisible();
     const cond = page.getByTestId("mss-condition-gate").first();
     await cond.getByTestId("mss-delete-node").click();
 
     const undoBtn = page.getByTestId("mss-toast-undo").first();
     await expect(undoBtn).toBeVisible();
-    await expect(page.getByText(/main · 1 edited/)).toBeVisible();
+    await expect(page.getByText(/1 unpublished/)).toBeVisible();
 
     await undoBtn.click();
     await expect(page.getByTestId("mss-condition-gate").first()).toBeVisible();
-    await expect(page.getByText(/main · Synced ✓/)).toBeVisible();
+    await expect(page.getByText(/Up to date ✓/)).toBeVisible();
   });
 });

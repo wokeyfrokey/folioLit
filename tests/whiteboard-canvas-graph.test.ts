@@ -84,6 +84,27 @@ const TREE_SOURCE = [
   "",
 ].join("\n");
 
+/** Three columns; two BACKWARD jumps from the far-right section. */
+const JUMP_BACK_SOURCE = [
+  "~ alpha",
+  "\tA: One.",
+  "\t=> END",
+  "~ beta",
+  "\t- Left path option with plenty of words so the lane card is wide.",
+  "\t\tB: This nested card stretches beta's column considerably rightward.",
+  "\t\t=> END",
+  "\t- Right.",
+  "\t\tB2: Short.",
+  "\t\t=> END",
+  "~ gamma",
+  "\tG: From the far right, jump back to alpha.",
+  "\t=> alpha",
+  "\tG2: And also back to beta.",
+  "\t=> beta",
+  "\t=> END",
+  "",
+].join("\n");
+
 function hubs(graph: { nodes: CanvasNodeSpec[] }): CanvasNodeSpec[] {
   return graph.nodes.filter((node) => node.type === "choice_hub");
 }
@@ -173,6 +194,49 @@ describe("Whiteboard canvas graph (full dialogue-tree rendering)", () => {
     // Inline `- Change the subject. => start` leaves the owning option handle.
     const inline = jumps.find((edge) => edge.sourceHandle === optionHandleId(2));
     expect(inline?.target).toBe(titleNodeId(start?.uid ?? ""));
+  });
+
+  it("routes backward jump trunks clear of every card in the span", () => {
+    const file = parse(JUMP_BACK_SOURCE);
+    const graph = buildCanvasGraph(file);
+    const alpha = file.sections.find((s) => s.title === "alpha");
+    const jump = graph.edges.find(
+      (edge) => edge.pillKind === "JUMP" && edge.target === titleNodeId(alpha?.uid ?? "")
+    );
+    expect(jump).toBeDefined();
+    const channelX = (jump as { channelX?: number }).channelX;
+    expect(typeof channelX).toBe("number");
+
+    // No card other than the endpoints may straddle the trunk line — allowing
+    // for the lane offset that carries a card's own handle column into it.
+    for (const node of graph.nodes) {
+      if (node.id === jump?.source || node.id === jump?.target) continue;
+      const left = node.position.x;
+      const right = node.position.x + (node.width ?? 0);
+      const straddles = left < (channelX ?? 0) && right > (channelX ?? 0) - 8;
+      expect(straddles).toBe(false);
+    }
+  });
+
+  it("staggeres trunk channels so jumps to different targets never visually merge", () => {
+    const file = parse(JUMP_BACK_SOURCE);
+    const graph = buildCanvasGraph(file);
+    const alpha = file.sections.find((s) => s.title === "alpha");
+    const beta = file.sections.find((s) => s.title === "beta");
+    const xs = graph.edges
+      .filter(
+        (edge) =>
+          edge.pillKind === "JUMP" &&
+          (edge.target === titleNodeId(alpha?.uid ?? "") ||
+            edge.target === titleNodeId(beta?.uid ?? ""))
+      )
+      .map((edge) => (edge as { channelX?: number }).channelX)
+      .filter((x): x is number => typeof x === "number");
+    expect(xs.length).toBeGreaterThanOrEqual(2);
+    const sorted = [...xs].sort((a, b) => a - b);
+    for (let i = 1; i < sorted.length; i++) {
+      expect(sorted[i]! - sorted[i - 1]!).toBeGreaterThanOrEqual(20);
+    }
   });
 
   it("honours collapsed sections and never leaks layout artifacts", () => {

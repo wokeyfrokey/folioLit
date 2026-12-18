@@ -52,7 +52,10 @@ test.describe("Dangling CST diagnostics & Ephemeral staged nodes", () => {
     expect(initialCount).toBeGreaterThan(0);
 
     // Cut one jump edge and confirm no staged node is created.
-    await disconnectBtns.first().click({ force: true });
+    // (Dispatched directly: the × badge is pointer-events-none until the wire
+    // or its label group is hovered, so a blind coordinate click would land
+    // on the canvas behind it.)
+    await disconnectBtns.first().dispatchEvent("click");
     await expect(page.getByTestId("mss-staged-card")).toHaveCount(0);
     await expect(page.getByTestId("mss-staged-counter")).toHaveCount(0);
     expect(errors).toEqual([]);

@@ -16,10 +16,17 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import type { BeatNode, ScriptFileAST } from "@core/ast/narrative-ast";
+import {
+  FOLIONOTE_FORMAT_VERSION,
+  type FolioNote,
+  type FolioNoteFile,
+} from "@core/folionote";
+import { STICKY_PALETTE_ORDER, stickyTint } from "./nodes/node-types";
 import { isProtectedStartBeat } from "@core/beat-mutations";
 import type { ReflectedFunction } from "@core/ast/schema-contract";
 import { isStagedNodeId, type StagedNode } from "@studio/types/staged-nodes";
 import { LassoSelectionOverlay } from "./LassoSelectionOverlay";
+import { pickNearestSlot, type SlotCandidate } from "./drop-magnet";
 import { findNodesInLasso, type Point2D } from "./lasso-geometry";
 import { buildTableOfContents, buildCanvasGraph, titleNodeId, type CanvasEdgeSpec } from "./canvas-graph";
 import { TableOfContentsPanel } from "./TableOfContentsPanel";
@@ -69,6 +76,12 @@ export interface WhiteboardCanvasProps {
   /** Portrait expressions to suggest in the expression pill. */
   knownExpressions?: readonly string[];
   onOpenScriptSheet: (title: string) => void;
+  /**
+   * Persists the active script's sticky notes to its `.folionote` sidecar
+   * (workspace state → dirty tracking → GitHub push). Never touches the
+   * `.dialogue` text.
+   */
+  onFolioNotesChange?: (fileId: string, notes: FolioNoteFile) => void;
   onJumpPortal?: (targetRaw: string) => void;
   onTestStoryLogic: () => void;
   /** Studio-wide undo/redo, passed through from App so canvas UI can expose it. */
@@ -256,6 +269,7 @@ function WhiteboardCanvasInner({
   knownSpeakers,
   knownExpressions,
   onOpenScriptSheet,
+  onFolioNotesChange,
   onJumpPortal,
   onTestStoryLogic,
   onUndo,
@@ -388,6 +402,111 @@ function WhiteboardCanvasInner({
   }, []);
   const [spacePressed, setSpacePressed] = useState(false);
   const [stickyNotes, setStickyNotes] = useState<Node<StudioNodeData>[]>([]);
+  /* ── Sticky notes ⇄ `.folionote` sidecar persistence ─────────────────────
+   * Notes live on the SCRIPT (via App's project state → dirty tracking →
+   * push), never in the `.dialogue` text. The canvas mirrors them as flow
+   * nodes and commits on every explicit edit (add / text / drag-stop /
+   * delete / recolor) — never mid-drag and never on plain file switches. */
+  const stickyNotesRef = useRef(stickyNotes);
+  useEffect(() => {
+    stickyNotesRef.current = stickyNotes;
+  }, [stickyNotes]);
+  const activeFileRef = useRef(activeFile);
+  useEffect(() => {
+    activeFileRef.current = activeFile;
+  }, [activeFile]);
+
+  const commitStickyNotes = useCallback(
+    (list: Node<StudioNodeData>[]) => {
+      const file = activeFileRef.current;
+      if (!file) return;
+      const notes: FolioNote[] = list.map((sn) => {
+        const rawId = sn.id.startsWith("sticky_note_")
+          ? sn.id.slice("sticky_note_".length)
+          : sn.id;
+        const note: FolioNote = {
+          id: rawId,
+          x: Math.round(sn.position.x),
+          y: Math.round(sn.position.y),
+          text: typeof sn.data.label === "string" ? sn.data.label : "",
+          updatedAt: new Date().toISOString(),
+        };
+        if (sn.data.stickyColor) note.color = sn.data.stickyColor;
+        return note;
+      });
+      onFolioNotesChange?.(file.fileId, {
+        version: FOLIONOTE_FORMAT_VERSION,
+        scriptRef: file.repoPath,
+        notes,
+      });
+    },
+    [onFolioNotesChange]
+  );
+
+  // Hydrate per script: sticky notes belong to the file, not the session.
+  useEffect(() => {
+    const stored = activeFileRef.current?.folioNotes?.notes ?? [];
+    setStickyNotes(
+      stored.map((n) => ({
+        id: `sticky_note_${n.id}`,
+        type: "sticky_note",
+        position: { x: n.x, y: n.y },
+        draggable: true,
+        data: { label: n.text, ...(n.color ? { stickyColor: n.color } : {}) },
+      }))
+    );
+    // Intentionally keyed on the file identity only: re-running on every
+    // note edit would fight React Flow's local drag state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeFile?.fileId]);
+
+  /* Note edit actions (declared before `actionsValue` so the memo can bind
+   * them without temporal-dead-zone issues). */
+  const setStickyNoteText = useCallback(
+    (stickyNodeId: string, text: string) => {
+      const next = stickyNotesRef.current.map((sn) =>
+        sn.id === stickyNodeId
+          ? { ...sn, data: { ...sn.data, label: text } }
+          : sn
+      );
+      setStickyNotes(next);
+      commitStickyNotes(next);
+    },
+    [commitStickyNotes]
+  );
+
+  const removeStickyNote = useCallback(
+    (stickyNodeId: string) => {
+      const next = stickyNotesRef.current.filter(
+        (sn) => sn.id !== stickyNodeId
+      );
+      setStickyNotes(next);
+      commitStickyNotes(next);
+    },
+    [commitStickyNotes]
+  );
+
+  const cycleStickyNoteColor = useCallback(
+    (stickyNodeId: string) => {
+      const next = stickyNotesRef.current.map((sn) => {
+        if (sn.id !== stickyNodeId) return sn;
+        const idx = STICKY_PALETTE_ORDER.indexOf(stickyTint(sn.data.stickyColor));
+        return {
+          ...sn,
+          data: {
+            ...sn.data,
+            stickyColor:
+              STICKY_PALETTE_ORDER[(idx + 1) % STICKY_PALETTE_ORDER.length] ??
+              "yellow",
+          },
+        };
+      });
+      setStickyNotes(next);
+      commitStickyNotes(next);
+    },
+    [commitStickyNotes]
+  );
+
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(
     () => new Set()
   );
@@ -397,14 +516,21 @@ function WhiteboardCanvasInner({
 
   /**
    * Live HTML5 drag-and-drop state. `dropHint` is the glowing insertion hairline
-   * between beat blocks; `pendingDrop` is the function awaiting parameter input.
+   * between beat blocks (also lit by the drop magnet when the pill hovers the
+   * gap near a slot); `pendingDrop` is the function awaiting parameter input.
    */
   const [dropHint, setDropHint] = useState<{
     nodeId: string;
     top: number;
     left: number;
     width: number;
+    /** Which side of the anchored card the splice lands on. */
+    position: "before" | "after";
   } | null>(null);
+  const dropHintRef = useRef(dropHint);
+  useEffect(() => {
+    dropHintRef.current = dropHint;
+  }, [dropHint]);
   const [pendingDrop, setPendingDrop] = useState<{
     fn: ReflectedFunction;
     nodeId: string;
@@ -1327,6 +1453,9 @@ function WhiteboardCanvasInner({
       removeStagedNode: (stagedId) => onRemoveStagedNode?.(stagedId),
       disconnectWire,
       splitCardAtRow,
+      setStickyNoteText,
+      removeStickyNote,
+      cycleStickyNoteColor,
       undo: onUndo,
       redo: onRedo,
       canUndo,
@@ -1350,6 +1479,9 @@ function WhiteboardCanvasInner({
       onRemoveStagedNode,
       disconnectWire,
       splitCardAtRow,
+      setStickyNoteText,
+      removeStickyNote,
+      cycleStickyNoteColor,
       onUndo,
       onRedo,
       canUndo,
@@ -1736,12 +1868,13 @@ function WhiteboardCanvasInner({
         } else if (ch.type === "position" && ch.position) {
           if (isStagedNodeId(ch.id)) {
             onMoveStagedNode?.(ch.id, ch.position);
-          } else if (ch.id.startsWith("sticky_")) {
-            setStickyNotes((prev) =>
-              prev.map((sn) =>
-                sn.id === ch.id ? { ...sn, position: ch.position! } : sn
-              )
+          } else if (ch.id.startsWith("sticky_note_")) {
+            // Mirror live drag, persist to the sidecar only on drop.
+            const updated = stickyNotesRef.current.map((sn) =>
+              sn.id === ch.id ? { ...sn, position: ch.position! } : sn
             );
+            setStickyNotes(updated);
+            if (ch.dragging === false) commitStickyNotes(updated);
           } else {
             manualUpdates[ch.id] = ch.position;
             hasManual = true;
@@ -1835,17 +1968,18 @@ function WhiteboardCanvasInner({
 
   const handleAddSticky = useCallback(() => {
     const pos = screenToFlowPosition({ x: 400, y: 260 });
-    setStickyNotes((prev) => [
-      ...prev,
-      {
-        id: `sticky_${Date.now()}`,
-        type: "sticky_note",
-        position: pos,
-        draggable: true,
-        data: { label: "Writer note (never exported to .dialogue)" },
-      },
-    ]);
-  }, [screenToFlowPosition]);
+    const node: Node<StudioNodeData> = {
+      id: `sticky_note_${Date.now().toString(36)}`,
+      type: "sticky_note",
+      position: pos,
+      draggable: true,
+      data: { label: "" },
+    };
+    // Sidecar id keeps the canvas prefix stripped: "note_<base36>".
+    const next = [...stickyNotesRef.current, node];
+    setStickyNotes(next);
+    commitStickyNotes(next);
+  }, [screenToFlowPosition, commitStickyNotes]);
 
   const handleZoomIn = useCallback(() => {
     void zoomTo(clampZoom(getZoom() * ZOOM_STEP), { duration: 160 });
@@ -1860,6 +1994,46 @@ function WhiteboardCanvasInner({
   }, [frameGraph]);
 
   const isPanning = toolMode === "pan" || spacePressed;
+
+  /**
+   * Every on-screen beat card casts two magnetic insertion slots (before =
+   * top edge, after = bottom edge) that the pill drag can snap to from the
+   * surrounding gap. Sticky notes are narrative scribbles, not beats.
+   */
+  const collectSlotCandidates = (host: HTMLElement): SlotCandidate[] => {
+    const out: SlotCandidate[] = [];
+    for (const el of host.querySelectorAll<HTMLElement>(".react-flow__node")) {
+      const id = el.getAttribute("data-id") ?? "";
+      if (!id || id.startsWith("sticky_note_")) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) continue;
+      out.push(
+        { nodeId: id, position: "before", slotY: r.top, left: r.left, right: r.right },
+        { nodeId: id, position: "after", slotY: r.bottom, left: r.left, right: r.right }
+      );
+    }
+    return out;
+  };
+
+  const nodeElById = (host: HTMLElement, nodeId: string): HTMLElement | null =>
+    host.querySelector<HTMLElement>(
+      `.react-flow__node[data-id="${CSS.escape(nodeId)}"]`
+    );
+
+  /** Paints the hairline + pill for a resolved slot in host-local coords. */
+  const hintSlot = (host: HTMLElement, nodeId: string, slotY: number, position: "before" | "after") => {
+    const el = nodeElById(host, nodeId);
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const hostRect = host.getBoundingClientRect();
+    setDropHint({
+      nodeId,
+      position,
+      top: slotY - hostRect.top,
+      left: r.left - hostRect.left,
+      width: r.width,
+    });
+  };
 
   /**
    * Reads the `ReflectedFunction` payload a GAME FUNCTIONS pill carries, or null
@@ -1890,7 +2064,9 @@ function WhiteboardCanvasInner({
 
   /**
    * While a pill hovers a beat block, park a glowing hairline on the half of the
-   * block under the cursor: top edge inserts before, bottom edge after.
+   * block under the cursor: top edge inserts before, bottom edge after. When the
+   * cursor is in the GAP beside/between cards, the drop magnet snaps the hint to
+   * the single nearest slot instead of refusing the drop outright.
    */
   const handleCanvasDragOver = (e: React.DragEvent) => {
     if (!Array.from(e.dataTransfer.types).includes("application/mss-function")) return;
@@ -1898,7 +2074,24 @@ function WhiteboardCanvasInner({
     if (!host) return;
     const nodeEl = resolveNodeUnder(e.clientX, e.clientY);
     if (!nodeEl) {
-      if (dropHint) setDropHint(null);
+      // A wire under the cursor belongs to TransitionEdge's own (drag-widened)
+      // hit path; it stops propagation while pill drags are active.
+      for (const el of document.elementsFromPoint(e.clientX, e.clientY)) {
+        if (el.classList?.contains("react-flow__edge")) return;
+      }
+      const slot = pickNearestSlot(
+        collectSlotCandidates(host),
+        e.clientX,
+        e.clientY,
+        dropHintRef.current
+      );
+      if (!slot) {
+        if (dropHint) setDropHint(null);
+        return;
+      }
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      hintSlot(host, slot.nodeId, slot.slotY, slot.position);
       return;
     }
     e.preventDefault();
@@ -1908,6 +2101,7 @@ function WhiteboardCanvasInner({
     const lowerHalf = e.clientY > nodeRect.top + nodeRect.height / 2;
     setDropHint({
       nodeId: nodeEl.getAttribute("data-id") ?? "",
+      position: lowerHalf ? "after" : "before",
       top: (lowerHalf ? nodeRect.bottom : nodeRect.top) - hostRect.top,
       left: nodeRect.left - hostRect.left,
       width: nodeRect.width,
@@ -1921,17 +2115,36 @@ function WhiteboardCanvasInner({
       setDropHint(null);
       return;
     }
-    const nodeEl = resolveNodeUnder(e.clientX, e.clientY);
+    let nodeEl = resolveNodeUnder(e.clientX, e.clientY);
+    let lowerHalf = nodeEl
+      ? e.clientY > nodeEl.getBoundingClientRect().top + nodeEl.getBoundingClientRect().height / 2
+      : null;
+    if (!nodeEl) {
+      // Dropped in a gap: honour the magnet's nearest slot (with the same
+      // hysteresis the hint used), so "roughly between two lines" inserts.
+      const slot = pickNearestSlot(
+        collectSlotCandidates(host),
+        e.clientX,
+        e.clientY,
+        dropHintRef.current
+      );
+      if (!slot) {
+        setDropHint(null);
+        return;
+      }
+      nodeEl = nodeElById(host, slot.nodeId);
+      if (!nodeEl) {
+        setDropHint(null);
+        return;
+      }
+      lowerHalf = slot.position === "after";
+    }
     setDropHint(null);
-    if (!nodeEl) return;
     // A wire under the cursor is owned by the edge's own drop handler.
     e.preventDefault();
     e.stopPropagation();
     const nodeId = nodeEl.getAttribute("data-id") ?? "";
     const hostRect = host.getBoundingClientRect();
-    const nodeRect = nodeEl.getBoundingClientRect();
-    // Cursor in the lower half → land after the block, upper half → before it.
-    const lowerHalf = e.clientY > nodeRect.top + nodeRect.height / 2;
     // On a grouped dialogue card the "block end" is its LAST stacked row, so
     // the splice joins the conversation instead of splitting it after line 1.
     const stackLast =
@@ -1958,7 +2171,13 @@ function WhiteboardCanvasInner({
         ref={canvasHostRef}
         onPointerDownCapture={startLassoIfEligible}
         onDragOver={handleCanvasDragOver}
-        onDragLeave={() => setDropHint(null)}
+        onDragLeave={(e) => {
+          // Leaving a CHILD (row, divider, handle) is not leaving the canvas;
+          // clearing per-move would strobe the insertion hint.
+          if (!e.currentTarget.contains(e.relatedTarget as globalThis.Node | null)) {
+            setDropHint(null);
+          }
+        }}
         onDrop={handleCanvasDrop}
         className={`relative h-full w-full flex-1 ${
           isPanning ? "mss-canvas-pan" : "mss-canvas-select"
@@ -1966,19 +2185,57 @@ function WhiteboardCanvasInner({
         style={{ background: "var(--mss-canvas-bg)" }}
       >
       <LassoSelectionOverlay points={lassoPoints} />
+      {/*
+        Shared arrowhead for every TransitionEdge (BaseEdge markerEnd).
+        `context-stroke` makes each arrow adopt its wire's live colour —
+        idle, hovered, selected, bleeding or drop-lit — with no per-state
+        marker duplicates; userSpaceOnUse keeps the size steady when the
+        stroke widens on hover.
+      */}
+      <svg aria-hidden width="0" height="0" style={{ position: "absolute" }}>
+        <defs>
+          <marker
+            id="mss-edge-arrow"
+            viewBox="0 0 12 12"
+            refX="10.5"
+            refY="6"
+            markerWidth="8"
+            markerHeight="8"
+            markerUnits="userSpaceOnUse"
+            orient="auto-start-reverse"
+          >
+            <path d="M 1.5,1.5 L 10.5,6 L 1.5,10.5 Z" fill="context-stroke" />
+          </marker>
+        </defs>
+      </svg>
       {dropHint && (
         <div
           aria-hidden
           data-testid="mss-drop-indicator"
-          className="mss-drop-indicator pointer-events-none absolute z-30 h-0.5 rounded-full"
+          data-slot={dropHint.position}
+          className="pointer-events-none absolute z-30 transition-all duration-150 ease-out"
           style={{
             top: dropHint.top,
             left: dropHint.left,
             width: dropHint.width,
-            background: "var(--mss-cta)",
-            boxShadow: "0 0 12px 2px var(--mss-cta)",
           }}
-        />
+        >
+          {/* Razor-sharp insertion line (the generous band is invisible). */}
+          <div
+            className="mss-drop-indicator h-0.5 w-full rounded-full"
+            style={{
+              background: "var(--mss-cta)",
+              boxShadow: "0 0 12px 2px var(--mss-cta)",
+            }}
+          />
+          {/* Magnetic snap badge: the slot label, centered on the hairline. */}
+          <span
+            className="absolute left-1/2 top-0 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-full px-2 py-[3px] text-[9px] font-bold uppercase tracking-wide shadow-md"
+            style={{ background: "var(--mss-cta)", color: "#F0FDFA" }}
+          >
+            ƒ insert here
+          </span>
+        </div>
       )}
 
       <AnimatePresence>

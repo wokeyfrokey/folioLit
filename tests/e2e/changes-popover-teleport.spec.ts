@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 async function enterSandbox(page: Page) {
   await page.goto("/");
   await page.getByRole("button", { name: /Try Offline Sandbox/i }).click();
-  await expect(page.getByRole("button", { name: /Publish/i })).toBeVisible();
+  await expect(page.getByTestId("mss-publish-button")).toBeVisible();
 }
 
 function trackErrors(page: Page) {
@@ -52,13 +52,13 @@ test.describe("Changes Inspector Popover & Cross-File Teleport", () => {
     // 1. Initial boot (synced): click mss-changes-pill -> empty state
     const pill = page.getByTestId("mss-changes-pill");
     await expect(pill).toBeVisible();
-    await expect(pill).toContainText("Synced ✓");
+    await expect(pill).toContainText("Up to date ✓");
     await pill.click();
 
     const popover = page.getByTestId("mss-changes-popover");
     await expect(popover).toBeVisible();
     await expect(popover).toContainText(
-      "Workspace synced with main — no local edits yet."
+      "All published — the workspace matches main on GitHub."
     );
 
     // Dismiss with Escape
@@ -91,7 +91,7 @@ test.describe("Changes Inspector Popover & Cross-File Teleport", () => {
     await morningProse.blur();
 
     // 4. Open mss-changes-pill (2 edited) and verify both files + diff snippets
-    await expect(pill).toContainText("2 edited");
+    await expect(pill).toContainText("2 unpublished");
     await pill.click();
     await expect(popover).toBeVisible();
 
