@@ -20,6 +20,7 @@ import {
   hasBBCode,
   parseBBCodeToSegments,
   stripBBCode,
+  toggleBBCodeOnSelection,
   updateBBCodeAttrs,
   wrapSelectionWithBBCode,
 } from "@drivers/dialects/godot-nathan-hoad/bbcode-utils";
@@ -61,6 +62,75 @@ describe("wrapSelectionWithBBCode", () => {
   });
 });
 
+describe("toggleBBCodeOnSelection", () => {
+  it("wraps when the range is not already tagged", () => {
+    const r = toggleBBCodeOnSelection("say hello now", 4, 9, "b");
+    expect(r.text).toBe("say [b]hello[/b] now");
+    expect(r.text.slice(r.nextStart, r.nextEnd)).toBe("hello");
+  });
+
+  it("unwraps when re-clicked on the returned inner selection (no [b][b] stack)", () => {
+    const first = toggleBBCodeOnSelection("hello", 0, 0, "b");
+    expect(first.text).toBe("[b]hello[/b]");
+    // Caret now sits on the inner "hello" (what the toolbar receives back).
+    expect(first.text.slice(first.nextStart, first.nextEnd)).toBe("hello");
+    const second = toggleBBCodeOnSelection(
+      first.text,
+      first.nextStart,
+      first.nextEnd,
+      "b"
+    );
+    expect(second.text).toBe("hello");
+    expect(second.text).not.toContain("[b][b]");
+  });
+
+  it("toggles a word wrapped from the surrounding tokens too", () => {
+    const before = "say [b]hello[/b] now";
+    const helloStart = before.indexOf("hello");
+    const r = toggleBBCodeOnSelection(before, helloStart, helloStart + 5, "b");
+    expect(r.text).toBe("say hello now");
+  });
+
+  it("rewrites attributes in place instead of stacking a second copy", () => {
+    const before = "[color=#ff5555]x[/color]";
+    const x = before.indexOf("x");
+    const r = toggleBBCodeOnSelection(before, x, x + 1, "color", {
+      [POSITIONAL_ATTR]: "#00ff00",
+    });
+    expect(r.text).toBe("[color=#00ff00]x[/color]");
+    expect((r.text.match(/\[color/g) ?? []).length).toBe(1);
+  });
+
+  it("treats numeric and string positional attrs as equal (font_size 24 === '24')", () => {
+    const before = "[font_size=24]x[/font_size]";
+    const x = before.indexOf("x");
+    const r = toggleBBCodeOnSelection(before, x, x + 1, "font_size", {
+      [POSITIONAL_ATTR]: 24,
+    });
+    expect(r.text).toBe("x");
+  });
+
+  it("nests a different tag over the same content", () => {
+    const first = toggleBBCodeOnSelection("hello", 0, 0, "b");
+    const second = toggleBBCodeOnSelection(
+      first.text,
+      first.nextStart,
+      first.nextEnd,
+      "i"
+    );
+    expect(second.text).toBe("[b][i]hello[/i][/b]");
+  });
+
+  it("never touches Dialogue Manager brackets or other words", () => {
+    const before = "a [b]bc[/b] d [wait=0.5]";
+    const bcStart = before.indexOf("bc");
+    const on = toggleBBCodeOnSelection(before, bcStart, bcStart + 2, "i");
+    expect(on.text).toBe("a [b][i]bc[/i][/b] d [wait=0.5]");
+    const off = toggleBBCodeOnSelection(on.text, on.nextStart, on.nextEnd, "i");
+    expect(off.text).toBe(before);
+  });
+});
+
 describe("updateBBCodeAttrs", () => {
   it("rewrites attributes in place without duplicating the tag", () => {
     const before = "a [wave amp=50 freq=5]hi[/wave] b";
@@ -95,10 +165,25 @@ describe("hasBBCode", () => {
 });
 
 describe("parseBBCodeToSegments", () => {
-  it("passes plain text through untouched", () => {
+  it("passes plain text through untouched with full-range offsets", () => {
     expect(parseBBCodeToSegments("nothing here")).toEqual([
-      { text: "nothing here", tags: [] },
+      { text: "nothing here", tags: [], start: 0, end: 12 },
     ]);
+  });
+
+  it("records raw start/end so display chars map back to the source string", () => {
+    const src = "a[b]cd[/b]e";
+    const segs = parseBBCodeToSegments(src);
+    // Runs: "a" (0-1), "cd" (4-6, inside [b]), "e" (10-11). Each seg.text is
+    // exactly src.slice(start, end) — the guarantee the preview relies on.
+    expect(segs.map((s) => [s.text, s.start, s.end])).toEqual([
+      ["a", 0, 1],
+      ["cd", 4, 6],
+      ["e", 10, 11],
+    ]);
+    for (const s of segs) {
+      expect(src.slice(s.start, s.end)).toBe(s.text);
+    }
   });
 
   it("tracks a nested tag stack with parsed attributes", () => {

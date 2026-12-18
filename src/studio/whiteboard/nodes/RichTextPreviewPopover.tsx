@@ -18,6 +18,7 @@ import {
   POSITIONAL_ATTR,
   parseBBCodeToSegments,
   stripBBCode,
+  toggleBBCodeOnSelection,
   updateBBCodeAttrs,
   wrapSelectionWithBBCode,
   type BBCodeTagName,
@@ -133,6 +134,7 @@ function Button({
     <button
       type="button"
       title={title}
+      onMouseDown={(e) => e.preventDefault()}
       onClick={(e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -182,6 +184,26 @@ function unwrapTag(text: string, tag: BBCodeTagName): string {
 /** True when an opening `tag` is present in the text. */
 function hasTagRef(text: string, tag: BBCodeTagName): boolean {
   return new RegExp(`\\[\\s*${tag}(?=[\\]=\\s])[^\\]]*\\]`, "i").test(text);
+}
+
+/**
+ * Resolve a DOM text-node selection point to a raw offset in the BBCode string.
+ * Each rendered span is stamped with `data-rs` = the raw index of its first
+ * character, and because `parseBBCodeToSegments` guarantees every segment (and
+ * every animated char) is a contiguous raw slice, `data-rs + offset` is the exact
+ * character position in the source — no token re-walking required.
+ */
+function rawOffsetFor(node: Node | null, offset: number): number | null {
+  if (!node) {
+    return null;
+  }
+  const el = node.nodeType === 3 ? node.parentElement : (node as Element);
+  const host = el?.closest?.("[data-rs]") as HTMLElement | null;
+  if (!host) {
+    return null;
+  }
+  const base = Number(host.getAttribute("data-rs"));
+  return Number.isFinite(base) ? base + offset : null;
 }
 
 /**
@@ -279,8 +301,12 @@ function Preview({ text }: { text: string }) {
 
     const isMotion = animated !== null || fade !== null;
     if (!isMotion) {
+      const inner = (
+        <span style={base} data-rs={seg.start}>
+          {seg.text}
+        </span>
+      );
       absolute += seg.text.length;
-      const inner = <span style={base}>{seg.text}</span>;
       return wrapBlock(inner, align, indent, si);
     }
 
@@ -303,7 +329,7 @@ function Preview({ text }: { text: string }) {
           rel <= 0 ? 0 : rel >= fade.length ? 1 : Number((rel / fade.length).toFixed(3));
       }
       return (
-        <span key={ci} className={classes.join(" ")} style={style}>
+        <span key={ci} data-rs={seg.start + ci} className={classes.join(" ")} style={style}>
           {ch}
         </span>
       );
@@ -354,6 +380,11 @@ export function RichTextPreviewPopover({
   const [focusTag, setFocusTag] = useState<BBCodeTagName | null>(null);
   const [hex, setHex] = useState<string>(attrsFor(text, "color")[POSITIONAL_ATTR] ? String(attrsFor(text, "color")[POSITIONAL_ATTR]) : "#ff5555");
   const [urlValue, setUrlValue] = useState<string>("");
+  // Selection made *inside* the live preview (mapped back to raw offsets); when
+  // present it overrides the background textarea caret for toolbar actions.
+  const [previewSel, setPreviewSel] = useState<{ start: number; end: number } | null>(
+    null
+  );
   const cardRef = useRef<HTMLDivElement | null>(null);
 
   // Close on Escape or a click anywhere outside the card.
@@ -377,26 +408,54 @@ export function RichTextPreviewPopover({
     };
   }, [onClose]);
 
+  // The range the toolbar acts on: a preview highlight wins, else the caret the
+  // host passed in (empty ⇒ the whole line, per `toggleBBCodeOnSelection`).
+  const activeRange = previewSel ?? selection;
+
+  // Map a DOM text selection inside the preview back to raw offsets in `text`
+  // using the `data-rs` (raw start) stamps the preview spans carry.
+  const capturePreviewSelection = () => {
+    const domSel = window.getSelection();
+    if (!domSel || domSel.rangeCount === 0) {
+      return;
+    }
+    if (domSel.isCollapsed) {
+      setPreviewSel(null);
+      return;
+    }
+    const start = rawOffsetFor(domSel.anchorNode, domSel.anchorOffset);
+    const end = rawOffsetFor(domSel.focusNode, domSel.focusOffset);
+    if (start !== null && end !== null && start !== end) {
+      setPreviewSel({ start: Math.min(start, end), end: Math.max(start, end) });
+    }
+  };
+
   const wrap = (tag: BBCodeTagName, attrs?: Record<string, string | number>) => {
-    const { text: next, nextStart, nextEnd } = wrapSelectionWithBBCode(
+    const { text: next, nextStart, nextEnd } = toggleBBCodeOnSelection(
       text,
-      selection.start,
-      selection.end,
+      activeRange.start,
+      activeRange.end,
       tag,
       attrs
     );
     onApply(next, nextStart, nextEnd);
     setFocusTag(tag);
+    setPreviewSel(null);
   };
 
+  // Animate pills: toggling the same effect off also clears its slider focus.
   const toggleEffect = (tag: BBCodeTagName) => {
-    if (hasTagRef(text, tag)) {
-      // already applied → unwrap it
-      onApply(unwrapTag(text, tag), selection.start, selection.start);
-      if (focusTag === tag) setFocusTag(null);
-      return;
-    }
-    wrap(tag);
+    const already =
+      previewSel === null && hasTagRef(text, tag) && selection.start === selection.end;
+    const { text: next, nextStart, nextEnd } = toggleBBCodeOnSelection(
+      text,
+      activeRange.start,
+      activeRange.end,
+      tag
+    );
+    onApply(next, nextStart, nextEnd);
+    setFocusTag(already ? null : tag);
+    setPreviewSel(null);
   };
 
   const hasTag = (tag: BBCodeTagName) => hasTagRef(text, tag);
@@ -447,13 +506,27 @@ export function RichTextPreviewPopover({
         </button>
       </div>
 
-      {/* Live preview surface */}
+      {/* Live preview surface — selectable: highlight words here to target them */}
       <div
-        className="mb-2 min-h-[52px] rounded-lg border p-2"
-        style={{ borderColor: "var(--mss-border)", background: "color-mix(in srgb, var(--mss-ink) 4%, transparent)" }}
+        data-testid="mss-bbcode-preview"
+        onMouseUp={capturePreviewSelection}
+        className="mb-1 min-h-[52px] cursor-text rounded-lg border p-2 select-text"
+        style={{
+          borderColor: "var(--mss-border)",
+          background: "color-mix(in srgb, var(--mss-ink) 4%, transparent)",
+          userSelect: "text",
+        }}
       >
         <Preview text={text} />
       </div>
+      <p
+        className="mb-2 text-[9px]"
+        style={{ color: previewSel ? "var(--mss-cta)" : "var(--mss-ink-muted)" }}
+      >
+        {previewSel
+          ? `Wrapping ${previewSel.end - previewSel.start} selected char(s).`
+          : "Highlight words above (or select in the line) to target them — click a pill again to toggle it off."}
+      </p>
 
       {/* Mini tabs */}
       <div className="mb-2 flex gap-1 border-b pb-1" style={{ borderColor: "var(--mss-border)" }}>
@@ -508,6 +581,7 @@ export function RichTextPreviewPopover({
                 key={c}
                 type="button"
                 aria-label={`Color ${c}`}
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => wrap("color", { [POSITIONAL_ATTR]: c })}
                 className="h-5 w-5 rounded border"
                 style={{ background: c, borderColor: "var(--mss-border)" }}
@@ -541,7 +615,7 @@ export function RichTextPreviewPopover({
       {tab === "layout" && (
         <div className="flex flex-wrap gap-1">
           {LAYOUT_TAGS.map((l) => (
-            <Button key={l.tag} active={hasTag(l.tag)} onClick={() => toggleLayout(l.tag, text, selection, onApply)}>
+            <Button key={l.tag} active={hasTag(l.tag)} onClick={() => toggleLayout(l.tag, text, activeRange, onApply)}>
               {l.label}
             </Button>
           ))}

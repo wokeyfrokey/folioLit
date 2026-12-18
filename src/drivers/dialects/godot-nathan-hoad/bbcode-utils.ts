@@ -199,6 +199,134 @@ export function wrapSelectionWithBBCode(
   };
 }
 
+/** Loose attribute equality (positional values may parse back as strings). */
+function attrsEqual(
+  a: Record<string, string | number>,
+  b: Record<string, string | number>
+): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const key of keys) {
+    const av = a[key];
+    const bv = b[key];
+    if (av === undefined || bv === undefined) {
+      if (String(av ?? "") !== String(bv ?? "")) {
+        return false;
+      }
+    } else if (String(av) !== String(bv)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Toggle-aware wrap. Behaves like `wrapSelectionWithBBCode` when the target
+ * range is not already covered by `tag`, but avoids the duplicate-tag pile-up a
+ * naive wrap causes when the same button is clicked repeatedly:
+ *  - If `[start, end)` is *exactly* wrapped by this tag with the same attrs, the
+ *    wrapper is removed (toggle off) and the inner content stays selected.
+ *  - If it is wrapped by the same tag but with *different* attrs (e.g. a new
+ *    color/size/wave strength), the opening token is rewritten in place so no
+ *    second copy stacks.
+ * An empty selection targets the whole line, matching `wrapSelectionWithBBCode`.
+ */
+export function toggleBBCodeOnSelection(
+  text: string,
+  selectionStart: number,
+  selectionEnd: number,
+  tag: BBCodeTagName,
+  attrs?: Record<string, string | number>
+): { text: string; nextStart: number; nextEnd: number } {
+  const resolvedAttrs = attrs ?? BBCODE_TAG_DEFAULTS[tag];
+  const rawStart = Math.min(Math.max(0, selectionStart), text.length);
+  const rawEnd = Math.min(Math.max(rawStart, selectionEnd), text.length);
+  const isEmpty = rawStart === rawEnd;
+  const start = isEmpty ? 0 : rawStart;
+  const end = isEmpty ? text.length : rawEnd;
+
+  // Two orientations of "already wrapped":
+  //  A) The tag wraps the OUTSIDE of the range (selection == the inner content,
+  //     which is exactly what `wrapSelectionWithBBCode` returns on the prior
+  //     apply — so a re-click of the same button lands here and toggles off).
+  //  B) The range already INCLUDES the tag tokens (open at start, close at end).
+  // Both collapse to a wrapper descriptor so toggling off removes the right
+  // tokens and a parameter change rewrites the opener instead of stacking.
+  const before = text.slice(0, start);
+  const after = text.slice(end);
+  const openAround = new RegExp(
+    `\\[\\s*${tag}(?=[\\]=\\s])([^\\]]*)\\]$`,
+    "i"
+  ).exec(before);
+  const closeAround = new RegExp(`^\\[\\s*/\\s*${tag}\\s*\\]`, "i").exec(after);
+
+  let ws = -1; // raw start of the opening token
+  let openLen = 0;
+  let closeLen = 0;
+  let innerStart = 0;
+  let innerEnd = 0;
+  let existing: Record<string, string | number> | null = null;
+
+  if (openAround && closeAround) {
+    openLen = openAround[0].length;
+    closeLen = closeAround[0].length;
+    ws = start - openLen;
+    innerStart = start;
+    innerEnd = end;
+    existing = parseAttrPayload(openAround[1] ?? "");
+  } else {
+    const openAt = new RegExp(
+      `^\\[\\s*${tag}(?=[\\]=\\s])([^\\]]*)\\]`,
+      "i"
+    ).exec(text.slice(start));
+    const closeAt = new RegExp(`\\[\\s*/\\s*${tag}\\s*\\]$`, "i").exec(
+      text.slice(0, end)
+    );
+    if (
+      openAt &&
+      closeAt &&
+      start + openAt[0].length <= end - closeAt[0].length
+    ) {
+      ws = start;
+      openLen = openAt[0].length;
+      closeLen = closeAt[0].length;
+      innerStart = start + openLen;
+      innerEnd = end - closeLen;
+      existing = parseAttrPayload(openAt[1] ?? "");
+    }
+  }
+
+  if (existing !== null && ws >= 0) {
+    if (attrsEqual(existing, resolvedAttrs)) {
+      // Toggle off: remove the wrapper, keep (and re-select) the inner content.
+      return {
+        text:
+          text.slice(0, ws) +
+          text.slice(innerStart, innerEnd) +
+          text.slice(innerEnd + closeLen),
+        nextStart: ws,
+        nextEnd: ws + (innerEnd - innerStart),
+      };
+    }
+    // Same tag, different attrs → rewrite the opener in place (no stacking).
+    const nextOpen = openToken(tag, resolvedAttrs);
+    const delta = nextOpen.length - openLen;
+    return {
+      text:
+        text.slice(0, ws) + nextOpen + text.slice(innerStart, innerEnd + closeLen),
+      nextStart: innerStart + delta,
+      nextEnd: innerEnd + delta,
+    };
+  }
+
+  return wrapSelectionWithBBCode(
+    text,
+    selectionStart,
+    selectionEnd,
+    tag,
+    attrs
+  );
+}
+
 /**
  * Replaces the attribute payload of the first matching opening tag in-place,
  * leaving the enclosed content and every other tag untouched. Used by the live
@@ -236,6 +364,16 @@ export interface BBCodeSegment {
   text: string;
   /** Active tags covering this run, outermost → innermost. */
   tags: BBCodeTagInstance[];
+  /**
+   * Inclusive raw offset into the source string where `text` begins, and
+   * exclusive where it ends. `text` is always the CONTIGUOUS slice
+   * `source.slice(start, end)` (the parser never merges two runs separated by a
+   * token), so a character at display index `i` maps to raw index `start + i`.
+   * This is what lets the preview map a rendered selection back to the raw
+   * BBCode string without re-walking the tokens.
+   */
+  start: number;
+  end: number;
 }
 
 function stackKey(stack: readonly BBCodeTagInstance[]): string {
@@ -252,38 +390,58 @@ export function parseBBCodeToSegments(text: string): BBCodeSegment[] {
   const segments: BBCodeSegment[] = [];
   const stack: BBCodeTagInstance[] = [];
   let buffer = "";
+  let bufferStart = -1; // raw index of buffer's first char, -1 when empty
   let cursor = 0;
 
-  const pushBuffer = () => {
+  const appendLiteral = (from: number, to: number) => {
+    if (to <= from) {
+      return;
+    }
+    if (buffer.length === 0) {
+      bufferStart = from;
+    }
+    buffer += text.slice(from, to);
+  };
+
+  const pushBuffer = (endIdx: number) => {
     if (buffer.length === 0) {
       return;
     }
     const key = stackKey(stack);
     const last = segments[segments.length - 1];
-    if (last && stackKey(last.tags) === key) {
+    // Merge only when the previous run shares the tag stack AND abuts this one,
+    // so every segment's `start`/`end` still describe a contiguous raw slice.
+    if (last && stackKey(last.tags) === key && last.end === bufferStart) {
       last.text += buffer;
+      last.end = endIdx;
     } else {
-      segments.push({ text: buffer, tags: stack.map((t) => ({ ...t })) });
+      segments.push({
+        text: buffer,
+        tags: stack.map((t) => ({ ...t })),
+        start: bufferStart,
+        end: endIdx,
+      });
     }
     buffer = "";
+    bufferStart = -1;
   };
 
   ANY_TAG_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = ANY_TAG_RE.exec(text)) !== null) {
     // Anything between the previous token and this one is literal text.
-    buffer += text.slice(cursor, match.index);
+    appendLiteral(cursor, match.index);
     cursor = match.index + match[0].length;
 
     const closing = match[1] === "/";
     const name = canonicalName(match[2] ?? "");
     if (name === null) {
       // Defensive: the regex only matches known names, but never silently drop.
-      buffer += match[0];
+      appendLiteral(match.index, cursor);
       continue;
     }
 
-    pushBuffer();
+    pushBuffer(match.index);
     if (closing) {
       for (let i = stack.length - 1; i >= 0; i -= 1) {
         if (stack[i]!.name === name) {
@@ -295,7 +453,7 @@ export function parseBBCodeToSegments(text: string): BBCodeSegment[] {
       stack.push({ name, attrs: parseAttrPayload(match[3] ?? "") });
     }
   }
-  buffer += text.slice(cursor);
-  pushBuffer();
+  appendLiteral(cursor, text.length);
+  pushBuffer(text.length);
   return segments;
 }

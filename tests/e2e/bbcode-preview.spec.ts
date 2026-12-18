@@ -97,4 +97,82 @@ test.describe("BBCode preview popover", () => {
     expect(after).toContain("[wave ");
     expect((after.match(/\[wave/g) ?? []).length).toBe(1);
   });
+
+  test("BB-03: highlighting a word INSIDE the preview box wraps only that word", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await enterSandbox(page);
+    await page.getByTestId("mss-zoom-fit").click();
+
+    const card = page.locator(".react-flow__node-dialogue_line").first();
+    const prose = card.getByTestId("mss-inline-prose").first();
+    const before = await prose.inputValue();
+    const word = /^[^\s]+/.exec(before.trim())?.[0] ?? "";
+    expect(word.length).toBeGreaterThan(2);
+    // No textarea selection on purpose: a whole-line wrap would put [/b] at the
+    // very end, so this proves the PREVIEW highlight is what drove the range.
+
+    await card.getByTestId("mss-bbcode-trigger").first().click();
+    await expect(popover(page)).toBeVisible();
+    const preview = popover(page).getByTestId("mss-bbcode-preview");
+    await expect(preview).toBeVisible();
+
+    // Place a real DOM range over the first word inside the rendered preview and
+    // fire the mouseup the popover listens to; its onMouseUp handler maps the
+    // selection's data-rs stamp back to raw offsets.
+    await preview.evaluate((box, w) => {
+      const span = box.querySelector("span[data-rs]");
+      const node = span?.firstChild;
+      if (!node || node.nodeType !== 3 || !span) {
+        throw new Error("preview text span not found");
+      }
+      const text = node.textContent ?? "";
+      const idx = text.indexOf(w);
+      if (idx < 0) {
+        throw new Error(`word "${w}" not in preview text "${text}"`);
+      }
+      const range = document.createRange();
+      range.setStart(node, idx);
+      range.setEnd(node, idx + w.length);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+      box.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    }, word);
+
+    // Style tab is default; click Bold.
+    await popover(page).getByRole("button", { name: "B", exact: true }).click();
+
+    const esc = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    await expect(prose).toHaveValue(
+      new RegExp(`^\\[b\\]${esc}\\[/b\\]\\s`)
+    );
+    // Sanity: it did NOT wrap the entire line.
+    expect(await prose.inputValue()).not.toBe(`[b]${before}[/b]`);
+  });
+
+  test("BB-04: clicking Bold twice toggles off instead of stacking [b][b]", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await enterSandbox(page);
+    await page.getByTestId("mss-zoom-fit").click();
+
+    const card = page.locator(".react-flow__node-dialogue_line").first();
+    const prose = card.getByTestId("mss-inline-prose").first();
+    const before = await prose.inputValue();
+
+    await card.getByTestId("mss-bbcode-trigger").first().click();
+    await expect(popover(page)).toBeVisible();
+    const boldBtn = popover(page).getByRole("button", { name: "B", exact: true });
+
+    // First click wraps (empty caret → whole line).
+    await boldBtn.click();
+    await expect(prose).toHaveValue(`[b]${before}[/b]`);
+    // Second click unwraps (selection now sits inside the pair) → back to start.
+    await boldBtn.click();
+    await expect(prose).toHaveValue(before);
+    expect(await prose.inputValue()).not.toContain("[b][b]");
+  });
 });
