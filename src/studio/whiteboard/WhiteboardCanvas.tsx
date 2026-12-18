@@ -22,6 +22,13 @@ import {
   type FolioNoteFile,
 } from "@core/folionote";
 import { STICKY_PALETTE_ORDER, stickyTint } from "./nodes/node-types";
+import {
+  collectFileSpeakers,
+  getSpeakerOptions,
+  mergeSpeakerNames,
+  type CharacterConstant,
+  type CharacterRegistryFile,
+} from "@core/characters";
 import { isProtectedStartBeat } from "@core/beat-mutations";
 import type { ReflectedFunction } from "@core/ast/schema-contract";
 import { isStagedNodeId, type StagedNode } from "@studio/types/staged-nodes";
@@ -73,6 +80,10 @@ export interface WhiteboardCanvasProps {
   conditionHints?: readonly string[];
   /** `Name:` values to suggest in the speaker combobox. */
   knownSpeakers?: readonly string[];
+  /** Workspace `.foliocast` registry backing the speaker dropdown. */
+  characterRegistry?: CharacterRegistryFile;
+  /** Registers a new cast constant (from the node dropdown "＋ New character"). */
+  registerCharacter?: (rawName: string) => CharacterConstant | null;
   /** Portrait expressions to suggest in the expression pill. */
   knownExpressions?: readonly string[];
   onOpenScriptSheet: (title: string) => void;
@@ -267,6 +278,8 @@ function WhiteboardCanvasInner({
   beatActions,
   conditionHints,
   knownSpeakers,
+  characterRegistry,
+  registerCharacter,
   knownExpressions,
   onOpenScriptSheet,
   onFolioNotesChange,
@@ -310,9 +323,13 @@ function WhiteboardCanvasInner({
   const nodeDataCacheRef = useRef(
     new Map<string, { sig: string; data: StudioNodeData }>()
   );
+  /** Full node-object cache (React Flow wrapper memos key on object identity). */
+  const nodeObjCacheRef = useRef(new Map<string, Node<StudioNodeData>>());
   const edgeDataCacheRef = useRef(
     new Map<string, { sig: string; data: TransitionEdgeData }>()
   );
+  /** Same identity-reuse trick for edge wrappers. */
+  const edgeObjCacheRef = useRef(new Map<string, Edge<TransitionEdgeData>>());
 
   /**
    * Frame the whole tree in the canvas area that is *not* covered by the glass
@@ -1431,11 +1448,23 @@ function WhiteboardCanvasInner({
    * One stable action surface for every card and wire. `node.data` stays pure
    * serializable display data, so handler churn no longer rebuilds node objects.
    */
+  const castOptions = useMemo(
+    () =>
+      getSpeakerOptions(
+        characterRegistry,
+        mergeSpeakerNames(
+          knownSpeakers ?? [],
+          activeFile ? collectFileSpeakers(activeFile) : []
+        )
+      ),
+    [characterRegistry, knownSpeakers, activeFile]
+  );
   const actionsValue = useMemo<WhiteboardActions>(
     () => ({
       mutations: beatActions,
       conditionHints: conditionHints ?? [],
-      knownSpeakers: knownSpeakers ?? [],
+      castOptions,
+      registerCharacter: registerCharacter ?? (() => null),
       knownExpressions: knownExpressions ?? [],
       openScriptSheet: onOpenScriptSheet,
       jumpPortal: onJumpPortal ?? (() => undefined),
@@ -1464,7 +1493,8 @@ function WhiteboardCanvasInner({
     [
       beatActions,
       conditionHints,
-      knownSpeakers,
+      castOptions,
+      registerCharacter,
       knownExpressions,
       onOpenScriptSheet,
       onJumpPortal,
@@ -1496,6 +1526,7 @@ function WhiteboardCanvasInner({
 
   const { nodes, edges } = useMemo(() => {
     const dataCache = nodeDataCacheRef.current;
+    const nodeObjCache = nodeObjCacheRef.current;
     const seenNodeIds = new Set<string>();
 
     /**
@@ -1588,18 +1619,37 @@ function WhiteboardCanvasInner({
         data = { ...spec.data, isHighlighted: highlighted };
         dataCache.set(spec.id, { sig, data });
       }
-      return {
+      // Free-form movable nodes: the Rearranger tween wins mid-animation,
+      // then per-file manual drops, then parent-inherited placement for
+      // nodes created after moves, then the deterministic tree layout.
+      const position =
+        rearrangeTween?.[spec.id] ??
+        manualPositions[spec.id] ??
+        adjustedPositions[spec.id] ??
+        spec.position;
+      const selected = selectedIdSet.has(spec.id);
+      // Perf: React Flow memoizes node wrappers on OBJECT identity, so even a
+      // value-identical rebuild re-renders every card (fatal during marquee
+      // select). Reuse the previous object when nothing it carries changed —
+      // `data`/`position` refs above are already identity-stable across
+      // rebuilds, so this cache actually hits.
+      const prevNode = nodeObjCache.get(spec.id);
+      if (
+        prevNode &&
+        prevNode.type === spec.type &&
+        prevNode.data === data &&
+        prevNode.position === position &&
+        prevNode.selected === selected &&
+        prevNode.width === spec.width &&
+        prevNode.height === spec.height
+      ) {
+        return prevNode;
+      }
+      const node: Node<StudioNodeData> = {
         id: spec.id,
         type: spec.type,
-        // Free-form movable nodes: the Rearranger tween wins mid-animation,
-        // then per-file manual drops, then parent-inherited placement for
-        // nodes created after moves, then the deterministic tree layout.
-        position:
-          rearrangeTween?.[spec.id] ??
-          manualPositions[spec.id] ??
-          adjustedPositions[spec.id] ??
-          spec.position,
-        selected: selectedIdSet.has(spec.id),
+        position,
+        selected,
         // The layout engine measured this card, so the DOM gets exactly that box.
         // Nothing can grow past its reserved footprint (cards clip), which is what
         // keeps the anti-spaghetti guarantee true on screen, not just in theory.
@@ -1613,10 +1663,13 @@ function WhiteboardCanvasInner({
         // churns every node object.
         data,
       };
+      nodeObjCache.set(spec.id, node);
+      return node;
     });
     for (const id of dataCache.keys()) {
       if (!seenNodeIds.has(id)) {
         dataCache.delete(id);
+        nodeObjCache.delete(id);
       }
     }
 
@@ -1665,6 +1718,7 @@ function WhiteboardCanvasInner({
     const nodesById = new Map(graph.nodes.map((spec) => [spec.id, spec]));
 
     const edgeDataCache = edgeDataCacheRef.current;
+    const edgeObjCache = edgeObjCacheRef.current;
     const seenEdgeIds = new Set<string>();
     const mappedEdges: Edge<TransitionEdgeData>[] = graph.edges.map(
       (spec: CanvasEdgeSpec) => {
@@ -1703,7 +1757,24 @@ function WhiteboardCanvasInner({
           data = rawData;
           edgeDataCache.set(spec.id, { sig, data });
         }
-        return {
+        // Perf: reuse the identical Edge object across rebuilds when nothing
+        // it projects changed (same cached data ref + same endpoints/handles/
+        // selection). React Flow's edge wrapper memo is identity-based, so
+        // this is what keeps 200 wires from re-routing on every keystroke.
+        const prevEdge = edgeObjCache.get(spec.id);
+        const selected = spec.id === selectedWireId;
+        if (
+          prevEdge &&
+          prevEdge.data === data &&
+          prevEdge.source === spec.source &&
+          prevEdge.target === spec.target &&
+          prevEdge.sourceHandle === (spec.sourceHandle ?? undefined) &&
+          prevEdge.targetHandle === (spec.targetHandle ?? undefined) &&
+          prevEdge.selected === selected
+        ) {
+          return prevEdge;
+        }
+        const edge: Edge<TransitionEdgeData> = {
           id: spec.id,
           source: spec.source,
           target: spec.target,
@@ -1713,14 +1784,17 @@ function WhiteboardCanvasInner({
           // Wire selection lives here (not in React Flow state) because the
           // edge list is pure CST projection: Backspace/Delete and the × badge
           // both route through `disconnectWire` and rebuild from the AST.
-          selected: spec.id === selectedWireId,
+          selected,
           data,
         };
+        edgeObjCache.set(spec.id, edge);
+        return edge;
       }
     );
     for (const id of edgeDataCache.keys()) {
       if (!seenEdgeIds.has(id)) {
         edgeDataCache.delete(id);
+        edgeObjCache.delete(id);
       }
     }
 

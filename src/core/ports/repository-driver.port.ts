@@ -53,6 +53,17 @@ export interface PulledWorkspace {
    * Absent/empty when the repository has no sticky notes yet.
    */
   folioNotes?: Record<string, string>;
+  /**
+   * Raw `characters.foliocast` JSON (workspace-wide speaker registry), when
+   * the repository ships one. Absent means "no cast yet".
+   */
+  characterRegistry?: string;
+  /**
+   * Raw `.foliomap` JSON keyed by repo path (narrative-architecture story
+   * maps; multiple per workspace allowed). Absent/empty when the repository
+   * has no maps yet.
+   */
+  folioMaps?: Record<string, string>;
   allRepoPaths: string[];
 }
 

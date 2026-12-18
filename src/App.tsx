@@ -9,6 +9,16 @@ import {
   renameScriptFile,
 } from "@core/ast/folder-model";
 import type { FolioNoteFile } from "@core/folionote";
+import {
+  addCharacter,
+  countSpeakerUsage,
+  emptyCharacterRegistry,
+  normalizeCharacterName,
+  removeCharacter,
+  renameCharacter,
+  replaceSpeakerInFile,
+  type CharacterConstant,
+} from "@core/characters";
 import type {
   BeatNode,
   NarrativeProjectAST,
@@ -56,7 +66,16 @@ import {
   collectDraftTexts,
 } from "./studio/topbar/publish-baseline";
 import { buildWorkspaceChangesIndex } from "./studio/utils/workspace-changes";
-import { buildFilesFromPull } from "./studio/utils/workspace-pull";
+import { buildFilesFromPull, buildProjectCast, buildProjectFolioMaps } from "./studio/utils/workspace-pull";
+import { projectCastPending, projectFolioMapsPending } from "./studio/utils/push-mutations";
+import {
+  createEmptyFolioMap,
+  dropRefsInFolioMap,
+  renameRefInFolioMap,
+  serializeFolioMap,
+  type FolioMapDocument,
+} from "@core/foliomap";
+import { FolioMapCanvas } from "./studio/foliomap/FolioMapCanvas";
 import { isEditableTarget } from "./studio/utils/is-editable-target";
 import type { TeleportTarget } from "./studio/topbar/ChangesPopover";
 import { DebugDiffWorkspace } from "./studio/debug/DebugDiffWorkspace";
@@ -255,7 +274,10 @@ export function App() {
   const [branchesError, setBranchesError] = useState<string | null>(null);
   const [remoteAhead, setRemoteAhead] = useState(false);
   const [syncBusy, setSyncBusy] = useState(false);
-  const [viewMode, setViewMode] = useState<"diagram" | "debug" | "split">("diagram");
+  const [viewMode, setViewMode] = useState<
+    "diagram" | "debug" | "split" | "map"
+  >("diagram");
+  const [activeMapPathRaw, setActiveMapPathRaw] = useState<string | null>(null);
   const [previewWidthPx, setPreviewWidthPx] = useState(460);
   const [isResizingPreview, setIsResizingPreview] = useState(false);
   const previewDragRef = useRef<{ startX: number; startWidth: number } | null>(null);
@@ -547,6 +569,200 @@ export function App() {
     () => buildConditionHints(schema),
     [schema]
   );
+
+  /* ---- Workspace cast (`characters.foliocast`) ----
+   * Registry edits are PROJECT state, not beat history: they never snapshot a
+   * file, and the push plan diffs the whole JSON against its sync baseline.
+   * Only the optional "rename … + update scripts" leg touches dialogue text,
+   * and it snapshots each file it rewrites so Ctrl+Z restores them. */
+  const registerCharacter = useCallback(
+    (rawName: string): CharacterConstant | null => {
+      const source = projectRef.current;
+      if (!source) return null;
+      const result = addCharacter(
+        source.characterRegistry ?? emptyCharacterRegistry(),
+        rawName
+      );
+      if (!result.ok) return null;
+      setProject((p) => (p ? { ...p, characterRegistry: result.registry } : p));
+      return result.character;
+    },
+    []
+  );
+  const handleCastRename = useCallback(
+    (id: string, rawName: string, updateScripts: boolean) => {
+      const source = projectRef.current;
+      if (!source) return;
+      const prevRegistry = source.characterRegistry ?? emptyCharacterRegistry();
+      const target = prevRegistry.characters.find((c) => c.id === id);
+      const nextRegistry = renameCharacter(prevRegistry, id, rawName);
+      if (!target || nextRegistry === null) return;
+      if (!updateScripts) {
+        setProject((p) => (p ? { ...p, characterRegistry: nextRegistry } : p));
+        return;
+      }
+      const newName = normalizeCharacterName(rawName);
+      const files = { ...source.files };
+      for (const [fileId, file] of Object.entries(files)) {
+        const updated = replaceSpeakerInFile(file, target.name, newName);
+        if (updated === file) continue;
+        recordSnapshot(fileId, {
+          ast: file,
+          stagedNodes: liveStagedRef.current[fileId] ?? [],
+        });
+        files[fileId] = updated;
+      }
+      setProject((p) =>
+        p ? { ...p, characterRegistry: nextRegistry, files } : p
+      );
+    },
+    [recordSnapshot]
+  );
+  const handleCastDelete = useCallback((id: string) => {
+    const source = projectRef.current;
+    if (!source?.characterRegistry) return;
+    const next = removeCharacter(source.characterRegistry, id);
+    setProject((p) => (p ? { ...p, characterRegistry: next } : p));
+  }, []);
+  const handleCastUsage = useCallback((name: string) => {
+    const source = projectRef.current;
+    if (!source) return 0;
+    return countSpeakerUsage(Object.values(source.files), name);
+  }, []);
+
+  /* ---- Story maps (`.foliomap`) — v3.0.0 Narrative Architecture ----
+   * Maps are PROJECT state like the cast (never beat history). One map is
+   * "active" for the canvas view; sidebar CRUD lives here so renames/deletes
+   * rewire portal references across EVERY map, not just the open one. */
+  const folioMapList = useMemo(
+    () => Object.keys(project?.folioMaps ?? {}).sort(),
+    [project]
+  );
+  const activeMapPath =
+    activeMapPathRaw && project?.folioMaps?.[activeMapPathRaw]
+      ? activeMapPathRaw
+      : folioMapList[0] ?? null;
+  const activeMapPathRef = useRef<string | null>(null);
+  activeMapPathRef.current = activeMapPath;
+
+  const ensureFolioMap = useCallback((): string => {
+    const source = projectRef.current;
+    if (!source) return "";
+    const existing = Object.keys(source.folioMaps ?? {});
+    if (existing.length > 0) {
+      const first = existing.sort()[0]!;
+      setActiveMapPathRaw(first);
+      return first;
+    }
+    const path = `${source.targetDialogueDir.replace(/\/+$/, "")}/story.foliomap`;
+    const doc = createEmptyFolioMap("Story Map");
+    setProject((p) =>
+      p ? { ...p, folioMaps: { ...(p.folioMaps ?? {}), [path]: doc } } : p
+    );
+    setActiveMapPathRaw(path);
+    return path;
+  }, []);
+
+  const handleMapChange = useCallback((next: FolioMapDocument) => {
+    setProject((p) => {
+      const path = activeMapPathRef.current;
+      if (!p || !path) return p;
+      return { ...p, folioMaps: { ...(p.folioMaps ?? {}), [path]: next } };
+    });
+  }, []);
+
+  const handleCreateMap = useCallback((rawName: string) => {
+    const source = projectRef.current;
+    if (!source) return;
+    const clean = rawName.trim().replace(/\.foliomap$/i, "");
+    if (!clean || /[\\/:*?"<>|]/.test(clean)) return;
+    const path = `${source.targetDialogueDir.replace(/\/+$/, "")}/${clean.toLowerCase().replace(/\s+/g, "-")}.foliomap`;
+    if (source.folioMaps?.[path]) return;
+    setProject((p) =>
+      p
+        ? {
+            ...p,
+            folioMaps: {
+              ...(p.folioMaps ?? {}),
+              [path]: createEmptyFolioMap(clean),
+            },
+          }
+        : p
+    );
+    setActiveMapPathRaw(path);
+  }, []);
+
+  const handleDeleteMap = useCallback((path: string) => {
+    const source = projectRef.current;
+    if (!source?.folioMaps?.[path]) return;
+    const rest = { ...source.folioMaps };
+    delete rest[path];
+    const restBase = { ...(source.folioMapsBaseline ?? {}) };
+    delete restBase[path];
+    setProject((p) =>
+      p
+        ? {
+            ...p,
+            folioMaps: rest,
+            folioMapsBaseline:
+              Object.keys(restBase).length > 0 ? restBase : undefined,
+          }
+        : p
+    );
+    // Deleting the map you're standing on: fall back to the next one, or
+    // leave Map view entirely when the workspace runs out of maps.
+    setActiveMapPathRaw((current) => {
+      if (current !== path) return current;
+      const survivors = Object.keys(rest).sort();
+      if (survivors.length === 0) {
+        setViewMode("diagram");
+        return null;
+      }
+      return survivors[0]!;
+    });
+  }, []);
+
+  /** Sync `.foliomap` portal refs across all maps after a rename/delete. */
+
+  const openScriptFromMap = useCallback(
+    (repoPath: string) => {
+      const source = projectRef.current;
+      if (!source) return;
+      const hit = Object.values(source.files).find(
+        (f) => !f.pendingDelete && f.repoPath === repoPath
+      );
+      if (!hit) return;
+      setActiveFileId(hit.fileId);
+      setViewMode("diagram");
+    },
+    []
+  );
+
+  /* Portal validity + folder focus for the map canvas. */
+  const mapKnownFiles = useMemo(() => {
+    const s = new Set<string>();
+    for (const f of Object.values(project?.files ?? {})) {
+      if (!f.pendingDelete) s.add(f.repoPath);
+    }
+    return s;
+  }, [project]);
+  const mapKnownFolders = useMemo(() => {
+    const dir = (project?.targetDialogueDir ?? "").replace(/\/+$/, "");
+    const s = new Set<string>([dir]);
+    for (const f of project?.folders ?? []) {
+      if (f.slug) s.add(`${dir}/${f.slug}`);
+    }
+    return s;
+  }, [project]);
+  const [folderFocus, setFolderFocus] = useState<{
+    path: string;
+    nonce: number;
+  } | null>(null);
+  const focusFolderFromMap = useCallback((path: string) => {
+    setSidebarOpen(true);
+    setFolderFocus((prev) => ({ path, nonce: (prev?.nonce ?? 0) + 1 }));
+    setViewMode("diagram");
+  }, []);
 
   const activeFile =
     project && activeFileId ? (project.files[activeFileId] ?? null) : null;
@@ -978,8 +1194,18 @@ export function App() {
     if (!project) return {};
     return collectDraftTexts(project, driverRegistry.getActiveDialect());
   }, [project]);
+  // Perf note: the whole-workspace passes below (CST diff index + dialect
+  // lint) are O(all files). They MUST read the live project: warning chips and
+  // change highlights feed the exact boxes the layout engine measures — any
+  // deferred snapshot lands one commit after the Rearranger commits spacing
+  // and yields phantom overlaps (MN-03 regression, bisected 2026-12-18).
+  // Typing cadence is already capped by the 160 ms inline-edit debounce.
   const changesIndex = useMemo(
-    () => buildWorkspaceChangesIndex(project, driverRegistry.getActiveDialect()),
+    () =>
+      buildWorkspaceChangesIndex(
+        project,
+        driverRegistry.getActiveDialect()
+      ),
     [project]
   );
   const editedCount = changesIndex.editedFileCount;
@@ -994,6 +1220,7 @@ export function App() {
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [totalStagedCount, editedCount]);
   const diagnostics = useMemo(() => {
+    // LIVE project (see note above): chip content feeds layout measurement.
     if (!project || !schema) return [];
     return driverRegistry.getActiveDialect().lintWorkspace(project, schema);
   }, [project, schema]);
@@ -1087,7 +1314,24 @@ export function App() {
     setProject((p) => {
       if (!p) return p;
       try {
-        return renameScriptFile(p, fileId, newName);
+        const before = p.files[fileId]?.repoPath;
+        const next = renameScriptFile(p, fileId, newName);
+        const after = next.files[fileId]?.repoPath;
+        // Rewire `.foliomap` portals that referenced the moved script.
+        if (
+          before &&
+          after &&
+          before !== after &&
+          next.folioMaps &&
+          Object.keys(next.folioMaps).length > 0
+        ) {
+          const maps: Record<string, FolioMapDocument> = {};
+          for (const [k, d] of Object.entries(next.folioMaps)) {
+            maps[k] = renameRefInFolioMap(d, before, after, after.split("/").pop());
+          }
+          return { ...next, folioMaps: maps };
+        }
+        return next;
       } catch {
         // Sidebar validates first; a race (e.g. same name twice fast) no-ops.
         return p;
@@ -1102,6 +1346,14 @@ export function App() {
         if (!p) return p;
         try {
           next = deleteScriptFile(p, fileId);
+          const deadPath = p.files[fileId]?.repoPath;
+          if (deadPath && next.folioMaps && Object.keys(next.folioMaps).length > 0) {
+            const maps: Record<string, FolioMapDocument> = {};
+            for (const [k, d] of Object.entries(next.folioMaps)) {
+              maps[k] = dropRefsInFolioMap(d, deadPath, false);
+            }
+            next = { ...next, folioMaps: maps };
+          }
           return next;
         } catch {
           return p;
@@ -1125,6 +1377,18 @@ export function App() {
         if (!p) return p;
         try {
           next = deleteCustomFolder(p, folderId, mode);
+          if (mode === "delete-files" && next.folioMaps && Object.keys(next.folioMaps).length > 0) {
+            const folder = p.folders.find((f) => f.id === folderId);
+            if (folder) {
+              const dir = p.targetDialogueDir.replace(/\/+$/, "");
+              const deadPath = folder.slug ? `${dir}/${folder.slug}` : dir;
+              const maps: Record<string, FolioMapDocument> = {};
+              for (const [k, d] of Object.entries(next.folioMaps)) {
+                maps[k] = dropRefsInFolioMap(d, deadPath, true);
+              }
+              next = { ...next, folioMaps: maps };
+            }
+          }
           return next;
         } catch {
           return p;
@@ -1252,6 +1516,8 @@ export function App() {
               folders: pulled.folders,
               files,
               metadataFiles: pulled.metadataFiles,
+              ...buildProjectCast(pulled),
+              ...buildProjectFolioMaps(pulled),
             }
           : prev
       );
@@ -1344,6 +1610,13 @@ export function App() {
               folders: pulled.folders,
               metadataFiles: pulled.metadataFiles,
               files: merge.mergedFiles,
+              // Cast merge is last-writer-wins: remote replaces the local
+              // registry unless the local cast still has unpublished edits.
+              ...(projectCastPending(prev) ? {} : buildProjectCast(pulled)),
+              // Story maps follow the identical guard.
+              ...(projectFolioMapsPending(prev)
+                ? {}
+                : buildProjectFolioMaps(pulled)),
             }
           : prev
       );
@@ -1405,6 +1678,8 @@ export function App() {
                 folders: pulled.folders,
                 files,
                 metadataFiles: pulled.metadataFiles,
+                ...buildProjectCast(pulled),
+                ...buildProjectFolioMaps(pulled),
               }
             : prev
         );
@@ -1582,7 +1857,10 @@ export function App() {
                 onTeleportToTarget={handleTeleportToTarget}
                 onRevertFile={handleRevertFile}
                 viewMode={viewMode}
-                onChangeViewMode={setViewMode}
+                onChangeViewMode={(mode) => {
+                  if (mode === "map") ensureFolioMap();
+                  setViewMode(mode);
+                }}
                 canUndo={canUndo}
                 canRedo={canRedo}
                 onUndo={handleUndo}
@@ -1687,6 +1965,29 @@ export function App() {
                   schema={schema}
                   githubConnected={!!session}
                   onSelectFile={setActiveFileId}
+                  characterRegistry={project.characterRegistry}
+                  onCastAdd={(name) => {
+                    registerCharacter(name);
+                  }}
+                  onCastRename={handleCastRename}
+                  onCastDelete={handleCastDelete}
+                  castUsage={handleCastUsage}
+                  folioMaps={folioMapList.map((path) => ({
+                    path,
+                    title: project.folioMaps?.[path]?.title ?? path,
+                    nodes: project.folioMaps?.[path]?.nodes.length ?? 0,
+                    dirty:
+                      serializeFolioMap(project.folioMaps?.[path]!) !==
+                      project.folioMapsBaseline?.[path],
+                  }))}
+                  activeMapPath={activeMapPath}
+                  onOpenMap={(path) => {
+                    setActiveMapPathRaw(path);
+                    setViewMode("map");
+                  }}
+                  onCreateMap={handleCreateMap}
+                  onDeleteMap={handleDeleteMap}
+                  folderFocus={folderFocus}
                   onCreateFolder={(name) =>
                     setProject((p) => {
                       if (!p) return p;
@@ -1700,7 +2001,34 @@ export function App() {
                     })
                   }
                   onRenameFolder={(id, name) =>
-                    setProject((p) => (p ? renameCustomFolder(p, id, name) : p))
+                    setProject((p) => {
+                      if (!p) return p;
+                      const prev = p.folders.find((f) => f.id === id);
+                      const next = renameCustomFolder(p, id, name);
+                      const nf = next.folders.find((f) => f.id === id);
+                      // Portal refs under the old folder path cascade to the
+                      // new one (labels follow the slug, paths recurse).
+                      if (
+                        prev &&
+                        nf &&
+                        nf.slug !== prev.slug &&
+                        next.folioMaps &&
+                        Object.keys(next.folioMaps).length > 0
+                      ) {
+                        const dir = p.targetDialogueDir.replace(/\/+$/, "");
+                        const maps: Record<string, FolioMapDocument> = {};
+                        for (const [k, d] of Object.entries(next.folioMaps)) {
+                          maps[k] = renameRefInFolioMap(
+                            d,
+                            `${dir}/${prev.slug}`,
+                            `${dir}/${nf.slug}`,
+                            nf.slug
+                          );
+                        }
+                        return { ...next, folioMaps: maps };
+                      }
+                      return next;
+                    })
                   }
                   onDeleteFolder={handleDeleteFolder}
                   onRenameFile={handleRenameFile}
@@ -1750,6 +2078,8 @@ export function App() {
                     beatActions={beatActions}
                     conditionHints={conditionHints}
                     knownSpeakers={knownSpeakers}
+                    characterRegistry={project.characterRegistry}
+                    registerCharacter={registerCharacter}
                     knownExpressions={knownExpressions}
                     onOpenScriptSheet={handleOpenScriptSheet}
                     onJumpPortal={handleJumpPortal}
@@ -1776,6 +2106,20 @@ export function App() {
                     teleportRequest={teleportRequest}
                   />
                 )}
+
+                {viewMode === "map" &&
+                  activeMapPath &&
+                  project.folioMaps?.[activeMapPath] && (
+                    <FolioMapCanvas
+                      mapPath={activeMapPath}
+                      doc={project.folioMaps[activeMapPath]}
+                      knownFiles={mapKnownFiles}
+                      knownFolders={mapKnownFolders}
+                      onChange={handleMapChange}
+                      onOpenScript={openScriptFromMap}
+                      onFocusFolder={focusFolderFromMap}
+                    />
+                  )}
 
                 <AnimatePresence initial={false}>
                   {viewMode === "split" && (

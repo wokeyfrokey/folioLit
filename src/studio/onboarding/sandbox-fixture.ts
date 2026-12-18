@@ -5,6 +5,11 @@ import {
 } from "@core/ast/folder-model";
 import type { NarrativeProjectAST } from "@core/ast/narrative-ast";
 import type { ProjectSchema, ReflectedApiContract } from "@core/ast/schema-contract";
+import {
+  CAST_FORMAT_VERSION,
+  serializeCharacterRegistry,
+  type CharacterRegistryFile,
+} from "@core/characters";
 import { driverRegistry } from "@core/registry/driver-registry";
 
 export const SANDBOX_API_CONTRACT: ReflectedApiContract = {
@@ -100,6 +105,18 @@ export const SANDBOX_SCHEMA: ProjectSchema = {
     },
   ],
   apiContract: SANDBOX_API_CONTRACT,
+};
+
+/**
+ * Sandbox cast list (`characters.foliocast` equivalent) — seeded from the
+ * host project's schema speakers so the dropdown is never empty.
+ */
+export const SANDBOX_CAST: CharacterRegistryFile = {
+  version: CAST_FORMAT_VERSION,
+  characters: [
+    { id: "parent", name: "Parent", portrait: "Assets/Portraits/Parent" },
+    { id: "jas", name: "Jas", portrait: "Assets/Portraits/Jas" },
+  ],
 };
 
 /**
@@ -242,6 +259,10 @@ export function createSandboxProject(): NarrativeProjectAST {
       sandbox_w1_bell: week1File,
     },
     metadataFiles: SANDBOX_METADATA_FILES,
+    // The sandbox ships a synced cast mirroring its schema speakers (baseline
+    // = exact serialization, so it never inflates the "unpublished" counts).
+    characterRegistry: SANDBOX_CAST,
+    characterRegistryBaseline: serializeCharacterRegistry(SANDBOX_CAST),
   };
 
   project = createCustomFolder(project, "WEEK 1 DIALOGUE", "week_1");

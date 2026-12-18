@@ -424,6 +424,36 @@ export const FEATURES: readonly FeatureItem[] = [
     syntaxExample:
       "[wave amp=50 freq=5]Bobbing text needs vertical margin[/wave]",
   },
+  {
+    id: "narrative-architecture-map",
+    category: "authoring",
+    title: "Narrative Architecture View",
+    badge: ".foliomap",
+    summary:
+      "The Map view is a macro planning canvas stored in `story.foliomap` (add more via the sidebar's Story Maps section). It holds freeform notes plus portal cards that reference `.dialogue` files and folders BY PATH ONLY — no script prose is ever copied into the map, so exports stay untouched. Double-click a file portal to teleport into that script, or a folder portal to reveal it in the sidebar. Renaming or deleting a script/folder rewires every map's portals automatically; anything a map still points at that has vanished shows a `missing` badge instead of breaking. Maps sync through GitHub like the cast: tracked in the changes badge, pushed as whole tiny JSON files.",
+    howToTry:
+      "Click Map in the toolbar, hit + Note, then drag a script from the left sidebar onto the canvas and double-click the portal you dropped.",
+  },
+  {
+    id: "character-cast",
+    category: "authoring",
+    title: "Character Speaker Constants",
+    badge: ".foliocast",
+    summary:
+      "Recurring speakers are workspace-wide constants stored in `characters.foliocast` next to your scripts (visible to Git, never merged into `.dialogue` text). The sidebar's Characters section adds, renames — optionally rewriting every dialogue line, undoable per file — and deletes entries with an honest usage warning. Every dialogue row's speaker combobox lists the cast first, then one-off names used in the current script, plus an inline `+ Add new character…` action. Cast edits surface in the changes badge, popover and push plan like any other draft.",
+    howToTry:
+      "Open Characters in the sidebar, add yourself, then pick the name from a dialogue row's speaker dropdown and watch the unpublished badge count the cast file alongside the script.",
+  },
+  {
+    id: "sticky-notes-sidecar",
+    category: "authoring",
+    title: "Sticky Notes Save to a Sidecar",
+    badge: ".folionote",
+    summary:
+      "Sticky notes pinned around a script persist to a `<script>.folionote` sidecar file beside the `.dialogue` — deterministic JSON, tracked in Git, and folded into Pull/Push diffing. Notes never leak into the exported script: the `.dialogue` emitter ignores them entirely, and renaming or deleting a script carries its sidecar along.",
+    howToTry:
+      "Drop a sticky note near a section, push, and confirm GitHub shows a `.folionote` file while the `.dialogue` stays note-free.",
+  },
 ] as const;
 
 export const FEATURE_TOTAL = FEATURES.length;

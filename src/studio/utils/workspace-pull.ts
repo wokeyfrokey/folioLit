@@ -10,6 +10,48 @@ import type { NarrativeProjectAST } from "@core/ast/narrative-ast";
 import type { DialectDriver } from "@core/ports/dialect-driver.port";
 import type { PulledWorkspace } from "@core/ports/repository-driver.port";
 import { parseFolioNoteFile } from "@core/folionote";
+import { parseCharacterRegistry } from "@core/characters";
+import { parseFolioMap } from "@core/foliomap";
+
+/**
+ * Project-level cast sync fields from a pull: parse the raw `.foliocast`
+ * blob (tolerant) and keep the verbatim text as the rebase baseline. No blob
+ * at all → no fields set (absent = "GitHub has no cast file yet").
+ */
+export function buildProjectCast(pulled: Pick<PulledWorkspace, "characterRegistry">): {
+  characterRegistry?: NarrativeProjectAST["characterRegistry"];
+  characterRegistryBaseline?: string;
+} {
+  const raw = pulled.characterRegistry;
+  if (raw === undefined) return {};
+  return {
+    characterRegistry: parseCharacterRegistry(raw),
+    characterRegistryBaseline: raw,
+  };
+}
+
+/**
+ * Project-level story-map sync fields from a pull: parse every raw
+ * `.foliomap` blob (tolerant per file) and keep the verbatim texts as the
+ * rebase baselines. No blobs at all → fields unset (absent = "GitHub has no
+ * maps yet").
+ */
+export function buildProjectFolioMaps(
+  pulled: Pick<PulledWorkspace, "folioMaps">
+): {
+  folioMaps?: NarrativeProjectAST["folioMaps"];
+  folioMapsBaseline?: NarrativeProjectAST["folioMapsBaseline"];
+} {
+  const raws = pulled.folioMaps;
+  if (!raws || Object.keys(raws).length === 0) return {};
+  const docs: Record<string, ReturnType<typeof parseFolioMap>> = {};
+  const baselines: Record<string, string> = {};
+  for (const [path, raw] of Object.entries(raws)) {
+    docs[path] = parseFolioMap(raw, path);
+    baselines[path] = raw;
+  }
+  return { folioMaps: docs, folioMapsBaseline: baselines };
+}
 
 export function buildFilesFromPull(
   dialect: DialectDriver,

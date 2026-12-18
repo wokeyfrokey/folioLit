@@ -12,7 +12,7 @@ import type {
   RepositorySession,
 } from "@core/ports/repository-driver.port";
 import { driverRegistry } from "@core/registry/driver-registry";
-import { buildFilesFromPull } from "../utils/workspace-pull";
+import { buildFilesFromPull, buildProjectCast } from "../utils/workspace-pull";
 import { PullConsole } from "./PullConsole";
 import type { PullProgressEvent } from "@core/ports/repository-driver.port";
 import {
@@ -284,6 +284,7 @@ export function ConnectRepoModal({
             folders: pulled.folders,
             files,
             metadataFiles: pulled.metadataFiles,
+            ...buildProjectCast(pulled),
           },
           schema: { ...schema, apiContract },
           isSandbox: false,
