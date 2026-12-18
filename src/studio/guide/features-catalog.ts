@@ -400,6 +400,30 @@ export const FEATURES: readonly FeatureItem[] = [
       "\tdo StoryState.spend_token()",
     ].join("\n"),
   },
+  {
+    id: "bbcode-preview",
+    category: "godot",
+    title: "RichTextLabel BBCode Preview & Toolbar",
+    badge: "BBCode",
+    summary:
+      "A sparkles button on every dialogue line opens a floating preview card: a live animation of the line as Godot's RichTextLabel would render it, plus zero hand-typing mini-tabs (Style, Animate, Layout) that wrap the selected word — or the whole line if nothing is selected — in valid Godot 4 BBCode. Covers the built-in effects wave, tornado, shake, fade, rainbow and pulse (with live per-tag parameter sliders) alongside color, font size, background/outline colour, monospace, link and left/center/right/fill/indent layout tags. Edits flow through the same dialogue mutation as typing, so the `.dialogue` output, live diff and Ctrl+Z all update instantly, and `[wait=…]`, `[do …]` and `[#tag]` Dialogue Manager syntax is never touched. Continuous motion is suppressed under `prefers-reduced-motion`.",
+    howToTry:
+      "Open the sparkles button on a line, highlight a word (or select nothing to target the whole line), then click Wave / Shake / Color in the Animate and Style tabs and drag the amp / freq sliders to tune the tag in place.",
+    syntaxExample:
+      "Jas: [shake rate=20 level=5]Careful[/shake] — the [wave amp=50 freq=5]lantern[/wave] is [color=#ff5555]going out[/color]. [wait=0.5]",
+  },
+  {
+    id: "bbcode-clip-tip",
+    category: "godot",
+    title: "BBCode effects can clip in Godot",
+    badge: "tip",
+    summary:
+      "Position-shifting effects (wave, tornado, shake) move glyphs outside the label's box. In Godot either turn off the RichTextLabel's Clip Contents or add margins / line breaks so the animated characters are not sliced off. folioLit's preview is only an approximation for authoring.",
+    howToTry:
+      "Preview an animated line in folioLit, then confirm the effect's travel fits your RichTextLabel margins before shipping.",
+    syntaxExample:
+      "[wave amp=50 freq=5]Bobbing text needs vertical margin[/wave]",
+  },
 ] as const;
 
 export const FEATURE_TOTAL = FEATURES.length;

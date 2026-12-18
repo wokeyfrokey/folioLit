@@ -212,4 +212,33 @@ test.describe("Interactive Features & Guide page", () => {
     expect(await publishEditedCount(page)).toBe(0);
     expect(await overlappingPairs(page)).toBe(0);
   });
+
+  test("FEAT-GUIDE-04: the BBCode sandbox wraps a selected word and clears, with zero canvas edits", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await enterSandbox(page);
+
+    await page.getByTestId("mss-features-page-toggle").click();
+    await page.getByTestId("mss-feature-expand-bbcode-preview").click();
+    const input = page.getByTestId("mss-bbcode-sandbox-input");
+    await expect(input).toBeVisible();
+
+    // Select the first word ("The") so the pill wraps the selection, not the line.
+    await input.click();
+    await input.press("Home");
+    for (let i = 0; i < 3; i += 1) await input.press("Shift+ArrowRight");
+
+    await page.getByTestId("mss-bbcode-pill-wave").click();
+    await expect(input).toHaveValue(
+      /^\[wave amp=50 freq=5 connected=1\]The\[\/wave\] lantern is going out\.$/
+    );
+
+    await page.getByTestId("mss-bbcode-pill-clear").click();
+    await expect(input).toHaveValue("The lantern is going out.");
+
+    // The guide sandbox is pure local state: it never touches the document.
+    await page.keyboard.press("Escape");
+    expect(await publishEditedCount(page)).toBe(0);
+  });
 });

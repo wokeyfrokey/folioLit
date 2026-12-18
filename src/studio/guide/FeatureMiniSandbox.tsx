@@ -14,6 +14,7 @@ import {
   TAP_DETENT,
 } from "../ui/motion-tokens";
 import type { FeatureItem } from "./features-catalog";
+import { BbCodeSandbox } from "./BbCodeSandbox";
 
 /**
  * Isolated interactive mini-sandboxes for `FeaturesTutorialPage`.
@@ -1127,6 +1128,8 @@ function SandboxBody({ item }: SandboxProps) {
   switch (item.id) {
     case "select-lasso":
       return <SelectionSandbox />;
+    case "bbcode-preview":
+      return <BbCodeSandbox />;
     case "zen-focus":
       return <ZenModeSandbox />;
     case "tactile-sockets":
