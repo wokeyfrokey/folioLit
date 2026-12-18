@@ -6,13 +6,20 @@
  */
 import React from "react";
 import { type NodeProps } from "@xyflow/react";
-import { Handle, Position } from "@xyflow/react";
+import { Position } from "@xyflow/react";
 import { useFolioMapActions } from "./MapActionsContext";
+import { MapSocketHandle } from "./MapSocketHandle";
 
 export interface DialogueRefNodeData extends Record<string, unknown> {
   label: string;
   path: string;
   missing: boolean;
+}
+
+/** Sidebar labels arrive as full file names (`Intro.dialogue`); the card
+ * renders the extension as its own muted badge, so strip it from the name. */
+function displayName(label: string): string {
+  return label.replace(/\.(dialogue|folionote)$/i, "");
 }
 
 function PortalShell({
@@ -38,7 +45,7 @@ function PortalShell({
           ? `${data.label} — reference is missing`
           : `${data.label} — double-click to open`
       }
-      className="flex w-[210px] cursor-pointer items-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-medium shadow-sm transition-opacity hover:shadow-md"
+      className="flex w-[240px] cursor-pointer items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium shadow-sm transition-opacity hover:shadow-md"
       style={{
         borderColor: data.missing
           ? "var(--mss-warning, #d97706)"
@@ -60,11 +67,13 @@ function PortalShell({
         if (e.key === "Enter" && !data.missing) onActivate();
       }}
     >
-      <Handle type="target" position={Position.Left} />
-      <span aria-hidden className="text-sm">
+      <MapSocketHandle type="target" position={Position.Left} />
+      <span aria-hidden className="shrink-0 text-sm">
         {icon}
       </span>
-      <span className="min-w-0 flex-1 truncate">{data.label}</span>
+      <span title={data.label} className="min-w-0 flex-1 truncate">
+        {displayName(data.label)}
+      </span>
       {trailing && (
         <span aria-hidden className="shrink-0 text-[10px] opacity-70">
           {trailing}
@@ -82,7 +91,7 @@ function PortalShell({
           missing
         </span>
       )}
-      <Handle type="source" position={Position.Right} />
+      <MapSocketHandle type="source" position={Position.Right} />
     </div>
   );
 }

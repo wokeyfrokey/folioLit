@@ -8,8 +8,9 @@
  * (not the whole line), flowing into the AST + undo, (b) dragging a parameter
  * slider neither closes the popover nor pans the canvas, (c) a highlight made
  * INSIDE the preview box drives the wrap, (d) re-clicking a pill toggles off
- * instead of stacking, and (e) the Eye toggle hides BBCode on the card as a
- * read-only clean view without ever mutating the raw script.
+ * instead of stacking, and (e) the Eye button cycles raw → rendered live
+ * preview → stripped clean text on the card, all read-only, without ever
+ * mutating the raw script.
  */
 import { expect, test, type Page } from "@playwright/test";
 
@@ -180,7 +181,7 @@ test.describe("BBCode preview popover", () => {
     expect(await prose.inputValue()).not.toContain("[b][b]");
   });
 
-  test("BB-05: the Eye toggle hides BBCode tags on the card without touching the script", async ({
+  test("BB-05: the Eye button cycles raw → rendered → stripped and back without touching the script", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1600, height: 1000 });
@@ -204,21 +205,41 @@ test.describe("BBCode preview popover", () => {
     // No Eye button existed before BBCode was applied; now it must.
     const eye = card.getByTestId("mss-bbcode-eye").first();
     await expect(eye).toBeVisible();
+    await expect(eye).toHaveAttribute("data-view", "raw");
 
-    // Hide: clean read-only view replaces the textarea; raw script untouched.
+    // 1st click: raw -> RENDERED live preview. Read-only styled segments: the
+    // [b] is actually applied (bold), brackets are visually gone, and the raw
+    // textarea is unmounted so nothing can commit stripped text by accident.
     await eye.click();
+    const previewView = card.getByTestId("mss-bbcode-rendered-prose").first();
+    await expect(previewView).toBeVisible();
+    await expect(previewView).toHaveText(before);
+    expect((await previewView.textContent()) ?? "").not.toContain("[b]");
+    await expect(previewView.locator("span").first()).toHaveCSS(
+      "font-weight",
+      "700"
+    );
+    await expect(prose).toHaveCount(0);
+    // The sparkles indicator dot keeps signaling BBCode while previewing.
+    await expect(card.getByTestId("mss-bbcode-active-dot").first()).toBeVisible();
+
+    // 2nd click: rendered -> STRIPPED naked text.
+    await eye.click();
+    await expect(previewView).toHaveCount(0);
     const hiddenView = card.getByTestId("mss-bbcode-hidden-prose").first();
     await expect(hiddenView).toBeVisible();
     await expect(hiddenView).toHaveText(before);
     expect((await hiddenView.textContent()) ?? "").not.toContain("[b]");
-    await expect(prose).toHaveCount(0);
-    // The sparkles indicator dot keeps signaling BBCode while hidden.
-    await expect(card.getByTestId("mss-bbcode-active-dot").first()).toBeVisible();
-    // Hiding created no document edit: undo still sits at the single bold wrap.
+    // 3rd click cycles back: stripped -> raw with the tags fully intact.
+    await eye.click();
+    await expect(prose).toHaveValue(`[b]${before}[/b]`);
+    // Views created no document edit: undo still sits at the single bold wrap.
     await expect(page.getByTestId("mss-undo")).toBeEnabled();
 
-    // Click the clean view → raw textarea returns, focused, tags intact.
-    await hiddenView.click();
+    // Guardrail: clicking a preview (not the Eye) drops straight back to the
+    // raw textarea, auto-focused, so writers never edit a projection.
+    await eye.click();
+    await previewView.click();
     await expect(prose).toHaveValue(`[b]${before}[/b]`);
     await expect
       .poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-testid")))
@@ -234,7 +255,8 @@ test.describe("BBCode preview popover", () => {
     await expect(prose).toHaveValue(`[b]${before}[/b]`);
 
     // Re-hide then reveal with the keyboard (Enter) — same raw text back.
-    await eye.click();
+    await eye.click(); // raw -> rendered
+    await eye.click(); // rendered -> stripped
     await expect(hiddenView).toBeVisible();
     await hiddenView.press("Enter");
     await expect(prose).toHaveValue(`[b]${before}[/b]`);

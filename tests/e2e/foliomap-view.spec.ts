@@ -75,6 +75,8 @@ test.describe("Narrative Architecture View (.foliomap)", () => {
     await page.getByTestId("mss-map-add-note").click();
     const note = page.getByTestId("mss-map-note");
     await expect(note).toHaveCount(1);
+    // Note cards expose visible left/right connection sockets (wire affordance).
+    await expect(note.getByTestId("mss-map-socket")).toHaveCount(2);
     await note.dblclick();
     await note.locator("textarea").fill("Midnight betrayal, then chase");
     await note.locator("textarea").blur();
@@ -88,10 +90,46 @@ test.describe("Narrative Architecture View (.foliomap)", () => {
   }) => {
     await openSandboxDiagram(page);
     await enterMap(page);
+    // Drag-over feedback: hint shows for our payload, hides on dragleave.
+    await page.evaluate(() => {
+      const dst = document.querySelector<HTMLElement>(
+        "[data-testid='mss-foliomap-canvas']"
+      );
+      if (!dst) throw new Error("canvas missing");
+      const data = new DataTransfer();
+      data.setData(
+        "application/x-foliolit-scriptref",
+        JSON.stringify({ path: "x.dialogue", kind: "file", label: "x.dialogue" })
+      );
+      dst.dispatchEvent(
+        new DragEvent("dragover", {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: data,
+          clientX: 700,
+          clientY: 450,
+        })
+      );
+    });
+    await expect(page.getByTestId("mss-map-drop-hint")).toBeVisible();
+    await page.evaluate(() => {
+      document
+        .querySelector("[data-testid='mss-foliomap-canvas']")
+        ?.dispatchEvent(new DragEvent("dragleave", { bubbles: true }));
+    });
+    await expect(page.getByTestId("mss-map-drop-hint")).toHaveCount(0);
+
     await dragSidebarFileToMap(page, /Intro/i);
     const portal = page.getByTestId("mss-map-file-node");
     await expect(portal).toHaveCount(1);
     await expect(portal).toContainText("Intro");
+    // Portal cards expose visible left/right connection sockets too, and the
+    // extension renders only as its own badge (no name/suffix collision).
+    await expect(portal.getByTestId("mss-map-socket")).toHaveCount(2);
+    // Name span carries the bare name; ".dialogue" exists ONLY as the badge.
+    await expect(
+      portal.getByTitle("Intro.dialogue", { exact: true })
+    ).toHaveText("Intro");
     await portal.dblclick();
     // Back in the diagram view on the referenced script.
     await expect(page.getByTestId("mss-foliomap-canvas")).toHaveCount(0);

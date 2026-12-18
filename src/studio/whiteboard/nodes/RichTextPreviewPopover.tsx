@@ -210,8 +210,18 @@ function rawOffsetFor(node: Node | null, offset: number): number | null {
  * Renders the preview line: static tags become inline styles on a span, the
  * animated/fade tags become per-character spans whose delay + duration create
  * the travelling motion, and alignment/indent becomes a block wrapper.
+ *
+ * Shared with the beat-card Eye "rendered" mode so the popover preview and the
+ * on-card live preview are guaranteed pixel-identical (one parser, one
+ * style map, no dangerouslySetInnerHTML anywhere).
  */
-function Preview({ text }: { text: string }) {
+export function BBCodePreview({
+  text,
+  textClass = "text-sm",
+}: {
+  text: string;
+  textClass?: string;
+}) {
   const segments = useMemo(() => parseBBCodeToSegments(text), [text]);
   let absolute = 0; // running character index across the whole line (for fade)
 
@@ -339,7 +349,7 @@ function Preview({ text }: { text: string }) {
   });
 
   return (
-    <div className="whitespace-pre-wrap break-words text-sm leading-relaxed" style={{ color: "var(--mss-ink)" }}>
+    <div className={`whitespace-pre-wrap break-words ${textClass} leading-relaxed`} style={{ color: "var(--mss-ink)" }}>
       {rendered}
     </div>
   );
@@ -517,7 +527,7 @@ export function RichTextPreviewPopover({
           userSelect: "text",
         }}
       >
-        <Preview text={text} />
+        <BBCodePreview text={text} />
       </div>
       <p
         className="mb-2 text-[9px]"

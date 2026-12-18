@@ -82,6 +82,75 @@
   border-radius: 9999px;
 }
 
+/*
+ * Speaker cast trigger on dialogue cards: a roomy 26px pill whose chevron sits
+ * quiet at rest and sharpens on hover/focus/open, so the dropdown reads as an
+ * affordance without shouting over the speaker name.
+ */
+.mss-speaker-trigger {
+  padding-inline: 5px;
+  margin-left: 2px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--mss-ink-muted);
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+.mss-speaker-trigger svg {
+  opacity: 0.55;
+  transition: opacity 120ms ease;
+}
+.mss-speaker-trigger:hover {
+  background: color-mix(in srgb, var(--mss-ink) 7%, transparent);
+  color: var(--mss-ink);
+}
+.mss-speaker-trigger:hover svg,
+.mss-speaker-trigger:focus-visible svg,
+.mss-speaker-trigger[aria-expanded="true"] svg {
+  opacity: 1;
+}
+.mss-speaker-trigger:focus-visible {
+  outline: 2px solid var(--mss-cta);
+  outline-offset: 1px;
+}
+.mss-speaker-trigger[aria-expanded="true"] {
+  border-color: var(--mss-border);
+  background: var(--accent-soft);
+  color: var(--mss-ink);
+}
+
+/*
+ * `.foliomap` connection sockets: the global handle rule makes every React
+ * Flow handle a transparent 32px hit zone (the whiteboard draws its own dots),
+ * so map cards need their own visible circle — accent dot with a card-bg ring,
+ * brighter + swollen on node hover / handle hover, scaled down under
+ * prefers-reduced-motion by the global transition guard.
+ */
+.mss-map-socket-dot {
+  display: block;
+  width: 11px;
+  height: 11px;
+  border-radius: 9999px;
+  background: var(--mss-cta);
+  box-shadow: 0 0 0 2px var(--mss-card-bg);
+  opacity: 0.55;
+  transition:
+    opacity 120ms ease,
+    transform 120ms ease,
+    box-shadow 120ms ease;
+}
+.mss-map-handle:hover .mss-map-socket-dot,
+.mss-map-handle:focus-visible .mss-map-socket-dot,
+.react-flow__node:hover .mss-map-socket-dot {
+  opacity: 1;
+  transform: scale(1.3);
+  box-shadow:
+    0 0 0 2px var(--mss-card-bg),
+    0 0 0 5px color-mix(in srgb, var(--mss-cta) 40%, transparent);
+}
+
 @keyframes mss-halo-pulse {
   0% {
     box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent);

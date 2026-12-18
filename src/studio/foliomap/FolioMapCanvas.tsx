@@ -12,9 +12,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   BackgroundVariant,
+  ConnectionMode,
   ReactFlow,
+  ReactFlowProvider,
   useEdgesState,
   useNodesState,
+  useReactFlow,
   type Connection,
   type Edge,
   type Node,
@@ -39,6 +42,16 @@ const mapNodeTypes = {
   dialogueFile: DialogueFilePortalNode,
   dialogueFolder: DialogueFolderPortalNode,
 } as const satisfies NodeTypes;
+
+/** Dot-grid pitch: shared by Background, snapToGrid and drop rounding. */
+const GRID = 16;
+/** Portal cards render at a fixed width; notes have no drop path. */
+const PORTAL_SIZE = { w: 240, h: 44 } as const;
+/** A node whose anchor sits this close to the drop target counts as buried. */
+const COLLIDE_RADIUS = 40;
+const COLLIDE_STEP = 28;
+
+const snap = (v: number) => Math.round(v / GRID) * GRID;
 
 function docToNodes(
   doc: FolioMapDocument,
@@ -81,7 +94,17 @@ export interface FolioMapCanvasProps {
   onFocusFolder: (repoPath: string) => void;
 }
 
-export function FolioMapCanvas({
+/** `useReactFlow` (screen→flow coordinate conversion in `onDrop`) needs a
+ * provider ancestor, so the canvas is split into a thin wrapper + inner. */
+export function FolioMapCanvas(props: FolioMapCanvasProps) {
+  return (
+    <ReactFlowProvider>
+      <FolioMapCanvasInner {...props} />
+    </ReactFlowProvider>
+  );
+}
+
+function FolioMapCanvasInner({
   mapPath,
   doc,
   knownFiles,
@@ -90,6 +113,7 @@ export function FolioMapCanvas({
   onOpenScript,
   onFocusFolder,
 }: FolioMapCanvasProps) {
+  const { screenToFlowPosition } = useReactFlow();
   const missingIds = useMemo(
     () =>
       new Set(findMissingFolioMapRefs(doc, knownFiles, knownFolders)),
@@ -145,20 +169,30 @@ export function FolioMapCanvas({
   const onConnect = useCallback(
     (c: Connection) => {
       if (!c.source || !c.target || c.source === c.target) return;
-      commit((d) => ({
-        ...d,
-        edges: [
-          ...d.edges,
-          {
-            id: nextFolioMapId(
-              d.edges.map((e) => e.id),
-              "edge"
-            ),
-            source: c.source!,
-            target: c.target!,
-          },
-        ],
-      }));
+      commit((d) => {
+        // Loose connection mode lets a pair be wired from either side in any
+        // direction: collapse A↔B duplicates instead of stacking ghosts.
+        const dup = d.edges.some(
+          (e) =>
+            (e.source === c.source && e.target === c.target) ||
+            (e.source === c.target && e.target === c.source)
+        );
+        if (dup) return d;
+        return {
+          ...d,
+          edges: [
+            ...d.edges,
+            {
+              id: nextFolioMapId(
+                d.edges.map((e) => e.id),
+                "edge"
+              ),
+              source: c.source!,
+              target: c.target!,
+            },
+          ],
+        };
+      });
     },
     [commit]
   );
@@ -230,9 +264,16 @@ export function FolioMapCanvas({
     });
   }, [commit]);
 
+  /* Sidebar → canvas drop (v3.0.1): real flow coordinates, grid-aligned,
+   * centred under the cursor, and never buried under an existing card. */
+  const [dragOver, setDragOver] = useState(false);
+  const carriesScriptRef = (e: React.DragEvent) =>
+    Array.from(e.dataTransfer.types).includes("application/x-foliolit-scriptref");
+
   const onDrop = useCallback(
     (e: React.DragEvent) => {
       e.preventDefault();
+      setDragOver(false);
       const raw = e.dataTransfer.getData("application/x-foliolit-scriptref");
       if (!raw) return;
       let payload: { path: string; kind: "file" | "folder"; label: string };
@@ -241,26 +282,41 @@ export function FolioMapCanvas({
       } catch {
         return;
       }
-      const rect = flowWrapRef.current?.getBoundingClientRect();
-      const x = (rect?.left ? e.clientX - rect.left : e.clientX) + 40;
-      const y = (rect?.top ? e.clientY - rect.top : e.clientY) + 40;
-      commit((d) => ({
-        ...d,
-        nodes: [
-          ...d.nodes,
-          {
-            id: nextFolioMapId(
-              d.nodes.map((n) => n.id),
-              payload.kind === "folder" ? "node_folder" : "node_file"
-            ),
-            type: payload.kind === "folder" ? "dialogueFolder" : "dialogueFile",
-            position: { x, y },
-            data: { label: payload.label, path: payload.path },
-          },
-        ],
-      }));
+      // Flow coordinates (pan/zoom aware) so the card lands under the cursor,
+      // centred on the drop point, then snapped onto the visible dot grid.
+      const cursor = screenToFlowPosition({ x: e.clientX, y: e.clientY });
+      commit((d) => {
+        let x = snap(cursor.x - PORTAL_SIZE.w / 2);
+        let y = snap(cursor.y - PORTAL_SIZE.h / 2);
+        for (
+          let i = 0;
+          i < 24 &&
+          d.nodes.some(
+            (n) => Math.hypot(n.position.x - x, n.position.y - y) < COLLIDE_RADIUS
+          );
+          i++
+        ) {
+          x = snap(x + COLLIDE_STEP);
+          y = snap(y + COLLIDE_STEP);
+        }
+        return {
+          ...d,
+          nodes: [
+            ...d.nodes,
+            {
+              id: nextFolioMapId(
+                d.nodes.map((n) => n.id),
+                payload.kind === "folder" ? "node_folder" : "node_file"
+              ),
+              type: payload.kind === "folder" ? "dialogueFolder" : "dialogueFile",
+              position: { x, y },
+              data: { label: payload.label, path: payload.path },
+            },
+          ],
+        };
+      });
     },
-    [commit]
+    [commit, screenToFlowPosition]
   );
 
   const flowWrapRef = useRef<HTMLDivElement | null>(null);
@@ -277,7 +333,18 @@ export function FolioMapCanvas({
         data-testid="mss-foliomap-canvas"
         className="relative h-full w-full"
         onDrop={onDrop}
-        onDragOver={(e) => e.preventDefault()}
+        onDragOver={(e) => {
+          // Accept drops anywhere on the viewport wrapper — but only for our
+          // payload, and advertise `copy` so the OS cursor stops forbidding it.
+          if (!carriesScriptRef(e)) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "copy";
+          setDragOver(true);
+        }}
+        onDragLeave={(e) => {
+          const next = e.relatedTarget as globalThis.Node | null;
+          if (!e.currentTarget.contains(next)) setDragOver(false);
+        }}
       >
         <ReactFlow
           nodes={nodes}
@@ -289,12 +356,17 @@ export function FolioMapCanvas({
           onConnect={onConnect}
           onNodesDelete={onNodesDelete}
           onEdgesDelete={onEdgesDelete}
+          onMoveStart={() => setGestureActive(true)}
+          onMoveEnd={() => setGestureActive(false)}
           onEdgeDoubleClick={(_, edge) =>
             setLabelDraft({
               edgeId: edge.id,
               value: typeof edge.label === "string" ? edge.label : "",
             })
           }
+          connectionMode={ConnectionMode.Loose}
+          snapToGrid
+          snapGrid={[GRID, GRID]}
           fitView
           fitViewOptions={{ padding: 0.25 }}
           minZoom={0.2}
@@ -304,11 +376,27 @@ export function FolioMapCanvas({
         >
           <Background
             variant={BackgroundVariant.Dots}
-            gap={28}
-            size={1.4}
+            gap={GRID}
+            size={1.1}
             color="var(--mss-grid-dot, rgba(0,0,0,0.08))"
           />
         </ReactFlow>
+
+        {dragOver && (
+          <div
+            data-testid="mss-map-drop-hint"
+            aria-hidden
+            className="pointer-events-none absolute inset-1 z-20 flex items-end justify-center rounded-xl border-2 border-dashed pb-4 text-xs font-semibold"
+            style={{
+              borderColor: "var(--mss-cta)",
+              background:
+                "color-mix(in srgb, var(--mss-cta) 7%, transparent)",
+              color: "var(--mss-cta)",
+            }}
+          >
+            Drop to place a portal here
+          </div>
+        )}
 
         {/* Floating toolbar: title, add-note, drop hint. */}
         <div

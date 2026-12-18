@@ -44,7 +44,8 @@ import {
 } from "./inline-editors";
 import { narrationReparseRisk } from "../../utils/narration-safety";
 import { hasBBCode, stripBBCode } from "@drivers/dialects/godot-nathan-hoad/bbcode-utils";
-import { RichTextPreviewPopover } from "./RichTextPreviewPopover";
+import { ChevronDown, Code2, Eye, EyeOff } from "lucide-react";
+import { BBCodePreview, RichTextPreviewPopover } from "./RichTextPreviewPopover";
 
 /** A single-line card without `data.beats` still renders through one row. */
 function rowFromLegacyData(data: StudioNode["data"]): DialogueBeatRow {
@@ -69,46 +70,23 @@ const BUTTON_GUTTER: React.CSSProperties = {
   background: "transparent",
 };
 
-/** 12px stroke glyphs, currentColor — the node gutter has no icon library. */
-function EyeIcon() {
-  return (
-    <svg
-      aria-hidden
-      width="12"
-      height="12"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
-      <circle cx="12" cy="12" r="3" />
-    </svg>
-  );
-}
-
-function EyeOffIcon() {
-  return (
-    <svg
-      aria-hidden
-      width="12"
-      height="12"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M9.9 4.24A10.9 10.9 0 0 1 12 4c6.5 0 10 7 10 7a17.6 17.6 0 0 1-2.16 3.19" />
-      <path d="M6.61 6.61A17.7 17.7 0 0 0 2 11s3.5 7 10 7a10.7 10.7 0 0 0 5.39-1.61" />
-      <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
-      <line x1="2" y1="2" x2="22" y2="22" />
-    </svg>
-  );
-}
+/**
+ * On-card BBCode view cycle (Eye gutter button): raw tags → live rendered
+ * preview → stripped plain text → raw. Rendered/stripped are strictly
+ * READ-ONLY projections of the raw string — their text never feeds the commit
+ * path, so the `.dialogue` script is structurally untouchable while previewing.
+ */
+type CardBBCodeView = "raw" | "rendered" | "stripped";
+const VIEW_CYCLE: Record<CardBBCodeView, CardBBCodeView> = {
+  raw: "rendered",
+  rendered: "stripped",
+  stripped: "raw",
+};
+const VIEW_HINT: Record<CardBBCodeView, string> = {
+  raw: "Showing raw BBCode — click for live preview",
+  rendered: "Showing live BBCode preview — click for plain text",
+  stripped: "Hiding BBCode tags — click for raw BBCode",
+};
 
 /** One stacked line of a grouped card: fully editable, individually removable. */
 const DialogueRow = React.memo(function DialogueRow({
@@ -213,16 +191,16 @@ const DialogueRow = React.memo(function DialogueRow({
     setBbcodeAnchor(e.currentTarget.getBoundingClientRect());
   };
 
-  // BBCode tag visibility: when hidden, the prose area shows stripBBCode(text)
-  // read-only. The stripped text NEVER enters `body`/the commit path — the raw
-  // BBCode stays the single source of truth — so hiding can't lose tags. Any
-  // click/focus/keypress on the clean view flips straight back to the raw,
-  // focused textarea. Effective-hidden also requires tags to still be present.
-  const [hideTags, setHideTags] = useState(false);
+  // BBCode view cycle: raw textarea → live rendered preview → stripped plain
+  // text → raw. Both previews are read-only; stripBBCode/segments NEVER enter
+  // `body`/the commit path — the raw BBCode stays the single source of truth —
+  // so any click/focus/keypress on a preview flips straight back to the raw,
+  // focused textarea. Non-raw views also require tags to still be present.
+  const [cardView, setCardView] = useState<CardBBCodeView>("raw");
   const proseWrapRef = useRef<HTMLDivElement | null>(null);
-  const tagsHidden = hideTags && hasBBCode(body.value);
+  const activeView: CardBBCodeView = hasBBCode(body.value) ? cardView : "raw";
   const revealProse = useCallback(() => {
-    setHideTags(false);
+    setCardView("raw");
     // Focus the textarea once it remounts on the next frame.
     requestAnimationFrame(() => {
       const ta = proseWrapRef.current?.querySelector("textarea");
@@ -257,31 +235,32 @@ const DialogueRow = React.memo(function DialogueRow({
     <div data-testid="mss-dialogue-row" data-beat-uid={row.uid}>
       <div className="mb-1 flex items-center gap-1">
         <div className="relative z-40 shrink-0">
-          <InlineField
-            field={speaker}
-            ariaLabel="Speaker (empty for narration)"
-            placeholder="Narrator"
-            testId="mss-inline-speaker"
-            className="w-[96px] font-semibold"
-          />
-          <m.button
-            type="button"
-            aria-label="Pick speaker from cast"
-            aria-expanded={speakerMenu}
-            title="Pick a speaker from the cast"
-            data-testid="mss-speaker-pick"
-            onMouseDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              setCastAdding(false);
-              setSpeakerMenu((v) => !v);
-            }}
-            whileTap={TAP_DETENT}
-            className="absolute -right-0.5 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-[9px] leading-none"
-            style={{ color: "var(--mss-ink-muted)" }}
-          >
-            ▾
-          </m.button>
+          <div className="flex items-center">
+            <InlineField
+              field={speaker}
+              ariaLabel="Speaker (empty for narration)"
+              placeholder="Narrator"
+              testId="mss-inline-speaker"
+              className="w-[84px] font-semibold"
+            />
+            <m.button
+              type="button"
+              aria-label="Pick speaker from cast"
+              aria-expanded={speakerMenu}
+              title="Pick a speaker from the cast"
+              data-testid="mss-speaker-pick"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                setCastAdding(false);
+                setSpeakerMenu((v) => !v);
+              }}
+              whileTap={TAP_DETENT}
+              className="mss-speaker-trigger -mr-0.5 flex h-[26px] shrink-0 items-center justify-center rounded-md"
+            >
+              <ChevronDown size={14} strokeWidth={2.25} aria-hidden />
+            </m.button>
+          </div>
           <AnimatePresence>
             {speakerMenu && (
               <>
@@ -526,34 +505,48 @@ const DialogueRow = React.memo(function DialogueRow({
           {hasBBCode(body.value) && (
             <m.button
               type="button"
-              aria-label={hideTags ? "Show BBCode tags" : "Hide BBCode tags"}
-              title={hideTags ? "Show BBCode tags" : "Hide BBCode tags"}
-              aria-pressed={hideTags}
+              aria-label={VIEW_HINT[activeView]}
+              title={VIEW_HINT[activeView]}
+              aria-pressed={activeView !== "raw"}
+              data-view={activeView}
               data-testid="mss-bbcode-eye"
               onMouseDown={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
               }}
-              onClick={() => setHideTags((h) => !h)}
+              onClick={() => setCardView(VIEW_CYCLE[activeView])}
               whileTap={TAP_DETENT}
               transition={SPRING_TACTILE}
               className="flex items-center justify-center rounded border px-1 py-0.5"
               style={
-                hideTags
+                activeView === "rendered"
                   ? {
                       borderColor: "var(--mss-cta)",
                       background: "var(--accent-soft)",
                       color: "var(--mss-cta)",
                     }
-                  : BUTTON_GUTTER
+                  : activeView === "stripped"
+                    ? {
+                        borderColor: "var(--mss-border)",
+                        background:
+                          "color-mix(in srgb, var(--mss-ink-muted) 14%, transparent)",
+                        color: "var(--mss-ink-muted)",
+                      }
+                    : BUTTON_GUTTER
               }
             >
-              {hideTags ? <EyeOffIcon /> : <EyeIcon />}
+              {activeView === "raw" ? (
+                <Code2 size={12} />
+              ) : activeView === "rendered" ? (
+                <Eye size={12} />
+              ) : (
+                <EyeOff size={12} />
+              )}
             </m.button>
           )}
         </div>
         <div className="min-w-0 flex-1" ref={proseWrapRef}>
-          {tagsHidden ? (
+          {activeView === "stripped" ? (
             // Read-only clean view. Click or keyboard focus reveals the raw
             // textarea (auto-focused) — nothing here can edit or commit text,
             // so the BBCode in the script is structurally untouchable.
@@ -575,6 +568,29 @@ const DialogueRow = React.memo(function DialogueRow({
               style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink)" }}
             >
               {stripBBCode(body.value)}
+            </div>
+          ) : activeView === "rendered" ? (
+            // Read-only LIVE preview: the exact segment renderer + bbcode CSS
+            // keyframes the popover uses, inline on the card. Same click /
+            // Enter guard back to the raw textarea; nothing editable here.
+            <div
+              role="button"
+              tabIndex={0}
+              aria-label="Rendered BBCode preview — click or press Enter to edit the raw text"
+              data-testid="mss-bbcode-rendered-prose"
+              title="Read-only preview — click to edit"
+              onClick={revealProse}
+              onFocus={revealProse}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  revealProse();
+                }
+              }}
+              className="block w-full cursor-text overflow-hidden rounded border bg-transparent px-1.5 py-1 outline-none focus:border-current"
+              style={{ borderColor: "var(--mss-border)" }}
+            >
+              <BBCodePreview text={body.value} textClass="text-xs" />
             </div>
           ) : (
             <InlineProse

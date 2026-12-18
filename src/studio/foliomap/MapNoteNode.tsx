@@ -5,6 +5,8 @@
  */
 import React, { useState } from "react";
 import { type NodeProps } from "@xyflow/react";
+import { Position } from "@xyflow/react";
+import { MapSocketHandle } from "./MapSocketHandle";
 
 export interface MapNoteNodeData extends Record<string, unknown> {
   text: string;
@@ -33,6 +35,8 @@ export const MapNoteNode = React.memo(function MapNoteNode({
         setEditing(true);
       }}
     >
+      <MapSocketHandle type="target" position={Position.Left} />
+      <MapSocketHandle type="source" position={Position.Right} />
       {editing ? (
         <textarea
           autoFocus
