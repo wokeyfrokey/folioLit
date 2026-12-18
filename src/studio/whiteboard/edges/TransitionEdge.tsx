@@ -3,7 +3,7 @@ import {
   BaseEdge,
   EdgeLabelRenderer,
   getBezierPath,
-  useViewport,
+  useStore,
   type Edge,
   type EdgeProps,
 } from "@xyflow/react";
@@ -160,6 +160,143 @@ function corridorPath(
 
 const FAN_OUT_CURVATURE = 0.45;
 
+/**
+ * The wire's floating label layer — the ONLY part of an edge that cares about
+ * viewport zoom (pill fade-out threshold + counter-scaling). Subscribing to
+ * the zoom slice HERE instead of in `TransitionEdge` itself means a pan/zoom
+ * tick re-renders this tiny portal div rather than every edge's SVG path,
+ * hit-target and drop plumbing (N edges × per-frame = the canvas interaction
+ * bottleneck this replaces). `useStore(s => s.transform[2])` only wakes this
+ * component when the zoom factor changes — a pure pan never re-renders it.
+ */
+const EdgePillLayer = React.memo(function EdgePillLayer({
+  edgeId,
+  data,
+  labelX,
+  labelY,
+  lifted,
+  isJump,
+  pillBackground,
+  pillInk,
+  selected,
+  hovered,
+}: {
+  edgeId: string;
+  data?: TransitionEdgeData;
+  labelX: number;
+  labelY: number;
+  lifted: boolean;
+  isJump: boolean;
+  pillBackground: string;
+  pillInk: string;
+  selected: boolean;
+  hovered: boolean;
+}) {
+  const { mutations, disconnectWire } = useWhiteboardActions();
+  const zoom = useStore((s) => s.transform[2]);
+  const showPill = Boolean(data?.pillKind) && zoom >= 0.45;
+  const pillScale = Math.min(1.1, Math.max(0.65, zoom));
+  if (!showPill && !data?.canDisconnect && !data?.canMergeDialogue) return null;
+  return (
+    <EdgeLabelRenderer>
+      {/*
+        The wrapper is deliberately ZERO-sized: pill and badge lay out
+        centered on the wire's label point but never grow the parent rect,
+        so wide labels can't "overlap" cards in the canvas-geometry audits
+        (ui-usability UX-02 measures `.react-flow__edgelabel-renderer > div`).
+      */}
+      <div
+        className="group relative flex h-0 w-0 items-center justify-center gap-1"
+        style={{
+          position: "absolute",
+          transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px) scale(${pillScale})`,
+          pointerEvents: "all",
+          // Hovered/selected edges (and their labels) rise above siblings.
+          zIndex: lifted ? 6 : isJump ? 3 : 1,
+        }}
+      >
+        {showPill && (
+          <div
+            data-testid="mss-edge-pill"
+            data-pill-kind={data?.pillKind}
+            style={{
+              // Opaque surface: mix the kind tint onto the card colour so
+              // the underlying wire can never bleed through the text.
+              background: `color-mix(in srgb, ${pillBackground} 84%, var(--mss-card-bg))`,
+              color: pillInk,
+              borderColor: `color-mix(in srgb, ${pillInk} 38%, transparent)`,
+              // Fork badges must fit inside the lane gutter they float in, so the
+              // canvas never shows a wire label sitting on top of a beat card.
+              maxWidth: isJump ? 150 : 96,
+            }}
+            className="mss-pill shrink-0 truncate border px-2 py-0.5 text-[10px] font-semibold shadow-sm"
+          >
+            {data?.pillText || data?.pillKind}
+          </div>
+        )}
+        {data?.canMergeDialogue &&
+          data.upperLastBeatUid &&
+          data.lowerFirstBeatUid && (
+            <m.button
+              type="button"
+              aria-label="Merge adjacent dialogue cards"
+              title="Merge these two sequential dialogue cards into one"
+              data-testid="mss-merge-cards"
+              onClick={(e) => {
+                e.stopPropagation();
+                mutations.mergeDialogueCards(
+                  data.upperLastBeatUid!,
+                  data.lowerFirstBeatUid!
+                );
+              }}
+              whileTap={TAP_DETENT}
+              transition={SPRING_TACTILE}
+              className="mss-pill shrink-0 whitespace-nowrap border px-2 py-0.5 text-[10px] font-semibold shadow-sm hover:opacity-100"
+              style={{
+                borderColor: "var(--mss-border)",
+                background: "var(--mss-card-bg)",
+                color: "var(--mss-ink)",
+              }}
+            >
+              ⇅ Merge Cards
+            </m.button>
+          )}
+        {data?.canDisconnect && (
+          <m.button
+            type="button"
+            aria-label="Remove wire link"
+            title="Remove this jump link (all dialogue stays intact)"
+            data-testid="mss-edge-disconnect"
+            onClick={(e) => {
+              e.stopPropagation();
+              disconnectWire(edgeId);
+            }}
+            whileTap={TAP_DETENT}
+            transition={SPRING_TACTILE}
+            className={`mss-pill flex h-4 w-4 shrink-0 items-center justify-center rounded-full border text-[10px] font-bold leading-none transition-all duration-150 ${
+              selected || hovered
+                ? "scale-100 opacity-100"
+                : // Invisible ≠ clickable: without this, the 16px hitbox
+                  // floats over whatever card sits behind the wire label
+                  // and steals its clicks (EXTEND-01 regression class).
+                  // Hovering the wire (path under the badge) or the label
+                  // group reveals the button and re-arms pointer events.
+                  "scale-90 opacity-0 pointer-events-none group-hover:pointer-events-auto group-hover:scale-100 group-hover:opacity-100"
+            }`}
+            style={{
+              borderColor: "var(--mss-border)",
+              background: "var(--mss-card-bg)",
+              color: "var(--mss-danger, #E11D48)",
+            }}
+          >
+            ×
+          </m.button>
+        )}
+      </div>
+    </EdgeLabelRenderer>
+  );
+});
+
 export const TransitionEdge = React.memo(function TransitionEdge({
   id,
   source,
@@ -172,9 +309,7 @@ export const TransitionEdge = React.memo(function TransitionEdge({
   selected,
   data,
 }: EdgeProps<StudioEdge>) {
-  const { mutations, requestFunctionDrop, disconnectWire, connectingFrom } =
-    useWhiteboardActions();
-  const { zoom } = useViewport();
+  const { requestFunctionDrop, connectingFrom } = useWhiteboardActions();
   const fnDrag = useFunctionDragActive();
   const [dragHover, setDragHover] = React.useState(false);
   // Plain pointer hover (no drag) lifts this wire + label above its siblings.
@@ -238,8 +373,6 @@ export const TransitionEdge = React.memo(function TransitionEdge({
         )
       : [rawLabelX, rawLabelY];
 
-  const showPill = Boolean(data?.pillKind) && zoom >= 0.45;
-  const pillScale = Math.min(1.1, Math.max(0.65, zoom));
   const highlighted = Boolean(data?.isDropHighlighted) || dragHover;
   // Visual hierarchy: idle wires recede, jump wires get a distinct muted
   // portal tone, and hover/selection brings any wire forward crisply.
@@ -335,104 +468,18 @@ export const TransitionEdge = React.memo(function TransitionEdge({
                 : undefined,
         }}
       />
-      {(showPill || data?.canDisconnect || data?.canMergeDialogue) && (
-        <EdgeLabelRenderer>
-          {/*
-            The wrapper is deliberately ZERO-sized: pill and badge lay out
-            centered on the wire's label point but never grow the parent rect,
-            so wide labels can't "overlap" cards in the canvas-geometry audits
-            (ui-usability UX-02 measures `.react-flow__edgelabel-renderer > div`).
-          */}
-          <div
-            className="group relative flex h-0 w-0 items-center justify-center gap-1"
-            style={{
-              position: "absolute",
-              transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px) scale(${pillScale})`,
-              pointerEvents: "all",
-              // Hovered/selected edges (and their labels) rise above siblings.
-              zIndex: lifted ? 6 : isJump ? 3 : 1,
-            }}
-          >
-            {showPill && (
-              <div
-                data-testid="mss-edge-pill"
-                data-pill-kind={data?.pillKind}
-                style={{
-                  // Opaque surface: mix the kind tint onto the card colour so
-                  // the underlying wire can never bleed through the text.
-                  background: `color-mix(in srgb, ${pillBackground} 84%, var(--mss-card-bg))`,
-                  color: pillInk,
-                  borderColor: `color-mix(in srgb, ${pillInk} 38%, transparent)`,
-                  // Fork badges must fit inside the lane gutter they float in, so the
-                  // canvas never shows a wire label sitting on top of a beat card.
-                  maxWidth: isJump ? 150 : 96,
-                }}
-                className="mss-pill shrink-0 truncate border px-2 py-0.5 text-[10px] font-semibold shadow-sm"
-              >
-                {data?.pillText || data?.pillKind}
-              </div>
-            )}
-            {data?.canMergeDialogue &&
-              data.upperLastBeatUid &&
-              data.lowerFirstBeatUid && (
-                <m.button
-                  type="button"
-                  aria-label="Merge adjacent dialogue cards"
-                  title="Merge these two sequential dialogue cards into one"
-                  data-testid="mss-merge-cards"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    mutations.mergeDialogueCards(
-                      data.upperLastBeatUid!,
-                      data.lowerFirstBeatUid!
-                    );
-                  }}
-                  whileTap={TAP_DETENT}
-                  transition={SPRING_TACTILE}
-                  className="mss-pill shrink-0 whitespace-nowrap border px-2 py-0.5 text-[10px] font-semibold shadow-sm hover:opacity-100"
-                  style={{
-                    borderColor: "var(--mss-border)",
-                    background: "var(--mss-card-bg)",
-                    color: "var(--mss-ink)",
-                  }}
-                >
-                  ⇅ Merge Cards
-                </m.button>
-              )}
-            {data?.canDisconnect && (
-              <m.button
-                type="button"
-                aria-label="Remove wire link"
-                title="Remove this jump link (all dialogue stays intact)"
-                data-testid="mss-edge-disconnect"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  disconnectWire(id);
-                }}
-                whileTap={TAP_DETENT}
-                transition={SPRING_TACTILE}
-                className={`mss-pill flex h-4 w-4 shrink-0 items-center justify-center rounded-full border text-[10px] font-bold leading-none transition-all duration-150 ${
-                  selected || hovered
-                    ? "scale-100 opacity-100"
-                    : // Invisible ≠ clickable: without this, the 16px hitbox
-                      // floats over whatever card sits behind the wire label
-                      // and steals its clicks (EXTEND-01 regression class).
-                      // Hovering the wire (path under the badge) or the label
-                      // group reveals the button and re-arms pointer events.
-                      "scale-90 opacity-0 pointer-events-none group-hover:pointer-events-auto group-hover:scale-100 group-hover:opacity-100"
-                }`}
-                style={{
-                  borderColor: "var(--mss-border)",
-                  background: "var(--mss-card-bg)",
-                  color: "var(--mss-danger, #E11D48)",
-                }}
-              >
-                ×
-              </m.button>
-            )}
-          </div>
-        </EdgeLabelRenderer>
-      )}
+      <EdgePillLayer
+        edgeId={id}
+        data={data}
+        labelX={labelX}
+        labelY={labelY}
+        lifted={Boolean(lifted)}
+        isJump={isJump}
+        pillBackground={pillBackground}
+        pillInk={pillInk}
+        selected={Boolean(selected)}
+        hovered={hovered}
+      />
     </>
   );
 });

@@ -321,6 +321,32 @@ function FolioMapCanvasInner({
 
   const flowWrapRef = useRef<HTMLDivElement | null>(null);
 
+  // Gesture-scoped paint relief (mirrors WhiteboardCanvas): backdrop blurs
+  // and ambient animations pause while the camera moves. See tokens.css
+  // `.mss-panning` rules.
+  const gestureTimer = useRef<number | null>(null);
+  const setGestureActive = useCallback((on: boolean) => {
+    const host = flowWrapRef.current;
+    if (!host) return;
+    if (gestureTimer.current !== null) {
+      window.clearTimeout(gestureTimer.current);
+      gestureTimer.current = null;
+    }
+    if (on) host.classList.add("mss-panning");
+    else
+      gestureTimer.current = window.setTimeout(() => {
+        host.classList.remove("mss-panning");
+        gestureTimer.current = null;
+      }, 140);
+  }, []);
+  useEffect(
+    () => () => {
+      if (gestureTimer.current !== null)
+        window.clearTimeout(gestureTimer.current);
+    },
+    []
+  );
+
   const actions = useMemo(
     () => ({ onNoteText, onOpenScript, onFocusFolder }),
     [onNoteText, onOpenScript, onFocusFolder]

@@ -225,6 +225,37 @@
   pointer-events: none;
 }
 
+/*
+ * Gesture paint relief (perf probe: true space+drag pan was 42.8% scripting
+ * pre-fix). Set imperatively on the canvas host while the camera moves
+ * (onMoveStart -> onMoveEnd +140ms grace; xyflow v12 fires these for pan AND
+ * zoom). A translucent blurred surface above a transforming canvas forces a
+ * full backdrop readback+reblur per frame, and infinite ambient animations
+ * repaint during the gesture for polish nobody sees while everything is in
+ * motion anyway.
+ */
+.mss-panning .mss-frosted {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.mss-panning .mss-socket-beacon,
+.mss-panning .mss-edge-active,
+.mss-panning .mss-edge-flow,
+.mss-panning .mss-divider-breathing,
+.mss-panning .mss-drop-indicator {
+  animation-play-state: paused;
+}
+
+/*
+ * Perf insurance (probe: style/layout ~7-9%): scope recalculation per card.
+ * Deliberately NOT `paint` containment — cards let perimeter sockets and
+ * focus rings protrude past their box (VIS-01), and paint containment would
+ * clip them. layout+style containment keeps that overflow intact.
+ */
+.react-flow__node {
+  contain: layout style;
+}
+
 .react-flow__attribution {
   display: none;
 }

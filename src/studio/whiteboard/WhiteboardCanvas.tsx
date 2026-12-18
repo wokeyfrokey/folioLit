@@ -8,7 +8,7 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
-  useViewport,
+  useStore,
   type Connection,
   type Edge,
   type Node,
@@ -182,19 +182,34 @@ function clampZoom(value: number): number {
  * Anchored bottom-left with >= 40px touch targets, above the canvas and beside
  * the bottom tool dock so nothing is ever obscured.
  */
+function DotGrid() {
+  const zoom = useStore((s) => s.transform[2]);
+  if (zoom < 0.45) return null;
+  return (
+    <Background
+      variant={BackgroundVariant.Dots}
+      gap={24}
+      size={1.5}
+      color="var(--mss-dot-grid)"
+    />
+  );
+}
+
 export function CanvasZoomControls({
-  zoom,
   onZoomIn,
   onZoomOut,
   onFitView,
   onResetZoom,
 }: {
-  zoom: number;
   onZoomIn: () => void;
   onZoomOut: () => void;
   onFitView: () => void;
   onResetZoom: () => void;
 }) {
+  // Zoom-only store slice: a pure pan never re-renders this widget, and the
+  // subscription lives here (a 4-button leaf) instead of WhiteboardCanvasInner,
+  // whose whole ~2k-line render body used to re-run every viewport tick.
+  const zoom = useStore((s) => s.transform[2]);
   const percent = Math.round(zoom * 100);
   return (
     <m.div
@@ -308,10 +323,40 @@ function WhiteboardCanvasInner({
 }: WhiteboardCanvasProps) {
   const { screenToFlowPosition, zoomTo, getZoom, setCenter, setViewport } =
     useReactFlow();
-  const { zoom } = useViewport();
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const flashTimer = useRef<number | null>(null);
   const flashRaf = useRef<number | null>(null);
+  /**
+   * Gesture-scoped paint relief. While the camera moves, the app-wide
+   * `.mss-frosted` backdrop blurs (zoom widget, dock, TOC) would otherwise
+   * re-blur the moving canvas behind them EVERY frame — the dominant pan
+   * cost — and selected/hovered wires keep repainting their infinite dash
+   * animation. `mss-panning` on the host kills both for the gesture; a
+   * ~140ms grace period lets chained wheel ticks ride out without strobing
+   * the blur back on. Imperative class toggle: zero React re-renders added.
+   */
+  const gestureTimer = useRef<number | null>(null);
+  const setGestureActive = useCallback((on: boolean) => {
+    const host = canvasHostRef.current;
+    if (!host) return;
+    if (gestureTimer.current !== null) {
+      window.clearTimeout(gestureTimer.current);
+      gestureTimer.current = null;
+    }
+    if (on) host.classList.add("mss-panning");
+    else
+      gestureTimer.current = window.setTimeout(() => {
+        host.classList.remove("mss-panning");
+        gestureTimer.current = null;
+      }, 140);
+  }, []);
+  useEffect(
+    () => () => {
+      if (gestureTimer.current !== null)
+        window.clearTimeout(gestureTimer.current);
+    },
+    []
+  );
   const handledTeleportNonceRef = useRef<number | null>(null);
   /** Latest laid-out nodes, so `frameGraph` works from camera-only callbacks. */
   const graphNodesRef = useRef<Node<StudioNodeData>[]>([]);
@@ -2433,6 +2478,12 @@ function WhiteboardCanvasInner({
             });
           }
         }}
+        onMoveStart={() => setGestureActive(true)}
+        onMoveEnd={() => {
+          setGestureActive(false);
+          // Keeps the outline honest when the writer pans or picks a card.
+          syncActiveFromCamera();
+        }}
         panOnDrag={isPanning ? true : [1, 2]}
         panOnScroll={!isPanning}
         // Audit item 16: a plain wheel must never hijack node-internal
@@ -2446,7 +2497,6 @@ function WhiteboardCanvasInner({
         // capture listener (never while typing in inline editors), and beat
         // cards themselves can only be removed through the CST mutations.
         deleteKeyCode={null}
-        onMoveEnd={syncActiveFromCamera}
         onNodeClick={(event, node) => {
           // A socket press is the grab gesture — keep the wire origin selected
           // instead of juggling node focus under the cursor.
@@ -2507,14 +2557,12 @@ function WhiteboardCanvasInner({
         fitViewOptions={{ ...AUTO_FIT_OPTIONS, duration: 320 }}
         proOptions={{ hideAttribution: true }}
       >
-        {zoom >= 0.45 && (
-          <Background
-            variant={BackgroundVariant.Dots}
-            gap={24}
-            size={1.5}
-            color="var(--mss-dot-grid)"
-          />
-        )}
+        {/*
+          The dot grid hides below 45% zoom (dots smear into noise and cost
+          fill-rate at that density). This leaf owns the zoom subscription so
+          crossing the threshold never re-renders the canvas brain.
+        */}
+        <DotGrid />
         <MiniMap
           pannable
           zoomable
@@ -2541,7 +2589,6 @@ function WhiteboardCanvasInner({
       <AnimatePresence initial={false}>
         {!zenMode && (
           <CanvasZoomControls
-            zoom={zoom}
             onZoomIn={handleZoomIn}
             onZoomOut={handleZoomOut}
             onFitView={handleFit}
