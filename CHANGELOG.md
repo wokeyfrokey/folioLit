@@ -4,7 +4,76 @@ All notable changes to FolioLit (Master Script Studio) are documented here.
 Versions follow semantic release numbering; GitHub is the source of truth for
 issue threads.
 
-## Unreleased
+## v3.1.0 — Canvas Performance & Authoring UX (2026-12-19)
+
+### Performance — Canvas pan/zoom (measured, not guessed)
+- A scripted CDP performance probe (production build, real space+drag pan and
+  ctrl+wheel zoom) classified the gesture cost before anything was changed:
+  panning ran at ~30fps and was **42.8% scripting**, not React Flow internals.
+  Two viewport subscriptions were the culprits.
+- **Edges no longer re-render per frame.** `TransitionEdge` subscribed to the
+  whole viewport just to decide label-pill fade-out and counter-scaling — so
+  every visible wire rebuilt its SVG path, hit-band and drop plumbing on every
+  pan/zoom tick. The label now lives in a dedicated memoized pill layer that
+  subscribes to only the zoom factor: a pure pan re-renders nothing, and a
+  zoom re-renders a two-div label portal instead of the whole edge.
+- **The canvas brain no longer re-renders per frame.** The viewport hook in
+  `WhiteboardCanvas` fed exactly two leaves (the zoom widget and the dot-grid
+  fade gate); both now subscribe to the zoom slice themselves, so camera
+  ticks touch ~40px of chrome instead of the ~2,800-line canvas component.
+- **Gesture paint relief.** While the camera moves, frosted glass overlays
+  drop their `backdrop-filter` blur (re-blurring the moving canvas behind
+  them every frame was the dominant paint cost), and infinite ambient
+  animations (socket beacons, active-wire dash flow, drop glow) pause until
+  the gesture settles ~140ms later. Zero React state involved — an
+  imperative class on the canvas host.
+- **Scoped layout recalculations.** `contain: layout style` on flow nodes
+  keeps style/layout recalculation inside the edited card (paint containment
+  deliberately not used: perimeter sockets must stay visible past card
+  edges).
+- Measured result (identical headless probe, before → after): pan median
+  frame 33.3ms → 16.7ms, pan scripting time −71%, zoom scripting −65%, and
+  zoom gestures now complete with **zero** frames over 20ms (was ~19% of
+  frames stuttering).
+
+### Added — Story Map authoring ergonomics (`.foliomap`)
+- **Sidebar drops land where you point.** Portal drops convert screen
+  coordinates through React Flow's `screenToFlowPosition` (raw wrapper pixels
+  ignored pan/zoom before, so cards landed elsewhere), center the card under
+  the cursor, snap onto the dot grid (16px) and step aside (`+28,+28`) while a
+  card already sits there — drops can no longer stack into one pile.
+- **Drag feedback.** Dragging a script/folder over the map now paints an
+  accent dashed drop outline with a "Drop to place a portal here" caption and
+  a proper `copy` OS cursor. Only FolioLit payloads trigger it; unrelated
+  drags are ignored.
+- **Visible connection sockets.** Note and portal cards show left/right edge
+  dots (accent circle, card-bg ring, brightens and swells on hover) — the map
+  reused the whiteboard's invisible 32px handle hit zones, so nothing invited
+  wiring before. Connections use Loose mode: drag from either side of any
+  card to any other, and duplicate A↔B wires collapse instead of stacking.
+- **Readable portal cards.** The name no longer double-prints its extension:
+  `Intro.dialogue` renders as `Intro` plus a muted `.dialogue` badge, clips
+  with a clean ellipsis and carries the full name as a tooltip. Cards widened
+  to 240px with roomier padding.
+
+### Changed — Dialogue card UX
+- **Speaker dropdown affordance.** The floating 9px triangle became a proper
+  26px-tall chevron button (lucide `ChevronDown`) tucked against the name:
+  muted at rest, sharpens on hover/focus, highlights while the menu is open,
+  with a visible focus ring — a far bigger click target, while the speaker
+  field itself stays freely typeable.
+- **Eye toggle is now a 3-state BBCode cycle.** The card's BBCode button
+  cycles **raw → rendered → stripped**: raw edits the tags, rendered previews
+  them LIVE inside the card using the exact same segment renderer + CSS
+  keyframes as the sparkles popover (bold, shake, tornado, fade… all animate
+  on-card), and stripped shows naked text. Rendered and stripped are strictly
+  read-only — click, focus or Enter returns to the raw textarea auto-focused,
+  and no preview text ever enters the commit path, so script tags stay
+  structurally untouchable while previewing. The sparkles indicator dot
+  remains lit in every state, and reduced-motion users get the same views
+  without character animation.
+
+## v3.0.0 — Narrative Architecture View (2026-12-19)
 
 ### Added — Character Speaker Constants (`.foliocast`)
 - **Workspace cast.** Recurring speakers are now first-class constants stored
