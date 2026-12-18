@@ -242,7 +242,12 @@
 .mss-panning .mss-edge-active,
 .mss-panning .mss-edge-flow,
 .mss-panning .mss-divider-breathing,
-.mss-panning .mss-drop-indicator {
+.mss-panning .mss-drop-indicator,
+.mss-panning .mss-bbcode-wave,
+.mss-panning .mss-bbcode-shake,
+.mss-panning .mss-bbcode-pulse,
+.mss-panning .mss-bbcode-tornado,
+.mss-panning .mss-bbcode-rainbow {
   animation-play-state: paused;
 }
 
