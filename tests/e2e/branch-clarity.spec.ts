@@ -32,6 +32,7 @@ const BLOBS: Record<string, string> = {
 
 interface RemoteState {
   head: string;
+  emptyTree?: boolean;
 }
 
 async function mockGitHub(page: Page, remote: RemoteState = { head: "commit_base_1" }) {
@@ -176,15 +177,29 @@ async function mockGitHub(page: Page, remote: RemoteState = { head: "commit_base
         body: JSON.stringify({
           sha: "tree_root_1",
           truncated: false,
-          tree: [
-            { path: "project.godot", mode: "100644", type: "blob", sha: "blob_godot" },
-            {
-              path: "Resources/Dialogue Scripts/Gab's Old Diary (Week1).dialogue",
-              mode: "100644",
-              type: "blob",
-              sha: "blob_diary",
-            },
-          ],
+          tree: remote.emptyTree
+            ? [
+                {
+                  path: "project.godot",
+                  mode: "100644",
+                  type: "blob",
+                  sha: "blob_godot",
+                },
+              ]
+            : [
+                {
+                  path: "project.godot",
+                  mode: "100644",
+                  type: "blob",
+                  sha: "blob_godot",
+                },
+                {
+                  path: "Resources/Dialogue Scripts/Gab's Old Diary (Week1).dialogue",
+                  mode: "100644",
+                  type: "blob",
+                  sha: "blob_diary",
+                },
+              ],
         }),
       });
     }
@@ -413,7 +428,8 @@ test.describe("GitHub branch & sync clarity", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await mockGitHub(page);
+    const remote: RemoteState = { head: "commit_base_1", emptyTree: true };
+    await mockGitHub(page, remote);
     await page.goto("/");
     await page
       .getByRole("button", { name: /Using a personal access token instead\?/i })
@@ -422,7 +438,7 @@ test.describe("GitHub branch & sync clarity", () => {
     await page.getByRole("button", { name: "Continue →" }).click();
     await page.locator("#mss-repo-input").fill("AlaineMagz/Across-The-Table");
 
-    // Wrong folder → console stays open on the failing line with actions.
+    // Zero .dialogue files anywhere on branch → console stays open on the error line with actions.
     await page.locator("#mss-dir-input").fill("Nowhere/Scripts");
     await page.getByRole("button", { name: "Open Narrative Workspace" }).click();
     const log = page.getByTestId("mss-pull-console-log");
@@ -432,7 +448,8 @@ test.describe("GitHub branch & sync clarity", () => {
     await page.getByTestId("mss-pull-change-target").click();
     await expect(page.getByTestId("mss-pull-console")).toHaveCount(0);
 
-    // Correct folder → full honest milestone stream, then auto-advance.
+    // Populated tree → full honest milestone stream, then auto-advance.
+    remote.emptyTree = false;
     await page.locator("#mss-dir-input").fill("Resources/Dialogue Scripts");
     await page.getByRole("button", { name: "Open Narrative Workspace" }).click();
     await expect(log).toBeVisible();

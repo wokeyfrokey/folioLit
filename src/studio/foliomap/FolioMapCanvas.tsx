@@ -5,8 +5,8 @@
  * plus portal cards that reference `.dialogue` files/folders by PATH ONLY.
  * The document is the single source of truth; React Flow holds the transient
  * visual state (selection, mid-drag positions) and every committed edit is
- * handed back through `onChange`, which routes into the same project state
- * the Changes popover and push plan already watch.
+ * handed back through `onChange`, which routes into the same project state,
+ * isolated per-map undo/redo history, Changes popover, and push plan.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -15,52 +15,102 @@ import {
   ConnectionMode,
   ReactFlow,
   ReactFlowProvider,
+  SelectionMode,
   useEdgesState,
   useNodesState,
   useReactFlow,
   type Connection,
   type Edge,
+  type EdgeTypes,
   type Node,
   type NodeTypes,
+  type OnSelectionChangeParams,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import {
+  BoxSelect,
+  ClipboardPaste,
+  Copy,
+  Hand,
+  Lasso,
+  MousePointer2,
+  Redo2,
+  Scissors,
+  Trash2,
+  Undo2,
+  Workflow,
+} from "lucide-react";
+import {
+  addFolioMapEdge,
+  computeParallelEdgeOffsets,
+  copyFolioMapSelection,
+  cutFolioMapEdges,
+  deleteFolioMapSelection,
   findMissingFolioMapRefs,
   nextFolioMapId,
+  pasteFolioMapClipboard,
+  polylinesIntersect,
+  type FolioMapClipboard,
   type FolioMapDocument,
+  type MapPoint,
 } from "@core/foliomap";
+import { isEditableTarget } from "../utils/is-editable-target";
+import { useViewportMode } from "../hooks/useViewportMode";
+import { LassoSelectionOverlay } from "../whiteboard/LassoSelectionOverlay";
+import { findNodesInLasso, type Point2D } from "../whiteboard/lasso-geometry";
+import { computeSugiyamaLayout } from "../whiteboard/layout/sugiyama-layout";
 import { MapNoteNode } from "./MapNoteNode";
 import {
   DialogueFilePortalNode,
   DialogueFolderPortalNode,
 } from "./DialoguePortalNodes";
+import { MapEdge } from "./MapEdge";
 import { FolioMapActionsProvider } from "./MapActionsContext";
 
-/** Module scope: React Flow must never see a fresh nodeTypes object. */
+/** Module scope: React Flow must never see a fresh nodeTypes/edgeTypes object. */
 const mapNodeTypes = {
   note: MapNoteNode,
   dialogueFile: DialogueFilePortalNode,
   dialogueFolder: DialogueFolderPortalNode,
 } as const satisfies NodeTypes;
 
+const mapEdgeTypes = {
+  mapEdge: MapEdge,
+} as const satisfies EdgeTypes;
+
+export type MapToolMode = "select" | "pan" | "box" | "lasso" | "cut";
+
 /** Dot-grid pitch: shared by Background, snapToGrid and drop rounding. */
 const GRID = 16;
 /** Portal cards render at a fixed width; notes have no drop path. */
-const PORTAL_SIZE = { w: 240, h: 44 } as const;
+const PORTAL_SIZE = { w: 240, h: 48 } as const;
+const NOTE_DEFAULT_SIZE = { w: 240, h: 104 } as const;
 /** A node whose anchor sits this close to the drop target counts as buried. */
 const COLLIDE_RADIUS = 40;
 const COLLIDE_STEP = 28;
+const CUT_DRAG_THRESHOLD = 6;
+const PASTE_OFFSET_STEP = 32;
 
 const snap = (v: number) => Math.round(v / GRID) * GRID;
 
+function sameIdList(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 function docToNodes(
   doc: FolioMapDocument,
-  missing: ReadonlySet<string>
+  missing: ReadonlySet<string>,
+  selectedIds: ReadonlySet<string>
 ): Node[] {
   return doc.nodes.map((n) => ({
     id: n.id,
     type: n.type,
     position: { x: n.position.x, y: n.position.y },
+    selected: selectedIds.has(n.id),
     data:
       n.type === "note"
         ? { text: (n.data as { text: string }).text }
@@ -72,16 +122,52 @@ function docToNodes(
   }));
 }
 
-function docToEdges(doc: FolioMapDocument): Edge[] {
+function docToEdges(
+  doc: FolioMapDocument,
+  selectedIds: ReadonlySet<string>
+): Edge[] {
+  const offsets = computeParallelEdgeOffsets(doc.edges, 44);
   return doc.edges.map((e) => ({
     id: e.id,
+    type: "mapEdge",
     source: e.source,
     target: e.target,
+    sourceHandle: e.sourceHandle,
+    targetHandle: e.targetHandle,
     label: e.label,
+    selected: selectedIds.has(e.id),
     animated: false,
-    style: { stroke: "var(--mss-ink-muted)", strokeWidth: 1.5 },
-    labelStyle: { fill: "var(--mss-ink)", fontSize: 11 },
+    data: {
+      parallelOffset: offsets.get(e.id)?.offset ?? 0,
+      edgeLabel: e.label,
+    },
   }));
+}
+
+function sampleEdgePolyline(
+  pathEl: SVGPathElement,
+  wrapperRect: DOMRect
+): MapPoint[] | null {
+  if (
+    typeof pathEl.getTotalLength !== "function" ||
+    typeof pathEl.getPointAtLength !== "function"
+  ) {
+    return null;
+  }
+  const len = pathEl.getTotalLength();
+  if (!Number.isFinite(len) || len <= 0) return null;
+  const ctm = pathEl.getScreenCTM();
+  if (!ctm) return null;
+  const steps = Math.max(16, Math.min(48, Math.ceil(len / 12)));
+  const pts: MapPoint[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const pt = pathEl.getPointAtLength((i / steps) * len);
+    pts.push({
+      x: pt.x * ctm.a + pt.y * ctm.c + ctm.e - wrapperRect.left,
+      y: pt.x * ctm.b + pt.y * ctm.d + ctm.f - wrapperRect.top,
+    });
+  }
+  return pts;
 }
 
 export interface FolioMapCanvasProps {
@@ -92,10 +178,14 @@ export interface FolioMapCanvasProps {
   onChange: (next: FolioMapDocument) => void;
   onOpenScript: (repoPath: string) => void;
   onFocusFolder: (repoPath: string) => void;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
 }
 
-/** `useReactFlow` (screen→flow coordinate conversion in `onDrop`) needs a
- * provider ancestor, so the canvas is split into a thin wrapper + inner. */
+/** `useReactFlow` (screen→flow coordinate conversion) needs a provider
+ * ancestor, so the canvas is split into a thin wrapper + inner. */
 export function FolioMapCanvas(props: FolioMapCanvasProps) {
   return (
     <ReactFlowProvider>
@@ -112,120 +202,360 @@ function FolioMapCanvasInner({
   onChange,
   onOpenScript,
   onFocusFolder,
+  onUndo,
+  onRedo,
+  canUndo = false,
+  canRedo = false,
 }: FolioMapCanvasProps) {
-  const { screenToFlowPosition } = useReactFlow();
+  const { screenToFlowPosition, flowToScreenPosition, fitView, getNodes } =
+    useReactFlow();
+  const { isTouchDevice: isTouch } = useViewportMode();
+  const defaultToolMode: MapToolMode = isTouch ? "pan" : "select";
+
+  const [toolMode, setToolMode] = useState<MapToolMode>(defaultToolMode);
+  const [clipboard, setClipboard] = useState<FolioMapClipboard | null>(null);
+  const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
+  const [selectedEdgeIds, setSelectedEdgeIds] = useState<string[]>([]);
+  const [arranging, setArranging] = useState(false);
+
+  const [lassoPoints, setLassoPoints] = useState<Point2D[]>([]);
+  const lassoClientRef = useRef<Point2D[]>([]);
+  const lassoActiveRef = useRef(false);
+
+  const [cutPoints, setCutPoints] = useState<MapPoint[]>([]);
+  const cutDragRef = useRef<{
+    pointerId: number;
+    origin: MapPoint;
+    points: MapPoint[];
+    dragging: boolean;
+  } | null>(null);
+  const justSlicedRef = useRef(false);
+  const pasteCountRef = useRef(0);
+
+  const selectedNodeIdsRef = useRef<Set<string>>(new Set());
+  const selectedEdgeIdsRef = useRef<Set<string>>(new Set());
+  const pendingSelectionRef = useRef<{
+    nodeIds: Set<string>;
+    edgeIds: Set<string>;
+  } | null>(null);
+  const prevMapPathRef = useRef(mapPath);
+  const [labelDraft, setLabelDraft] = useState<{
+    edgeId: string;
+    value: string;
+  } | null>(null);
+  const docRef = useRef(doc);
+  docRef.current = doc;
+
   const missingIds = useMemo(
-    () =>
-      new Set(findMissingFolioMapRefs(doc, knownFiles, knownFolders)),
+    () => new Set(findMissingFolioMapRefs(doc, knownFiles, knownFolders)),
     [doc, knownFiles, knownFolders]
   );
 
   const [nodes, setNodes, onNodesChange] = useNodesState(
-    docToNodes(doc, missingIds)
+    docToNodes(doc, missingIds, selectedNodeIdsRef.current)
   );
-  const [edges, setEdges, onEdgesChange] = useEdgesState(docToEdges(doc));
+  const [edges, setEdges, onEdgesChange] = useEdgesState(
+    docToEdges(doc, selectedEdgeIdsRef.current)
+  );
 
   // Re-sync transient RF state whenever the committed document changes
-  // (edits from any path: toolbar, nodes, sidebar map switching).
+  // (edits from any path: toolbar, nodes, undo/redo, sidebar map switching),
+  // while preserving selection for surviving IDs or applying pending paste selection.
   useEffect(() => {
-    setNodes(docToNodes(doc, missingIds));
-    setEdges(docToEdges(doc));
+    const mapChanged = prevMapPathRef.current !== mapPath;
+    if (mapChanged) {
+      prevMapPathRef.current = mapPath;
+      selectedNodeIdsRef.current = new Set();
+      selectedEdgeIdsRef.current = new Set();
+      pendingSelectionRef.current = null;
+      cutDragRef.current = null;
+      lassoActiveRef.current = false;
+      lassoClientRef.current = [];
+      pasteCountRef.current = 0;
+      setCutPoints([]);
+      setLassoPoints([]);
+      setLabelDraft(null);
+    }
+
+    const validNodes = new Set(doc.nodes.map((n) => n.id));
+    const validEdges = new Set(doc.edges.map((e) => e.id));
+
+    if (!mapChanged) {
+      setLabelDraft((prev) =>
+        prev && !validEdges.has(prev.edgeId) ? null : prev
+      );
+    }
+
+    const sourceNodeSel = mapChanged
+      ? new Set<string>()
+      : (pendingSelectionRef.current?.nodeIds ?? selectedNodeIdsRef.current);
+    const sourceEdgeSel = mapChanged
+      ? new Set<string>()
+      : (pendingSelectionRef.current?.edgeIds ?? selectedEdgeIdsRef.current);
+    pendingSelectionRef.current = null;
+
+    const nextNodeSel = new Set<string>();
+    for (const id of sourceNodeSel) {
+      if (validNodes.has(id)) nextNodeSel.add(id);
+    }
+    const nextEdgeSel = new Set<string>();
+    for (const id of sourceEdgeSel) {
+      if (validEdges.has(id)) nextEdgeSel.add(id);
+    }
+
+    selectedNodeIdsRef.current = nextNodeSel;
+    selectedEdgeIdsRef.current = nextEdgeSel;
+
+    const nextNodeList = Array.from(nextNodeSel);
+    const nextEdgeList = Array.from(nextEdgeSel);
+    setSelectedNodeIds((prev) =>
+      sameIdList(prev, nextNodeList) ? prev : nextNodeList
+    );
+    setSelectedEdgeIds((prev) =>
+      sameIdList(prev, nextEdgeList) ? prev : nextEdgeList
+    );
+
+    setNodes(docToNodes(doc, missingIds, nextNodeSel));
+    setEdges(docToEdges(doc, nextEdgeSel));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc]);
+  }, [doc, missingIds, mapPath]);
+
+  const handleSelectionChange = useCallback(
+    ({ nodes: selNodes, edges: selEdges }: OnSelectionChangeParams) => {
+      const nIds = selNodes.map((n) => n.id);
+      const eIds = selEdges.map((e) => e.id);
+      selectedNodeIdsRef.current = new Set(nIds);
+      selectedEdgeIdsRef.current = new Set(eIds);
+      setSelectedNodeIds((prev) => (sameIdList(prev, nIds) ? prev : nIds));
+      setSelectedEdgeIds((prev) => (sameIdList(prev, eIds) ? prev : eIds));
+    },
+    []
+  );
 
   const commit = useCallback(
     (mutate: (d: FolioMapDocument) => FolioMapDocument) => {
-      onChange(mutate(doc));
+      const current = docRef.current;
+      const next = mutate(current);
+      if (next !== current) {
+        onChange(next);
+      }
     },
-    [doc, onChange]
+    [onChange]
   );
 
   const onNoteText = useCallback(
     (nodeId: string, text: string) => {
-      commit((d) => ({
-        ...d,
-        nodes: d.nodes.map((n) =>
-          n.id === nodeId ? { ...n, data: { text } } : n
-        ),
-      }));
-    },
-    [commit]
-  );
-
-  const onNodeDragStop = useCallback(
-    (_: unknown, node: Node) => {
-      commit((d) => ({
-        ...d,
-        nodes: d.nodes.map((n) =>
-          n.id === node.id
-            ? { ...n, position: { x: Math.round(node.position.x), y: Math.round(node.position.y) } }
-            : n
-        ),
-      }));
-    },
-    [commit]
-  );
-
-  const onConnect = useCallback(
-    (c: Connection) => {
-      if (!c.source || !c.target || c.source === c.target) return;
       commit((d) => {
-        // Loose connection mode lets a pair be wired from either side in any
-        // direction: collapse A↔B duplicates instead of stacking ghosts.
-        const dup = d.edges.some(
-          (e) =>
-            (e.source === c.source && e.target === c.target) ||
-            (e.source === c.target && e.target === c.source)
-        );
-        if (dup) return d;
+        const target = d.nodes.find((n) => n.id === nodeId);
+        if (
+          !target ||
+          target.type !== "note" ||
+          (target.data as { text: string }).text === text
+        ) {
+          return d;
+        }
         return {
           ...d,
-          edges: [
-            ...d.edges,
-            {
-              id: nextFolioMapId(
-                d.edges.map((e) => e.id),
-                "edge"
-              ),
-              source: c.source!,
-              target: c.target!,
-            },
-          ],
+          nodes: d.nodes.map((n) =>
+            n.id === nodeId ? { ...n, data: { text } } : n
+          ),
         };
       });
     },
     [commit]
   );
 
+  const onNodeDragStop = useCallback(
+    (_: unknown, node: Node, draggedNodes?: Node[]) => {
+      const moved =
+        draggedNodes && draggedNodes.length > 0 ? draggedNodes : [node];
+      const byId = new Map(
+        moved.map((m) => [
+          m.id,
+          { x: Math.round(m.position.x), y: Math.round(m.position.y) },
+        ])
+      );
+      commit((d) => {
+        let changed = false;
+        const nextNodes = d.nodes.map((n) => {
+          const pos = byId.get(n.id);
+          if (!pos) return n;
+          if (n.position.x === pos.x && n.position.y === pos.y) return n;
+          changed = true;
+          return { ...n, position: pos };
+        });
+        return changed ? { ...d, nodes: nextNodes } : d;
+      });
+    },
+    [commit]
+  );
+
+  const onConnect = useCallback(
+    (c: Connection) => {
+      if (!c.source || !c.target) return;
+      commit((d) =>
+        addFolioMapEdge(d, {
+          source: c.source,
+          target: c.target,
+          sourceHandle: c.sourceHandle,
+          targetHandle: c.targetHandle,
+        })
+      );
+    },
+    [commit]
+  );
+
+  const onCutEdge = useCallback(
+    (edgeId: string) => {
+      commit((d) => cutFolioMapEdges(d, [edgeId]));
+    },
+    [commit]
+  );
+
   const onNodesDelete = useCallback(
     (deleted: Node[]) => {
-      const ids = new Set(deleted.map((n) => n.id));
-      commit((d) => ({
-        ...d,
-        nodes: d.nodes.filter((n) => !ids.has(n.id)),
-        edges: d.edges.filter((e) => !ids.has(e.source) && !ids.has(e.target)),
-      }));
+      const ids = deleted.map((n) => n.id);
+      commit((d) => deleteFolioMapSelection(d, ids, []));
     },
     [commit]
   );
 
   const onEdgesDelete = useCallback(
     (deleted: Edge[]) => {
-      const ids = new Set(deleted.map((e) => e.id));
-      commit((d) => ({ ...d, edges: d.edges.filter((e) => !ids.has(e.id)) }));
+      const ids = deleted.map((e) => e.id);
+      commit((d) => cutFolioMapEdges(d, ids));
     },
     [commit]
   );
 
+  const handleDeleteSelected = useCallback(() => {
+    const nIds = Array.from(selectedNodeIdsRef.current);
+    const eIds = Array.from(selectedEdgeIdsRef.current);
+    if (nIds.length === 0 && eIds.length === 0) return;
+    commit((d) => deleteFolioMapSelection(d, nIds, eIds));
+  }, [commit]);
+
+  const handleCopy = useCallback(() => {
+    const sel = selectedNodeIdsRef.current;
+    if (sel.size === 0) return;
+    const snapClip = copyFolioMapSelection(docRef.current, sel);
+    if (snapClip.nodes.length === 0) return;
+    setClipboard(snapClip);
+    pasteCountRef.current = 0;
+    try {
+      void navigator.clipboard
+        ?.writeText?.(JSON.stringify(snapClip))
+        .catch(() => {});
+    } catch {
+      /* ignore clipboard permission issues in sandboxed browsers */
+    }
+  }, []);
+
+  const handlePaste = useCallback(() => {
+    if (!clipboard || clipboard.nodes.length === 0) return;
+    pasteCountRef.current += 1;
+    const offset = PASTE_OFFSET_STEP * pasteCountRef.current;
+    const res = pasteFolioMapClipboard(docRef.current, clipboard, {
+      offsetX: offset,
+      offsetY: offset,
+      grid: GRID,
+    });
+    if (res.pastedNodeIds.length === 0) return;
+    pendingSelectionRef.current = {
+      nodeIds: new Set(res.pastedNodeIds),
+      edgeIds: new Set(res.pastedEdgeIds),
+    };
+    onChange(res.doc);
+  }, [clipboard, onChange]);
+
+  const handleDuplicate = useCallback(() => {
+    const sel = selectedNodeIdsRef.current;
+    if (sel.size === 0) return;
+    const snapClip = copyFolioMapSelection(docRef.current, sel);
+    if (snapClip.nodes.length === 0) return;
+    setClipboard(snapClip);
+    pasteCountRef.current = 1;
+    const res = pasteFolioMapClipboard(docRef.current, snapClip, {
+      offsetX: PASTE_OFFSET_STEP,
+      offsetY: PASTE_OFFSET_STEP,
+      grid: GRID,
+    });
+    if (res.pastedNodeIds.length === 0) return;
+    pendingSelectionRef.current = {
+      nodeIds: new Set(res.pastedNodeIds),
+      edgeIds: new Set(res.pastedEdgeIds),
+    };
+    onChange(res.doc);
+  }, [onChange]);
+
+  const handleAutoArrange = useCallback(async () => {
+    const current = docRef.current;
+    if (current.nodes.length === 0 || arranging) return;
+    setArranging(true);
+    try {
+      const validNodeIds = new Set(current.nodes.map((n) => n.id));
+      const rfById = new Map(getNodes().map((n) => [n.id, n]));
+      const specs = current.nodes.map((n) => {
+        const rf = rfById.get(n.id);
+        const fallback =
+          n.type === "note" ? NOTE_DEFAULT_SIZE : PORTAL_SIZE;
+        return {
+          id: n.id,
+          width: rf?.measured?.width || fallback.w,
+          height: rf?.measured?.height || fallback.h,
+        };
+      });
+      const layout = await computeSugiyamaLayout(
+        specs,
+        current.edges
+          .filter(
+            (e) =>
+              e.source !== e.target &&
+              validNodeIds.has(e.source) &&
+              validNodeIds.has(e.target)
+          )
+          .map((e) => ({
+            id: e.id,
+            source: e.source,
+            target: e.target,
+            // Pass null handles so loose-mode left/right sockets reused for
+            // both incoming and outgoing edges never collide in ELK port plans.
+            sourceHandle: null,
+            targetHandle: null,
+          }))
+      );
+      let changed = false;
+      const nextNodes = current.nodes.map((n) => {
+        const placed = layout[n.id];
+        if (!placed || !Number.isFinite(placed.x) || !Number.isFinite(placed.y)) {
+          return n;
+        }
+        const x = snap(placed.x);
+        const y = snap(placed.y);
+        if (n.position.x === x && n.position.y === y) return n;
+        changed = true;
+        return { ...n, position: { x, y } };
+      });
+      if (changed) {
+        onChange({ ...current, nodes: nextNodes });
+      }
+      window.requestAnimationFrame(() => {
+        void fitView({ padding: 0.2, duration: 200 });
+      });
+    } finally {
+      setArranging(false);
+    }
+  }, [arranging, fitView, getNodes, onChange]);
+
   /* Edge label editor: double-click an edge opens a tiny inline input. */
-  const [labelDraft, setLabelDraft] = useState<{
-    edgeId: string;
-    value: string;
-  } | null>(null);
   const labelRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     if (labelDraft) labelRef.current?.focus();
   }, [labelDraft]);
+
+  const onEditEdgeLabel = useCallback((edgeId: string, currentLabel: string) => {
+    setLabelDraft({ edgeId, value: currentLabel });
+  }, []);
 
   const commitLabel = useCallback(() => {
     if (!labelDraft) return;
@@ -256,7 +586,7 @@ function FolioMapCanvasInner({
           {
             id,
             type: "note",
-            position: { x: 80 + (jitter % 320), y: 80 + (jitter % 240) },
+            position: { x: snap(80 + (jitter % 320)), y: snap(80 + (jitter % 240)) },
             data: { text: "" },
           },
         ],
@@ -282,8 +612,6 @@ function FolioMapCanvasInner({
       } catch {
         return;
       }
-      // Flow coordinates (pan/zoom aware) so the card lands under the cursor,
-      // centred on the drop point, then snapped onto the visible dot grid.
       const cursor = screenToFlowPosition({ x: e.clientX, y: e.clientY });
       commit((d) => {
         let x = snap(cursor.x - PORTAL_SIZE.w / 2);
@@ -321,6 +649,275 @@ function FolioMapCanvasInner({
 
   const flowWrapRef = useRef<HTMLDivElement | null>(null);
 
+  /* Freehand lasso selection handlers. */
+  const finishLasso = useCallback(() => {
+    if (!lassoActiveRef.current) return;
+    lassoActiveRef.current = false;
+    const clientPts = lassoClientRef.current;
+    lassoClientRef.current = [];
+    setLassoPoints([]);
+    if (clientPts.length < 3) return;
+    const flowPoly = clientPts.map((pt) => screenToFlowPosition(pt));
+    const rfById = new Map(getNodes().map((n) => [n.id, n]));
+    const rects = docRef.current.nodes.map((n) => {
+      const rf = rfById.get(n.id);
+      const fallback = n.type === "note" ? NOTE_DEFAULT_SIZE : PORTAL_SIZE;
+      return {
+        id: n.id,
+        position: n.position,
+        width: rf?.measured?.width || fallback.w,
+        height: rf?.measured?.height || fallback.h,
+      };
+    });
+    const matched = findNodesInLasso(rects, flowPoly);
+    const matchedSet = new Set(matched);
+    const internalEdgeSet = new Set(
+      docRef.current.edges
+        .filter((e) => matchedSet.has(e.source) && matchedSet.has(e.target))
+        .map((e) => e.id)
+    );
+    selectedNodeIdsRef.current = matchedSet;
+    selectedEdgeIdsRef.current = internalEdgeSet;
+    const matchedEdgeIds = Array.from(internalEdgeSet);
+    setSelectedNodeIds(matched);
+    setSelectedEdgeIds(matchedEdgeIds);
+    setNodes((prev) =>
+      prev.map((n) => ({ ...n, selected: matchedSet.has(n.id) }))
+    );
+    setEdges((prev) =>
+      prev.map((e) => ({ ...e, selected: internalEdgeSet.has(e.id) }))
+    );
+  }, [getNodes, screenToFlowPosition, setEdges, setNodes]);
+
+  const cancelLasso = useCallback(() => {
+    lassoActiveRef.current = false;
+    lassoClientRef.current = [];
+    setLassoPoints([]);
+  }, []);
+
+  /* Cut-stroke slicing handlers (works on both mouse and touch). */
+  const finishCutStroke = useCallback(
+    (stroke: readonly MapPoint[]) => {
+      const host = flowWrapRef.current;
+      if (!host || stroke.length < 2) return;
+      const wrapperRect = host.getBoundingClientRect();
+      const hitIds = new Set<string>();
+
+      const pathByEdgeId = new Map<string, SVGPathElement>();
+      host
+        .querySelectorAll<SVGPathElement>("path.mss-map-edge-path[data-edge-id]")
+        .forEach((pathEl) => {
+          const edgeId = pathEl.getAttribute("data-edge-id");
+          if (edgeId) pathByEdgeId.set(edgeId, pathEl);
+        });
+
+      const nodeMap = new Map(docRef.current.nodes.map((n) => [n.id, n]));
+      for (const e of docRef.current.edges) {
+        const pathEl = pathByEdgeId.get(e.id);
+        let poly = pathEl ? sampleEdgePolyline(pathEl, wrapperRect) : null;
+        if (!poly) {
+          const sn = nodeMap.get(e.source);
+          const tn = nodeMap.get(e.target);
+          if (!sn || !tn) continue;
+          const sSize = sn.type === "note" ? NOTE_DEFAULT_SIZE : PORTAL_SIZE;
+          const tSize = tn.type === "note" ? NOTE_DEFAULT_SIZE : PORTAL_SIZE;
+          const p1 = flowToScreenPosition({
+            x: sn.position.x + sSize.w / 2,
+            y: sn.position.y + sSize.h / 2,
+          });
+          const p2 = flowToScreenPosition({
+            x: tn.position.x + tSize.w / 2,
+            y: tn.position.y + tSize.h / 2,
+          });
+          poly = [
+            { x: p1.x - wrapperRect.left, y: p1.y - wrapperRect.top },
+            { x: p2.x - wrapperRect.left, y: p2.y - wrapperRect.top },
+          ];
+        }
+        if (polylinesIntersect(stroke, poly)) {
+          hitIds.add(e.id);
+        }
+      }
+
+      if (hitIds.size > 0) {
+        commit((d) => cutFolioMapEdges(d, hitIds));
+      }
+    },
+    [commit, flowToScreenPosition]
+  );
+
+  const handleWrapPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (toolMode !== "cut" || e.button !== 0) return;
+      if (!e.isPrimary) {
+        cutDragRef.current = null;
+        setCutPoints([]);
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (
+        target?.closest(
+          "[data-testid='mss-map-toolbar'], [data-testid='mss-map-top-bar'], [data-testid='mss-map-cut-banner'], [data-testid='mss-map-edge-cut'], button, input, textarea, .react-flow__handle, [role='dialog'], [role='alertdialog']"
+        )
+      ) {
+        return;
+      }
+      const rect = e.currentTarget.getBoundingClientRect();
+      const pt: MapPoint = {
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top,
+      };
+      cutDragRef.current = {
+        pointerId: e.pointerId,
+        origin: pt,
+        points: [pt],
+        dragging: false,
+      };
+    },
+    [toolMode]
+  );
+
+  const handleWrapPointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const drag = cutDragRef.current;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const pt: MapPoint = {
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top,
+      };
+      if (!drag.dragging) {
+        const dist = Math.hypot(pt.x - drag.origin.x, pt.y - drag.origin.y);
+        if (dist < CUT_DRAG_THRESHOLD) return;
+        drag.dragging = true;
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          /* ignore synthetic pointer capture failures */
+        }
+      }
+      drag.points.push(pt);
+      setCutPoints([...drag.points]);
+    },
+    []
+  );
+
+  const handleWrapPointerUp = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const drag = cutDragRef.current;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      cutDragRef.current = null;
+      if (drag.dragging) {
+        const stroke = [...drag.points];
+        setCutPoints([]);
+        justSlicedRef.current = true;
+        window.setTimeout(() => {
+          justSlicedRef.current = false;
+        }, 120);
+        try {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        } catch {
+          /* ignore */
+        }
+        finishCutStroke(stroke);
+      }
+    },
+    [finishCutStroke]
+  );
+
+  const handleWrapPointerCancel = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const drag = cutDragRef.current;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      cutDragRef.current = null;
+      setCutPoints([]);
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+    },
+    []
+  );
+
+  // Guarded canvas keyboard shortcuts (never hijack text inputs/textareas/modals).
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const targetEl = e.target as HTMLElement | null;
+      if (
+        labelDraft ||
+        isEditableTarget(e.target) ||
+        targetEl?.closest?.('[role="alertdialog"], [role="menu"]') ||
+        document.querySelector('[role="dialog"], [role="alertdialog"]')
+      ) {
+        return;
+      }
+      const key = e.key.toLowerCase();
+
+      if (e.metaKey || e.ctrlKey) {
+        if (key === "c") {
+          if (selectedNodeIdsRef.current.size > 0) {
+            e.preventDefault();
+            handleCopy();
+          }
+        } else if (key === "v") {
+          if (clipboard && clipboard.nodes.length > 0) {
+            e.preventDefault();
+            handlePaste();
+          }
+        } else if (key === "d") {
+          if (selectedNodeIdsRef.current.size > 0) {
+            e.preventDefault();
+            handleDuplicate();
+          }
+        }
+        return;
+      }
+
+      if (e.altKey) return;
+
+      if (e.key === "Delete" || e.key === "Backspace") {
+        if (
+          selectedNodeIdsRef.current.size > 0 ||
+          selectedEdgeIdsRef.current.size > 0
+        ) {
+          e.preventDefault();
+          handleDeleteSelected();
+        }
+        return;
+      }
+
+      if (e.key === "Escape") {
+        cutDragRef.current = null;
+        setCutPoints([]);
+        lassoActiveRef.current = false;
+        lassoClientRef.current = [];
+        setLassoPoints([]);
+        if (toolMode !== defaultToolMode) {
+          setToolMode(defaultToolMode);
+        }
+        return;
+      }
+
+      if (key === "v") setToolMode("select");
+      else if (key === "h") setToolMode("pan");
+      else if (key === "b") setToolMode("box");
+      else if (key === "l") setToolMode("lasso");
+      else if (key === "x") setToolMode("cut");
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    clipboard,
+    defaultToolMode,
+    handleCopy,
+    handleDeleteSelected,
+    handleDuplicate,
+    handlePaste,
+    labelDraft,
+    toolMode,
+  ]);
+
   // Gesture-scoped paint relief (mirrors WhiteboardCanvas): backdrop blurs
   // and ambient animations pause while the camera moves. See tokens.css
   // `.mss-panning` rules.
@@ -348,20 +945,57 @@ function FolioMapCanvasInner({
   );
 
   const actions = useMemo(
-    () => ({ onNoteText, onOpenScript, onFocusFolder }),
-    [onNoteText, onOpenScript, onFocusFolder]
+    () => ({
+      onNoteText,
+      onOpenScript,
+      onFocusFolder,
+      onCutEdge,
+      onEditEdgeLabel,
+      isCutMode: toolMode === "cut",
+    }),
+    [onNoteText, onOpenScript, onFocusFolder, onCutEdge, onEditEdgeLabel, toolMode]
   );
+
+  const hasSelection = selectedNodeIds.length > 0 || selectedEdgeIds.length > 0;
+  const hasNodeSelection = selectedNodeIds.length > 0;
+  const canPaste = Boolean(clipboard && clipboard.nodes.length > 0);
+  const cutPolylineAttr =
+    cutPoints.length >= 2
+      ? cutPoints.map((p) => `${p.x},${p.y}`).join(" ")
+      : "";
+
+  const canvasModeClass =
+    toolMode === "cut"
+      ? "mss-map-cut-mode touch-none"
+      : toolMode === "lasso"
+        ? "touch-none"
+        : toolMode === "pan"
+          ? isTouch
+            ? "mss-canvas-touch-pan"
+            : "mss-canvas-pan"
+          : "mss-canvas-select";
+
+  const modeBtnStyle = (active: boolean, danger = false) =>
+    active
+      ? {
+          background: danger ? "#e11d48" : "var(--mss-cta)",
+          color: danger ? "#ffffff" : "var(--mss-cta-ink)",
+        }
+      : { color: "var(--mss-ink)" };
 
   return (
     <FolioMapActionsProvider value={actions}>
       <div
         ref={flowWrapRef}
         data-testid="mss-foliomap-canvas"
-        className="relative h-full w-full"
+        data-tool-mode={toolMode}
+        className={`relative h-full w-full ${canvasModeClass}`}
+        onPointerDown={handleWrapPointerDown}
+        onPointerMove={handleWrapPointerMove}
+        onPointerUp={handleWrapPointerUp}
+        onPointerCancel={handleWrapPointerCancel}
         onDrop={onDrop}
         onDragOver={(e) => {
-          // Accept drops anywhere on the viewport wrapper — but only for our
-          // payload, and advertise `copy` so the OS cursor stops forbidding it.
           if (!carriesScriptRef(e)) return;
           e.preventDefault();
           e.dataTransfer.dropEffect = "copy";
@@ -376,23 +1010,48 @@ function FolioMapCanvasInner({
           nodes={nodes}
           edges={edges}
           nodeTypes={mapNodeTypes}
+          edgeTypes={mapEdgeTypes}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
+          onSelectionChange={handleSelectionChange}
           onNodeDragStop={onNodeDragStop}
           onConnect={onConnect}
           onNodesDelete={onNodesDelete}
           onEdgesDelete={onEdgesDelete}
           onMoveStart={() => setGestureActive(true)}
           onMoveEnd={() => setGestureActive(false)}
-          onEdgeDoubleClick={(_, edge) =>
+          onEdgeClick={(_, edge) => {
+            if (toolMode === "cut" && !justSlicedRef.current) {
+              onCutEdge(edge.id);
+            }
+          }}
+          onEdgeDoubleClick={(_, edge) => {
+            if (toolMode === "cut") return;
             setLabelDraft({
               edgeId: edge.id,
               value: typeof edge.label === "string" ? edge.label : "",
-            })
-          }
+            });
+          }}
           connectionMode={ConnectionMode.Loose}
           connectionRadius={52}
           onlyRenderVisibleElements={nodes.length > 40}
+          panOnDrag={
+            toolMode === "pan" || toolMode === "select"
+              ? true
+              : [1, 2]
+          }
+          selectionOnDrag={toolMode === "box"}
+          selectionMode={SelectionMode.Partial}
+          nodesDraggable={
+            toolMode === "cut" || toolMode === "lasso"
+              ? false
+              : toolMode === "pan"
+                ? isTouch
+                : true
+          }
+          nodesConnectable={toolMode !== "cut" && toolMode !== "lasso"}
+          elementsSelectable={toolMode !== "cut" && toolMode !== "lasso"}
+          edgesFocusable
           snapToGrid
           snapGrid={[GRID, GRID]}
           fitView
@@ -400,7 +1059,7 @@ function FolioMapCanvasInner({
           minZoom={0.2}
           maxZoom={2}
           proOptions={{ hideAttribution: true }}
-          deleteKeyCode={["Backspace", "Delete"]}
+          deleteKeyCode={null}
         >
           <Background
             variant={BackgroundVariant.Dots}
@@ -409,6 +1068,68 @@ function FolioMapCanvasInner({
             color="var(--mss-grid-dot, rgba(0,0,0,0.08))"
           />
         </ReactFlow>
+
+        {/* Freehand lasso capture overlay */}
+        {toolMode === "lasso" && (
+          <div
+            data-testid="mss-map-lasso-surface"
+            className="absolute inset-0 z-10 cursor-crosshair touch-none"
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              if (!e.isPrimary) {
+                cancelLasso();
+                return;
+              }
+              const rect = e.currentTarget.getBoundingClientRect();
+              lassoActiveRef.current = true;
+              const local = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+              lassoClientRef.current = [{ x: e.clientX, y: e.clientY }];
+              setLassoPoints([local]);
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                /* ignore synthetic capture failures */
+              }
+            }}
+            onPointerMove={(e) => {
+              if (!lassoActiveRef.current) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              const local = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+              lassoClientRef.current.push({ x: e.clientX, y: e.clientY });
+              setLassoPoints((prev) => [...prev, local]);
+            }}
+            onPointerUp={(e) => {
+              try {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+              } catch {
+                /* ignore */
+              }
+              finishLasso();
+            }}
+            onPointerCancel={cancelLasso}
+          />
+        )}
+
+        <LassoSelectionOverlay points={lassoPoints} />
+
+        {/* Live knife / slice stroke overlay in Cut Connection mode */}
+        {cutPolylineAttr && (
+          <svg
+            data-testid="mss-map-cut-overlay"
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-30 h-full w-full overflow-visible"
+          >
+            <polyline
+              points={cutPolylineAttr}
+              fill="none"
+              stroke="#e11d48"
+              strokeWidth={2.5}
+              strokeDasharray="6 4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        )}
 
         {dragOver && (
           <div
@@ -426,8 +1147,9 @@ function FolioMapCanvasInner({
           </div>
         )}
 
-        {/* Floating toolbar: title, add-note, drop hint. */}
+        {/* Top-left floating bar: title, add-note, drop hint. */}
         <div
+          data-testid="mss-map-top-bar"
           className="mss-pill absolute left-3 top-3 z-20 flex max-w-[calc(100%-1.5rem)] items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs shadow-sm"
           style={{
             borderColor: "var(--mss-border)",
@@ -440,6 +1162,12 @@ function FolioMapCanvasInner({
             data-testid="mss-map-title"
             value={doc.title}
             onChange={(e) => commit((d) => ({ ...d, title: e.target.value }))}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.stopPropagation();
+                e.currentTarget.blur();
+              }
+            }}
             className="min-w-0 w-[130px] sm:w-[180px] bg-transparent font-semibold outline-none"
           />
           <button
@@ -454,6 +1182,212 @@ function FolioMapCanvasInner({
           <span className="hidden md:inline" style={{ color: "var(--mss-ink-muted)" }}>
             drag scripts/folders from the sidebar here
           </span>
+        </div>
+
+        {/* Active Cut Connection mode hint banner */}
+        {toolMode === "cut" && (
+          <div
+            data-testid="mss-map-cut-banner"
+            className="mss-pill absolute left-1/2 top-[4.25rem] sm:top-14 z-20 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-2 border px-3 py-1 text-xs font-medium shadow-md whitespace-nowrap"
+            style={{
+              borderColor: "#e11d48",
+              background: "var(--mss-card-bg)",
+              color: "#e11d48",
+            }}
+          >
+            <Scissors className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="hidden sm:inline">
+              Click or drag across connections to cut them
+            </span>
+            <span className="sm:hidden">Tap or slice wires to cut</span>
+            <button
+              type="button"
+              onClick={() => setToolMode(defaultToolMode)}
+              className="mss-pill ml-1 shrink-0 border px-2 py-0.5 text-[11px] font-semibold"
+              style={{
+                borderColor: "var(--mss-border)",
+                color: "var(--mss-ink)",
+              }}
+            >
+              Done
+            </button>
+          </div>
+        )}
+
+        {/* Bottom-center consolidated Story Map editing toolbar */}
+        <div
+          data-testid="mss-map-toolbar"
+          role="toolbar"
+          aria-label="Story map editing tools"
+          className="mss-frosted mss-pill absolute bottom-3 sm:bottom-4 left-1/2 z-20 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-1 overflow-x-auto border px-2 py-1.5 text-xs shadow-lg whitespace-nowrap"
+          style={{
+            borderColor: "var(--mss-border)",
+            background: "var(--mss-card-bg)",
+            color: "var(--mss-ink)",
+          }}
+        >
+          <button
+            type="button"
+            data-testid="mss-map-tool-select"
+            aria-label="Select tool"
+            aria-pressed={toolMode === "select"}
+            title="Select (V)"
+            onClick={() => setToolMode("select")}
+            className="mss-pill inline-flex min-h-[36px] sm:min-h-[32px] shrink-0 items-center gap-1 px-2 py-1 font-medium transition-colors hover:opacity-90"
+            style={modeBtnStyle(toolMode === "select")}
+          >
+            <MousePointer2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Select</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="mss-map-tool-pan"
+            aria-label="Pan tool"
+            aria-pressed={toolMode === "pan"}
+            title="Pan (H)"
+            onClick={() => setToolMode("pan")}
+            className="mss-pill inline-flex min-h-[36px] sm:min-h-[32px] shrink-0 items-center gap-1 px-2 py-1 font-medium transition-colors hover:opacity-90"
+            style={modeBtnStyle(toolMode === "pan")}
+          >
+            <Hand className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Pan</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="mss-map-tool-box"
+            aria-label="Box select"
+            aria-pressed={toolMode === "box"}
+            title="Box Lasso Select (B)"
+            onClick={() => setToolMode("box")}
+            className="mss-pill inline-flex min-h-[36px] sm:min-h-[32px] shrink-0 items-center gap-1 px-2 py-1 font-medium transition-colors hover:opacity-90"
+            style={modeBtnStyle(toolMode === "box")}
+          >
+            <BoxSelect className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Box</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="mss-map-tool-lasso"
+            aria-label="Freehand lasso select"
+            aria-pressed={toolMode === "lasso"}
+            title="Freehand Lasso Select (L)"
+            onClick={() => setToolMode("lasso")}
+            className="mss-pill inline-flex min-h-[36px] sm:min-h-[32px] shrink-0 items-center gap-1 px-2 py-1 font-medium transition-colors hover:opacity-90"
+            style={modeBtnStyle(toolMode === "lasso")}
+          >
+            <Lasso className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Lasso</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="mss-map-tool-cut"
+            aria-label="Cut connection tool"
+            aria-pressed={toolMode === "cut"}
+            title="Cut Connection (X) — click or slice across wires without deleting nodes"
+            onClick={() =>
+              setToolMode((prev) =>
+                prev === "cut" ? defaultToolMode : "cut"
+              )
+            }
+            className="mss-pill inline-flex min-h-[36px] sm:min-h-[32px] shrink-0 items-center gap-1 px-2 py-1 font-medium transition-colors hover:opacity-90"
+            style={modeBtnStyle(toolMode === "cut", true)}
+          >
+            <Scissors className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Cut</span>
+          </button>
+
+          <span
+            aria-hidden="true"
+            className="mx-0.5 h-5 w-px shrink-0"
+            style={{ background: "var(--mss-border)" }}
+          />
+
+          <button
+            type="button"
+            data-testid="mss-map-copy"
+            aria-label="Copy selected nodes"
+            title="Copy (Ctrl/Cmd+C)"
+            disabled={!hasNodeSelection}
+            onClick={handleCopy}
+            className="mss-pill inline-flex min-h-[36px] sm:min-h-[32px] shrink-0 items-center gap-1 px-2 py-1 font-medium transition-opacity disabled:opacity-35"
+          >
+            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden lg:inline">Copy</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="mss-map-paste"
+            aria-label="Paste copied nodes"
+            title="Paste (Ctrl/Cmd+V)"
+            disabled={!canPaste}
+            onClick={handlePaste}
+            className="mss-pill inline-flex min-h-[36px] sm:min-h-[32px] shrink-0 items-center gap-1 px-2 py-1 font-medium transition-opacity disabled:opacity-35"
+          >
+            <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden lg:inline">Paste</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="mss-map-delete-selected"
+            aria-label="Delete selected"
+            title="Delete Selected (Delete/Backspace) — never deletes .dialogue files on disk"
+            disabled={!hasSelection}
+            onClick={handleDeleteSelected}
+            className="mss-pill inline-flex min-h-[36px] sm:min-h-[32px] shrink-0 items-center gap-1 px-2 py-1 font-medium transition-opacity disabled:opacity-35"
+            style={hasSelection ? { color: "#e11d48" } : undefined}
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden lg:inline">Delete</span>
+          </button>
+
+          <span
+            aria-hidden="true"
+            className="mx-0.5 h-5 w-px shrink-0"
+            style={{ background: "var(--mss-border)" }}
+          />
+
+          <button
+            type="button"
+            data-testid="mss-map-auto-arrange"
+            aria-label="Auto-arrange story map"
+            title="Sugiyama Auto-Arrange"
+            disabled={doc.nodes.length === 0 || arranging}
+            onClick={() => void handleAutoArrange()}
+            className="mss-pill inline-flex min-h-[36px] sm:min-h-[32px] shrink-0 items-center gap-1 px-2 py-1 font-medium transition-opacity disabled:opacity-35"
+          >
+            <Workflow className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden md:inline">Arrange</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="mss-map-undo"
+            aria-label="Undo map change"
+            title="Undo (Ctrl/Cmd+Z)"
+            disabled={!canUndo || !onUndo}
+            onClick={() => onUndo?.()}
+            className="mss-pill inline-flex min-h-[36px] sm:min-h-[32px] shrink-0 items-center px-1.5 py-1 transition-opacity disabled:opacity-35"
+          >
+            <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            data-testid="mss-map-redo"
+            aria-label="Redo map change"
+            title="Redo (Ctrl/Cmd+Shift+Z)"
+            disabled={!canRedo || !onRedo}
+            onClick={() => onRedo?.()}
+            className="mss-pill inline-flex min-h-[36px] sm:min-h-[32px] shrink-0 items-center px-1.5 py-1 transition-opacity disabled:opacity-35"
+          >
+            <Redo2 className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
         </div>
 
         {doc.nodes.length === 0 && (
@@ -473,7 +1407,7 @@ function FolioMapCanvasInner({
           <div
             role="dialog"
             aria-label="Edit connection label"
-            className="absolute left-1/2 top-14 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-lg border p-1.5 shadow-lg"
+            className="absolute left-1/2 top-[4.25rem] sm:top-14 z-30 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-1.5 rounded-lg border p-1.5 shadow-lg"
             style={{
               borderColor: "var(--mss-border)",
               background: "var(--mss-card-bg)",
@@ -488,17 +1422,24 @@ function FolioMapCanvasInner({
                 setLabelDraft((d) => (d ? { ...d, value: e.target.value } : d))
               }
               onKeyDown={(e) => {
-                if (e.key === "Enter") commitLabel();
-                if (e.key === "Escape") setLabelDraft(null);
+                if (e.key === "Enter") {
+                  e.stopPropagation();
+                  commitLabel();
+                } else if (e.key === "Escape") {
+                  e.stopPropagation();
+                  setLabelDraft(null);
+                } else if (e.key === "Backspace" || e.key === "Delete") {
+                  e.stopPropagation();
+                }
               }}
-              className="w-44 rounded border px-2 py-1 text-xs outline-none"
+              className="min-w-0 w-44 rounded border px-2 py-1 text-xs outline-none"
               style={{ borderColor: "var(--mss-border)" }}
             />
             <button
               type="button"
               data-testid="mss-map-edge-label-save"
               onClick={commitLabel}
-              className="mss-pill px-2 py-1 text-xs font-semibold"
+              className="mss-pill shrink-0 px-2 py-1 text-xs font-semibold"
               style={{
                 background: "var(--mss-cta)",
                 color: "var(--mss-cta-ink)",

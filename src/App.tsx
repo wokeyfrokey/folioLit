@@ -1269,6 +1269,7 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || !project || publishOpen || featuresOpen) return;
+      if (viewMode === "map" && isEditableTarget(e.target)) return;
       const key = e.key.toLowerCase();
       const isUndo = key === "z" && !e.shiftKey;
       const isRedo = (key === "z" && e.shiftKey) || key === "y";
@@ -1279,7 +1280,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [project, publishOpen, featuresOpen, handleActiveUndo, handleActiveRedo]);
+  }, [project, publishOpen, featuresOpen, viewMode, handleActiveUndo, handleActiveRedo]);
 
   /**
    * Live local drafts: every visual edit re-emits the `.dialogue` view here, so
@@ -2177,6 +2178,10 @@ export function App() {
                       onChange={handleMapChange}
                       onOpenScript={openScriptFromMap}
                       onFocusFolder={focusFolderFromMap}
+                      onUndo={handleMapUndo}
+                      onRedo={handleMapRedo}
+                      canUndo={canUndoMap}
+                      canRedo={canRedoMap}
                     />
                   )}
 

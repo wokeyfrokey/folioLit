@@ -314,12 +314,23 @@
   touch-action: manipulation;
 }
 
+.mss-map-cut-mode .react-flow__pane,
+.mss-map-cut-mode .react-flow__edge,
+.mss-map-cut-mode .react-flow__edge-interaction {
+  cursor: crosshair !important;
+}
+
 @media (hover: none), (pointer: coarse), (max-width: 767px) {
   .react-flow__handle,
   .react-flow__handle.connectionindicator,
   .mss-map-handle {
     width: 44px !important;
     height: 44px !important;
+  }
+
+  .mss-map-edge-cut-btn {
+    min-width: 28px;
+    min-height: 28px;
   }
 
   .react-flow__handle-left {

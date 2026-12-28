@@ -1,0 +1,229 @@
+/**
+ * Custom `.foliomap` edge with deterministic parallel-curve separation,
+ * inline label pill, wide touch-friendly hit target, and quick `×` cut button.
+ */
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import {
+  EdgeLabelRenderer,
+  getBezierPath,
+  Position,
+  type EdgeProps,
+} from "@xyflow/react";
+import { X } from "lucide-react";
+import { useFolioMapActions } from "./MapActionsContext";
+
+export interface MapEdgeData extends Record<string, unknown> {
+  parallelOffset?: number;
+  edgeLabel?: string;
+}
+
+function handleDir(pos: Position): number {
+  return pos === Position.Left ? -1 : 1;
+}
+
+function buildOffsetBezier(
+  sourceX: number,
+  sourceY: number,
+  sourcePosition: Position,
+  targetX: number,
+  targetY: number,
+  targetPosition: Position,
+  offset: number
+): { path: string; labelX: number; labelY: number } {
+  const dx = targetX - sourceX;
+  const dy = targetY - sourceY;
+  const len = Math.hypot(dx, dy) || 1;
+  const nx = -dy / len;
+  const ny = dx / len;
+  const ctrlDist = Math.max(48, Math.abs(dx) * 0.42);
+  // Shift both control points by (4/3) * offset along the normal so P(0.5)
+  // moves by exactly `offset` perpendicular to the chord.
+  const shift = (4 / 3) * offset;
+  const c1x = sourceX + handleDir(sourcePosition) * ctrlDist + nx * shift;
+  const c1y = sourceY + ny * shift;
+  const c2x = targetX + handleDir(targetPosition) * ctrlDist + nx * shift;
+  const c2y = targetY + ny * shift;
+
+  const labelX = (sourceX + 3 * c1x + 3 * c2x + targetX) / 8;
+  const labelY = (sourceY + 3 * c1y + 3 * c2y + targetY) / 8;
+  const path = `M ${sourceX},${sourceY} C ${c1x},${c1y} ${c2x},${c2y} ${targetX},${targetY}`;
+  return { path, labelX, labelY };
+}
+
+export const MapEdge = React.memo(function MapEdge({
+  id,
+  source,
+  target,
+  sourceX,
+  sourceY,
+  sourcePosition,
+  targetX,
+  targetY,
+  targetPosition,
+  label,
+  selected,
+  data,
+}: EdgeProps) {
+  const { onCutEdge, onEditEdgeLabel, isCutMode } = useFolioMapActions();
+  const [hovered, setHovered] = useState(false);
+  const leaveTimer = useRef<number | null>(null);
+
+  const clearLeaveTimer = useCallback(() => {
+    if (leaveTimer.current !== null) {
+      window.clearTimeout(leaveTimer.current);
+      leaveTimer.current = null;
+    }
+  }, []);
+
+  const handleEnter = useCallback(() => {
+    clearLeaveTimer();
+    setHovered(true);
+  }, [clearLeaveTimer]);
+
+  const handleLeave = useCallback(() => {
+    clearLeaveTimer();
+    leaveTimer.current = window.setTimeout(() => {
+      setHovered(false);
+      leaveTimer.current = null;
+    }, 60);
+  }, [clearLeaveTimer]);
+
+  useEffect(() => () => clearLeaveTimer(), [clearLeaveTimer]);
+
+  const edgeData = (data ?? {}) as MapEdgeData;
+  const rawOffset =
+    typeof edgeData.parallelOffset === "number" ? edgeData.parallelOffset : 0;
+  const dirSign = source < target ? 1 : -1;
+  const effectiveOffset = rawOffset * dirSign;
+
+  const geom =
+    effectiveOffset === 0
+      ? (() => {
+          const [path, labelX, labelY] = getBezierPath({
+            sourceX,
+            sourceY,
+            sourcePosition,
+            targetX,
+            targetY,
+            targetPosition,
+          });
+          return { path, labelX, labelY };
+        })()
+      : buildOffsetBezier(
+          sourceX,
+          sourceY,
+          sourcePosition,
+          targetX,
+          targetY,
+          targetPosition,
+          effectiveOffset
+        );
+
+  const displayLabel =
+    typeof label === "string"
+      ? label
+      : typeof edgeData.edgeLabel === "string"
+        ? edgeData.edgeLabel
+        : "";
+
+  const showCutButton = Boolean(selected || hovered || isCutMode);
+  const stroke =
+    isCutMode && hovered
+      ? "#e11d48"
+      : selected || hovered
+        ? "var(--mss-cta)"
+        : "var(--mss-ink-muted)";
+  const strokeWidth = selected || hovered ? 2.25 : 1.6;
+
+  return (
+    <>
+      <g onMouseEnter={handleEnter} onMouseLeave={handleLeave}>
+        <path
+          d={geom.path}
+          fill="none"
+          stroke="transparent"
+          strokeWidth={22}
+          strokeLinecap="round"
+          className="react-flow__edge-interaction"
+          style={{
+            pointerEvents: "stroke",
+            cursor: isCutMode ? "crosshair" : "pointer",
+          }}
+        />
+        <path
+          d={geom.path}
+          fill="none"
+          data-edge-id={id}
+          className="mss-map-edge-path react-flow__edge-path"
+          style={{
+            stroke,
+            strokeWidth,
+            strokeDasharray: isCutMode && hovered ? "6 4" : undefined,
+            transition: "stroke 120ms ease, stroke-width 120ms ease",
+          }}
+        />
+      </g>
+      {(displayLabel || showCutButton) && (
+        <EdgeLabelRenderer>
+          <div
+            onMouseEnter={handleEnter}
+            onMouseLeave={handleLeave}
+            className="nodrag nopan flex h-0 w-0 items-center justify-center gap-1"
+            style={{
+              position: "absolute",
+              transform: `translate(-50%, -50%) translate(${geom.labelX}px, ${geom.labelY}px)`,
+              pointerEvents: "all",
+              zIndex: selected || hovered ? 12 : isCutMode ? 10 : 2,
+            }}
+          >
+            {displayLabel && (
+              <span
+                data-testid="mss-map-edge-label-pill"
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  onEditEdgeLabel(id, displayLabel);
+                }}
+                onClick={(e) => {
+                  if (isCutMode) {
+                    e.stopPropagation();
+                    onCutEdge(id);
+                  }
+                }}
+                className="mss-pill shrink-0 cursor-pointer whitespace-nowrap border px-2 py-0.5 text-[11px] font-medium shadow-sm"
+                style={{
+                  borderColor: selected ? "var(--mss-cta)" : "var(--mss-border)",
+                  background: "var(--mss-card-bg)",
+                  color: "var(--mss-ink)",
+                }}
+              >
+                {displayLabel}
+              </span>
+            )}
+            {showCutButton && (
+              <button
+                type="button"
+                data-testid="mss-map-edge-cut"
+                aria-label="Cut connection"
+                title="Cut connection (nodes stay intact)"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCutEdge(id);
+                }}
+                className="mss-map-edge-cut-btn flex h-5 w-5 shrink-0 items-center justify-center rounded-full border shadow-sm transition-colors hover:border-[#e11d48] hover:bg-[#e11d48] hover:text-white"
+                style={{
+                  borderColor: isCutMode ? "#e11d48" : "var(--mss-border)",
+                  background: isCutMode ? "#fff1f2" : "var(--mss-card-bg)",
+                  color: isCutMode ? "#e11d48" : "var(--mss-ink-muted)",
+                  cursor: "pointer",
+                }}
+              >
+                <X className="h-3 w-3" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </EdgeLabelRenderer>
+      )}
+    </>
+  );
+});

@@ -14,12 +14,21 @@ export interface FolioMapActions {
   onOpenScript: (repoPath: string) => void;
   /** Double-tap on a `dialogueFolder` portal: expand/focus it in the sidebar. */
   onFocusFolder: (repoPath: string) => void;
+  /** Cut a single edge without deleting its connected nodes. */
+  onCutEdge: (edgeId: string) => void;
+  /** Open the inline edge label editor for an edge. */
+  onEditEdgeLabel: (edgeId: string, currentLabel: string) => void;
+  /** True while the dedicated Cut Connection tool is active. */
+  isCutMode: boolean;
 }
 
 const NOOP: FolioMapActions = {
   onNoteText: () => {},
   onOpenScript: () => {},
   onFocusFolder: () => {},
+  onCutEdge: () => {},
+  onEditEdgeLabel: () => {},
+  isCutMode: false,
 };
 
 const FolioMapActionsContext = createContext<FolioMapActions>(NOOP);

@@ -12,14 +12,17 @@
 import { Handle, Position } from "@xyflow/react";
 
 export function MapSocketHandle({
+  id,
   type,
   position,
 }: {
+  id?: string;
   type: "source" | "target";
   position: Position;
 }) {
   return (
     <Handle
+      id={id}
       type={type}
       position={position}
       data-testid="mss-map-socket"

@@ -37,6 +37,7 @@ function PortalShell({
   selected?: boolean;
   onActivate: () => void;
 }) {
+  const { isCutMode } = useFolioMapActions();
   return (
     <div
       data-testid={testId}
@@ -54,6 +55,10 @@ function PortalShell({
           : selected
             ? "var(--mss-cta)"
             : "var(--mss-border)",
+        boxShadow:
+          selected && !data.missing
+            ? "0 0 0 2px color-mix(in srgb, var(--mss-cta) 28%, transparent)"
+            : undefined,
         background: "var(--mss-card-bg)",
         color: data.missing ? "var(--mss-ink-muted)" : "var(--mss-ink)",
         opacity: data.missing ? 0.75 : 1,
@@ -65,13 +70,13 @@ function PortalShell({
       }
       onDoubleClick={(e) => {
         e.stopPropagation();
-        if (!data.missing) onActivate();
+        if (!data.missing && !isCutMode) onActivate();
       }}
       onKeyDown={(e) => {
-        if (e.key === "Enter" && !data.missing) onActivate();
+        if (e.key === "Enter" && !data.missing && !isCutMode) onActivate();
       }}
     >
-      <MapSocketHandle type="target" position={Position.Left} />
+      <MapSocketHandle id="left" type="target" position={Position.Left} />
       <span aria-hidden className="shrink-0 text-sm">
         {icon}
       </span>
@@ -83,7 +88,7 @@ function PortalShell({
           {trailing}
         </span>
       )}
-      {!data.missing && (
+      {!data.missing && !isCutMode && (
         <button
           type="button"
           data-testid="mss-map-portal-open"
@@ -117,7 +122,7 @@ function PortalShell({
           missing
         </span>
       )}
-      <MapSocketHandle type="source" position={Position.Right} />
+      <MapSocketHandle id="right" type="source" position={Position.Right} />
     </div>
   );
 }
