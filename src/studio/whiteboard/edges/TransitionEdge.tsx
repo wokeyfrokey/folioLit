@@ -171,6 +171,7 @@ const FAN_OUT_CURVATURE = 0.45;
  */
 const EdgePillLayer = React.memo(function EdgePillLayer({
   edgeId,
+  source,
   data,
   labelX,
   labelY,
@@ -182,6 +183,7 @@ const EdgePillLayer = React.memo(function EdgePillLayer({
   hovered,
 }: {
   edgeId: string;
+  source: string;
   data?: TransitionEdgeData;
   labelX: number;
   labelY: number;
@@ -192,11 +194,18 @@ const EdgePillLayer = React.memo(function EdgePillLayer({
   selected: boolean;
   hovered: boolean;
 }) {
-  const { mutations, disconnectWire } = useWhiteboardActions();
+  const { mutations, disconnectWire, armedFunction, insertArmedFunction } =
+    useWhiteboardActions();
   const zoom = useStore((s) => s.transform[2]);
   const showPill = Boolean(data?.pillKind) && zoom >= 0.45;
   const pillScale = Math.min(1.1, Math.max(0.65, zoom));
-  if (!showPill && !data?.canDisconnect && !data?.canMergeDialogue) return null;
+  if (
+    !showPill &&
+    !data?.canDisconnect &&
+    !data?.canMergeDialogue &&
+    !armedFunction
+  )
+    return null;
   return (
     <EdgeLabelRenderer>
       {/*
@@ -212,9 +221,38 @@ const EdgePillLayer = React.memo(function EdgePillLayer({
           transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px) scale(${pillScale})`,
           pointerEvents: "all",
           // Hovered/selected edges (and their labels) rise above siblings.
-          zIndex: lifted ? 6 : isJump ? 3 : 1,
+          zIndex: armedFunction ? 20 : lifted ? 6 : isJump ? 3 : 1,
         }}
       >
+        {armedFunction && (
+          <m.button
+            type="button"
+            data-testid="mss-edge-insert-fn"
+            aria-label={`Insert ${armedFunction.name} here`}
+            title={`Tap to insert ${armedFunction.singleton}.${armedFunction.name}()`}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              insertArmedFunction(
+                data?.upperLastBeatUid ?? source,
+                "after",
+                { x: e.clientX, y: e.clientY },
+                !data?.upperLastBeatUid
+              );
+            }}
+            whileTap={TAP_DETENT}
+            transition={SPRING_TACTILE}
+            className="nodrag nopan mss-pill flex min-h-[34px] min-w-[34px] shrink-0 items-center justify-center gap-1 rounded-full border-2 px-2.5 text-xs font-bold shadow-lg"
+            style={{
+              background: "var(--mss-cta)",
+              color: "var(--mss-cta-ink)",
+              borderColor: "var(--mss-card-bg)",
+              boxShadow: "0 0 0 4px color-mix(in srgb, var(--mss-cta) 28%, transparent)",
+            }}
+          >
+            + ƒ
+          </m.button>
+        )}
         {showPill && (
           <div
             data-testid="mss-edge-pill"
@@ -470,6 +508,7 @@ export const TransitionEdge = React.memo(function TransitionEdge({
       />
       <EdgePillLayer
         edgeId={id}
+        source={source}
         data={data}
         labelX={labelX}
         labelY={labelY}

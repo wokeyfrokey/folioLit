@@ -44,7 +44,7 @@ import {
 import { studioEdgeTypes, type TransitionEdgeData } from "./edges/TransitionEdge";
 import { GameFunctionsDock } from "./function-dock/GameFunctionsDock";
 import { FunctionParamConfigurator } from "./function-dock/FunctionParamConfigurator";
-import { FIT_ZOOM_MAX, fitZoomForBounds } from "./tree-layout";
+import { fitZoomForBounds } from "./tree-layout";
 import { computeSugiyamaLayout } from "./layout/sugiyama-layout";
 import { parseCallExpression } from "@core/reflection/typed-params";
 import { isEditableTarget } from "../utils/is-editable-target";
@@ -66,6 +66,7 @@ import {
   TAP_DETENT,
   prefersReducedMotion,
 } from "../ui/motion-tokens";
+import { useViewportMode } from "../hooks/useViewportMode";
 
 export interface WhiteboardCanvasProps {
   activeFile: ScriptFileAST | null;
@@ -151,18 +152,6 @@ export interface TeleportRequest {
 const ZOOM_MIN = 0.1;
 const ZOOM_MAX = 2.0;
 const ZOOM_STEP = 1.25;
-/**
- * Auto-fit on open/new file never blows cards past 1.0. For a genuinely huge
- * tree it may go below `FIT_ZOOM_MIN`: framing every card beats parking
- * sections off-screen behind a readability floor.
- */
-const AUTO_FIT_OPTIONS = {
-  padding: 0.12,
-  includeHiddenNodes: false,
-  minZoom: ZOOM_MIN,
-  maxZoom: FIT_ZOOM_MAX,
-  duration: 320,
-} as const;
 /**
  * Width the glass left rail (Game Functions + Table of Contents) steals from
  * the canvas: `left-4` (16px) + 300px panel + a 16px breathing gutter.
@@ -407,7 +396,18 @@ function WhiteboardCanvasInner({
     },
     [setViewport]
   );
-  const [toolMode, setToolMode] = useState<"select" | "pan">("select");
+  const { isMobile, isTouchDevice } = useViewportMode();
+  const isTouchMode = isMobile || isTouchDevice;
+  const [toolMode, setToolMode] = useState<"select" | "pan">(() =>
+    typeof window !== "undefined" &&
+    (window.innerWidth < 768 ||
+      window.matchMedia?.("(hover: none), (pointer: coarse)").matches)
+      ? "pan"
+      : "select"
+  );
+  const [armedFunction, setArmedFunction] = useState<ReflectedFunction | null>(
+    null
+  );
   /** Rearranger busy flag: blocks double-runs and paints the active pill. */
   const [rearranging, setRearranging] = useState(false);
   /**
@@ -517,6 +517,7 @@ function WhiteboardCanvasInner({
         data: { label: n.text, ...(n.color ? { stickyColor: n.color } : {}) },
       }))
     );
+    setArmedFunction(null);
     // Intentionally keyed on the file identity only: re-running on every
     // note edit would fight React Flow's local drag state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -613,6 +614,7 @@ function WhiteboardCanvasInner({
         setLassoPoints([]);
         lassoActiveRef.current = false;
         setSelectedNodeIds([]);
+        setArmedFunction(null);
         return;
       }
       if (isTyping(e.target)) {
@@ -796,6 +798,7 @@ function WhiteboardCanvasInner({
    * than microscopic or blown up.
    */
   const fileId = activeFile?.fileId ?? null;
+  const lastFramedFileIdRef = useRef<string | null>(null);
   useEffect(() => {
     if (!fileId || graph.nodes.length === 0) {
       return;
@@ -807,9 +810,19 @@ function WhiteboardCanvasInner({
     ) {
       return;
     }
+    const isInitialOrSame =
+      lastFramedFileIdRef.current === null ||
+      lastFramedFileIdRef.current === fileId;
+    lastFramedFileIdRef.current = fileId;
+    if (isInitialOrSame) {
+      frameGraph(0);
+      // Ensure framing also catches any late layout resize on first paint.
+      const frame = requestAnimationFrame(() => frameGraph(0));
+      return () => cancelAnimationFrame(frame);
+    }
     // React Flow needs one frame to register the new node dimensions.
     let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(() => frameGraph());
+      frame = requestAnimationFrame(() => frameGraph(320));
     });
     return () => cancelAnimationFrame(frame);
     // Only on file switches: beat-level edits relayout in place.
@@ -1007,8 +1020,11 @@ function WhiteboardCanvasInner({
       );
       setActiveNodeId(nodeId);
       pulseNode(nodeId);
+      if (railNarrow) {
+        setRailForced(false);
+      }
     },
-    [collapsedSections, graph.nodes, getZoom, setCenter, pulseNode]
+    [collapsedSections, graph.nodes, getZoom, setCenter, pulseNode, railNarrow]
   );
 
   /** Keeps the outline honest when the writer pans or picks a card by hand. */
@@ -1489,6 +1505,73 @@ function WhiteboardCanvasInner({
     [beatActions]
   );
 
+  const handleTapFunction = useCallback(
+    (fn: ReflectedFunction) => {
+      setArmedFunction((prev) =>
+        prev && prev.singleton === fn.singleton && prev.name === fn.name
+          ? null
+          : fn
+      );
+      if (railNarrow) {
+        setRailForced(false);
+      }
+    },
+    [railNarrow]
+  );
+
+  const insertArmedFunction = useCallback(
+    (
+      anchorBeatUid: string,
+      position: "before" | "after",
+      point: { x: number; y: number },
+      fromEdge = false
+    ) => {
+      if (!armedFunction) return;
+      const host = canvasHostRef.current;
+      const hostRect = host?.getBoundingClientRect();
+      const resolvedAnchor = fromEdge
+        ? beatOriginOf(anchorBeatUid)
+        : anchorBeatUid;
+      setPendingDrop({
+        fn: armedFunction,
+        nodeId: resolvedAnchor,
+        x: hostRect ? point.x - hostRect.left : point.x,
+        y: hostRect ? point.y - hostRect.top : point.y,
+        mode: "insert",
+        position,
+      });
+      setArmedFunction(null);
+    },
+    // beatOriginOf reads from graph.nodes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [armedFunction, graph.nodes]
+  );
+
+  const focusNodeForKeyboard = useCallback(
+    (nodeId: string) => {
+      if (!isTouchMode) return;
+      const host = canvasHostRef.current;
+      if (!host) return;
+      const spec = graphNodesRef.current.find((n) => n.id === nodeId);
+      if (!spec) return;
+      const pos = manualPositions[spec.id] ?? spec.position;
+      const rect = host.getBoundingClientRect();
+      const zoom = Math.max(getZoom(), 0.9);
+      const nodeCenterX = pos.x + (spec.width ?? 280) / 2;
+      const nodeTopY = pos.y + 36;
+      const targetScreenY = Math.max(88, rect.height * 0.24);
+      void setViewport(
+        {
+          x: rect.width / 2 - nodeCenterX * zoom,
+          y: targetScreenY - nodeTopY * zoom,
+          zoom,
+        },
+        { duration: prefersReducedMotion() ? 0 : 220 }
+      );
+    },
+    [isTouchMode, manualPositions, getZoom, setViewport]
+  );
+
   /**
    * One stable action surface for every card and wire. `node.data` stays pure
    * serializable display data, so handler churn no longer rebuilds node objects.
@@ -1517,6 +1600,9 @@ function WhiteboardCanvasInner({
       configureFunction,
       openQuickCreate: setQuickCreateSource,
       requestFunctionDrop,
+      armedFunction,
+      insertArmedFunction,
+      focusNodeForKeyboard,
       connectingFrom,
       socketCue,
       deleteNode,
@@ -1546,6 +1632,9 @@ function WhiteboardCanvasInner({
       toggleSection,
       configureFunction,
       requestFunctionDrop,
+      armedFunction,
+      insertArmedFunction,
+      focusNodeForKeyboard,
       connectingFrom,
       socketCue,
       deleteNode,
@@ -2016,7 +2105,7 @@ function WhiteboardCanvasInner({
       if (toolMode !== "select" || selectionMode !== "lasso" || spacePressed) {
         return;
       }
-      if (e.button !== 0) return;
+      if (e.pointerType !== "touch" && e.button !== 0) return;
       const target = e.target as HTMLElement | null;
       if (
         target?.closest(
@@ -2079,9 +2168,11 @@ function WhiteboardCanvasInner({
     };
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
     return () => {
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
     };
   }, [nodes, screenToFlowPosition]);
 
@@ -2299,11 +2390,57 @@ function WhiteboardCanvasInner({
         }}
         onDrop={handleCanvasDrop}
         className={`relative h-full w-full flex-1 ${
-          isPanning ? "mss-canvas-pan" : "mss-canvas-select"
+          isPanning
+            ? isTouchMode && !spacePressed
+              ? "mss-canvas-touch-pan"
+              : "mss-canvas-pan"
+            : "mss-canvas-select"
         }`}
         style={{ background: "var(--mss-canvas-bg)" }}
       >
       <LassoSelectionOverlay points={lassoPoints} />
+      {/* Tap-to-Insert banner for touchscreens & quick insertion */}
+      <AnimatePresence>
+        {armedFunction && (
+          <m.div
+            key="tap-insert-banner"
+            data-testid="mss-tap-insert-banner"
+            initial={{ y: -20, x: "-50%", opacity: 0 }}
+            animate={{ y: 0, x: "-50%", opacity: 1 }}
+            exit={{ y: -20, x: "-50%", opacity: 0 }}
+            transition={{ duration: 0.18, ease: EASE_OUT_EXPO }}
+            className="mss-frosted mss-pill absolute left-1/2 top-3 z-50 flex max-w-[calc(100%-2rem)] items-center gap-2 border px-3 py-1.5 text-xs font-semibold shadow-lg"
+            style={{
+              borderColor: "var(--mss-cta)",
+              background: "var(--mss-card-bg)",
+              color: "var(--mss-ink)",
+            }}
+          >
+            <span
+              className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold"
+              style={{
+                background: "var(--mss-cta)",
+                color: "var(--mss-cta-ink)",
+              }}
+            >
+              +
+            </span>
+            <span className="truncate">
+              Tap a connector <strong>+</strong> to insert{" "}
+              <code className="font-mono">ƒ {armedFunction.name}</code>
+            </span>
+            <button
+              type="button"
+              data-testid="mss-tap-insert-cancel"
+              onClick={() => setArmedFunction(null)}
+              className="mss-pill shrink-0 border px-2 py-0.5 text-[11px] font-semibold"
+              style={{ borderColor: "var(--mss-border)" }}
+            >
+              Cancel
+            </button>
+          </m.div>
+        )}
+      </AnimatePresence>
       {/*
         Shared arrowhead for every TransitionEdge (BaseEdge markerEnd).
         `context-stroke` makes each arrow adopt its wire's live colour —
@@ -2364,8 +2501,20 @@ function WhiteboardCanvasInner({
             fn={pendingDrop.fn}
             initialArgs={pendingDrop.args}
             position={{
-              left: Math.max(8, Math.min(pendingDrop.x, 420)),
-              top: Math.max(8, Math.min(pendingDrop.y, 260)),
+              left: Math.max(
+                8,
+                Math.min(
+                  pendingDrop.x,
+                  Math.max(8, (canvasHostRef.current?.clientWidth ?? 760) - 336)
+                )
+              ),
+              top: Math.max(
+                8,
+                Math.min(
+                  pendingDrop.y,
+                  Math.max(8, (canvasHostRef.current?.clientHeight ?? 560) - 320)
+                )
+              ),
             }}
             onCancel={() => setPendingDrop(null)}
             onConfirm={(callExpression) => {
@@ -2418,7 +2567,9 @@ function WhiteboardCanvasInner({
             animate="animate"
             exit="exit"
             transition={DRAWER_TRANSITION}
-            className="pointer-events-none absolute left-4 top-4 z-20 flex w-[300px] max-w-[calc(100vw-3rem)] flex-col gap-2 [&>*]:pointer-events-auto"
+            className={`pointer-events-none absolute left-4 top-4 flex w-[300px] max-w-[calc(100vw-3rem)] flex-col gap-2 [&>*]:pointer-events-auto ${
+              railNarrow ? "z-50" : "z-20"
+            }`}
           >
             {railNarrow && (
               <m.button
@@ -2437,7 +2588,11 @@ function WhiteboardCanvasInner({
               inline
               functions={reflectedFunctions}
               stateSingletons={stateSingletons}
-              onDragStartFunction={() => undefined}
+              armedFunction={armedFunction}
+              onTapFunction={handleTapFunction}
+              onDragStartFunction={() => {
+                setArmedFunction(null);
+              }}
             />
             <TableOfContentsPanel
               sections={tocSections}
@@ -2490,6 +2645,7 @@ function WhiteboardCanvasInner({
         // scrolling for canvas zoom; zoom is ctrl/cmd+wheel (handler below)
         // and pinch only.
         zoomOnScroll={false}
+        zoomOnPinch
         panActivationKeyCode="Space"
         selectionOnDrag={toolMode === "select" && selectionMode === "box" && !spacePressed}
         // Wires are AST-derived, so React Flow gets no delete key of its own:
@@ -2545,16 +2701,17 @@ function WhiteboardCanvasInner({
         maxZoom={ZOOM_MAX}
         defaultEdgeOptions={{ type: "transition" }}
         // Select `V` mode: cards are free-draggable. Pan `H` mode (or held
-        // space) turns the same left-drag into camera movement instead.
-        nodesDraggable={!isPanning}
+        // space) turns desktop left-drag into camera movement, while touch
+        // Pan/Edit mode lets 1-finger empty-canvas drag pan AND 1-finger card
+        // drag reposition nodes cleanly.
+        nodesDraggable={isTouchMode && !spacePressed ? true : !isPanning}
         nodesConnectable
         edgesFocusable
-        connectionRadius={28}
+        connectionRadius={isTouchMode ? 52 : 28}
+        onlyRenderVisibleElements={nodes.length > 40}
         connectionLineType={ConnectionLineType.Bezier}
         connectionLineStyle={{ stroke: "var(--mss-cta)", strokeWidth: 2, strokeDasharray: "6 4" }}
         elementsSelectable
-        fitView
-        fitViewOptions={{ ...AUTO_FIT_OPTIONS, duration: 320 }}
         proOptions={{ hideAttribution: true }}
       >
         {/*
@@ -2587,7 +2744,7 @@ function WhiteboardCanvasInner({
       </ReactFlow>
 
       <AnimatePresence initial={false}>
-        {!zenMode && (
+        {!zenMode && !isMobile && (
           <CanvasZoomControls
             onZoomIn={handleZoomIn}
             onZoomOut={handleZoomOut}
@@ -2658,7 +2815,13 @@ function WhiteboardCanvasInner({
             </svg>
           )}
           <span>
-            {selectionMode === "box" ? "Select · Box (V)" : "Select · Lasso (V)"}
+            {isTouchMode
+              ? selectionMode === "box"
+                ? "Select · Box"
+                : "Select · Lasso"
+              : selectionMode === "box"
+                ? "Select · Box (V)"
+                : "Select · Lasso (V)"}
           </span>
           <span className="inline-flex items-center gap-0.5" aria-hidden="true">
             <span
@@ -2676,6 +2839,7 @@ function WhiteboardCanvasInner({
         <m.button
           type="button"
           aria-label="Pan tool"
+          data-testid="mss-tool-pan"
           onClick={() => setToolMode("pan")}
           whileHover={HOVER_LIFT}
           whileTap={TAP_DETENT}
@@ -2687,7 +2851,7 @@ function WhiteboardCanvasInner({
               : undefined
           }
         >
-          Pan (H)
+          {isTouchMode ? "Pan / Edit" : "Pan (H)"}
         </m.button>
         <m.button
           type="button"

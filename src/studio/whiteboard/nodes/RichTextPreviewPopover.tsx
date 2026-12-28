@@ -23,6 +23,8 @@ import {
   wrapSelectionWithBBCode,
   type BBCodeTagName,
 } from "@drivers/dialects/godot-nathan-hoad/bbcode-utils";
+import { useViewportMode } from "../../hooks/useViewportMode";
+import { BottomSheet } from "../../ui/BottomSheet";
 
 export interface RichTextPreviewPopoverProps {
   /** Current (possibly BBCode-laden) line text. */
@@ -140,7 +142,7 @@ function Button({
         e.stopPropagation();
         onClick();
       }}
-      className="min-w-[30px] rounded border px-1.5 py-0.5 text-[11px] font-semibold transition-colors"
+      className="min-h-[38px] min-w-[40px] rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors md:min-h-0 md:min-w-[30px] md:rounded md:px-1.5 md:py-0.5 md:text-[11px]"
       style={
         active
           ? {
@@ -386,6 +388,7 @@ export function RichTextPreviewPopover({
   onApply,
   onClose,
 }: RichTextPreviewPopoverProps) {
+  const { isMobile } = useViewportMode();
   const [tab, setTab] = useState<Tab>("style");
   const [focusTag, setFocusTag] = useState<BBCodeTagName | null>(null);
   const [hex, setHex] = useState<string>(attrsFor(text, "color")[POSITIONAL_ATTR] ? String(attrsFor(text, "color")[POSITIONAL_ATTR]) : "#ff5555");
@@ -397,8 +400,9 @@ export function RichTextPreviewPopover({
   );
   const cardRef = useRef<HTMLDivElement | null>(null);
 
-  // Close on Escape or a click anywhere outside the card.
+  // Close on Escape or a click anywhere outside the card (desktop/tablet; BottomSheet owns backdrop on mobile).
   useEffect(() => {
+    if (isMobile) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
@@ -416,7 +420,7 @@ export function RichTextPreviewPopover({
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("mousedown", onDown, true);
     };
-  }, [onClose]);
+  }, [onClose, isMobile]);
 
   // The range the toolbar acts on: a preview highlight wins, else the caret the
   // host passed in (empty ⇒ the whole line, per `toggleBBCodeOnSelection`).
@@ -488,19 +492,8 @@ export function RichTextPreviewPopover({
 
   const params = focusTag ? TAG_PARAMS[focusTag] : undefined;
 
-  return createPortal(
-    <div
-      ref={cardRef}
-      data-testid="mss-bbcode-popover"
-      className={`fixed z-[60] w-[300px] ${above ? "-translate-y-full" : ""} rounded-xl border p-2.5 shadow-xl`}
-      style={{
-        top: pos.top,
-        left: pos.left,
-        background: "var(--mss-card-bg)",
-        borderColor: "var(--mss-border)",
-        color: "var(--mss-ink)",
-      }}
-    >
+  const innerContent = (
+    <>
       <div className="mb-1 flex items-center justify-between">
         <span className="text-[10px] font-bold uppercase tracking-wide" style={{ color: "var(--mss-ink-muted)" }}>
           Rich text preview
@@ -510,7 +503,7 @@ export function RichTextPreviewPopover({
           aria-label="Close preview"
           data-testid="mss-bbcode-close"
           onClick={onClose}
-          className="text-[12px] leading-none opacity-60 hover:opacity-100"
+          className="flex h-7 w-7 items-center justify-center rounded text-sm leading-none opacity-60 hover:opacity-100 md:h-auto md:w-auto md:text-[12px]"
         >
           ×
         </button>
@@ -520,6 +513,7 @@ export function RichTextPreviewPopover({
       <div
         data-testid="mss-bbcode-preview"
         onMouseUp={capturePreviewSelection}
+        onTouchEnd={capturePreviewSelection}
         className="mb-1 min-h-[52px] cursor-text rounded-lg border p-2 select-text"
         style={{
           borderColor: "var(--mss-border)",
@@ -539,13 +533,13 @@ export function RichTextPreviewPopover({
       </p>
 
       {/* Mini tabs */}
-      <div className="mb-2 flex gap-1 border-b pb-1" style={{ borderColor: "var(--mss-border)" }}>
+      <div className="mb-2 flex gap-1.5 border-b pb-1.5 md:gap-1 md:pb-1" style={{ borderColor: "var(--mss-border)" }}>
         {(["style", "animate", "layout"] as Tab[]).map((t) => (
           <button
             key={t}
             type="button"
             onClick={() => setTab(t)}
-            className="rounded px-2 py-0.5 text-[11px] font-semibold capitalize"
+            className="min-h-[38px] flex-1 rounded-full px-3 py-1 text-xs font-semibold capitalize md:min-h-0 md:flex-none md:rounded md:px-2 md:py-0.5 md:text-[11px]"
             style={
               tab === t
                 ? { background: "var(--accent-soft)", color: "var(--mss-cta)" }
@@ -558,8 +552,8 @@ export function RichTextPreviewPopover({
       </div>
 
       {tab === "style" && (
-        <div className="space-y-1.5">
-          <div className="flex flex-wrap gap-1">
+        <div className="space-y-2 md:space-y-1.5">
+          <div className="flex flex-wrap gap-1.5 md:gap-1">
             {STYLE_TAGS.map((s) => (
               <Button
                 key={s.tag}
@@ -575,7 +569,7 @@ export function RichTextPreviewPopover({
               </Button>
             ))}
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1.5 md:gap-1">
             <span className="text-[10px]" style={{ color: "var(--mss-ink-muted)" }}>
               Size
             </span>
@@ -585,7 +579,7 @@ export function RichTextPreviewPopover({
               </Button>
             ))}
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1.5 md:gap-1">
             {COLOR_SWATCHES.map((c) => (
               <button
                 key={c}
@@ -593,7 +587,7 @@ export function RichTextPreviewPopover({
                 aria-label={`Color ${c}`}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => wrap("color", { [POSITIONAL_ATTR]: c })}
-                className="h-5 w-5 rounded border"
+                className="h-7 w-7 rounded-md border md:h-5 md:w-5 md:rounded"
                 style={{ background: c, borderColor: "var(--mss-border)" }}
               />
             ))}
@@ -602,7 +596,7 @@ export function RichTextPreviewPopover({
               value={hex}
               aria-label="Custom hex color"
               onChange={(e) => setHex(e.target.value)}
-              className="w-16 rounded border px-1 py-0.5 text-[10px] outline-none"
+              className="w-20 rounded border px-1.5 py-1 text-xs outline-none md:w-16 md:px-1 md:py-0.5 md:text-[10px]"
               style={{ borderColor: "var(--mss-border)", background: "var(--mss-card-bg)", color: "var(--mss-ink)" }}
             />
             <Button onClick={() => wrap("color", { [POSITIONAL_ATTR]: hex })}>Apply</Button>
@@ -612,7 +606,7 @@ export function RichTextPreviewPopover({
 
       {tab === "animate" && (
         <div className="space-y-1.5">
-          <div className="flex flex-wrap gap-1">
+          <div className="flex flex-wrap gap-1.5 md:gap-1">
             {ANIMATE_TAGS.map((a) => (
               <Button key={a.tag} active={hasTag(a.tag)} onClick={() => toggleEffect(a.tag)}>
                 {a.label}
@@ -623,7 +617,7 @@ export function RichTextPreviewPopover({
       )}
 
       {tab === "layout" && (
-        <div className="flex flex-wrap gap-1">
+        <div className="flex flex-wrap gap-1.5 md:gap-1">
           {LAYOUT_TAGS.map((l) => (
             <Button key={l.tag} active={hasTag(l.tag)} onClick={() => toggleLayout(l.tag, text, activeRange, onApply)}>
               {l.label}
@@ -634,15 +628,15 @@ export function RichTextPreviewPopover({
 
       {/* Live parameter row for the focused parameterized tag */}
       {params && params.length > 0 && (
-        <div className="mt-2 space-y-1 rounded-lg border p-1.5" style={{ borderColor: "var(--mss-border)" }}>
+        <div className="mt-2 space-y-2 rounded-lg border p-2 md:space-y-1 md:p-1.5" style={{ borderColor: "var(--mss-border)" }}>
           <div className="text-[9px] font-bold uppercase" style={{ color: "var(--mss-ink-muted)" }}>
             {focusTag} parameters
           </div>
           {params.map((p) => {
             const current = Number(attrsFor(text, focusTag!)[p.key] ?? 0);
             return (
-              <label key={p.key} className="flex items-center gap-1 text-[10px]">
-                <span className="w-10 shrink-0" style={{ color: "var(--mss-ink-muted)" }}>
+              <label key={p.key} className="flex items-center gap-2 text-xs md:gap-1 md:text-[10px]">
+                <span className="w-12 shrink-0 md:w-10" style={{ color: "var(--mss-ink-muted)" }}>
                   {p.key === POSITIONAL_ATTR ? "size" : p.key}
                 </span>
                 <input
@@ -652,7 +646,7 @@ export function RichTextPreviewPopover({
                   step={p.step}
                   value={Number.isFinite(current) ? current : p.min}
                   onChange={(e) => updateAttr(focusTag!, p.key, Number(e.target.value))}
-                  className="min-w-0 flex-1"
+                  className="h-7 min-w-0 flex-1 md:h-auto"
                 />
                 <input
                   type="number"
@@ -661,7 +655,7 @@ export function RichTextPreviewPopover({
                   step={p.step}
                   value={Number.isFinite(current) ? current : p.min}
                   onChange={(e) => updateAttr(focusTag!, p.key, Number(e.target.value))}
-                  className="w-12 shrink-0 rounded border px-1 py-0.5 text-[10px] outline-none"
+                  className="w-14 shrink-0 rounded border px-1.5 py-1 text-xs outline-none md:w-12 md:px-1 md:py-0.5 md:text-[10px]"
                   style={{ borderColor: "var(--mss-border)", background: "var(--mss-card-bg)", color: "var(--mss-ink)" }}
                 />
               </label>
@@ -670,7 +664,7 @@ export function RichTextPreviewPopover({
         </div>
       )}
 
-      <div className="mt-2 flex items-center justify-between gap-2">
+      <div className="mt-2.5 flex items-center justify-between gap-2 md:mt-2">
         {tab === "style" ? (
           <input
             type="text"
@@ -678,7 +672,7 @@ export function RichTextPreviewPopover({
             placeholder="url target"
             aria-label="URL target"
             onChange={(e) => setUrlValue(e.target.value)}
-            className="min-w-0 flex-1 rounded border px-1.5 py-0.5 text-[10px] outline-none"
+            className="min-w-0 flex-1 rounded border px-2 py-1.5 text-xs outline-none md:px-1.5 md:py-0.5 md:text-[10px]"
             style={{ borderColor: "var(--mss-border)", background: "var(--mss-card-bg)", color: "var(--mss-ink)" }}
           />
         ) : (
@@ -689,12 +683,43 @@ export function RichTextPreviewPopover({
           aria-label="Clear all BBCode"
           data-testid="mss-bbcode-clear"
           onClick={() => onApply(stripBBCode(text), 0, 0)}
-          className="shrink-0 rounded border px-2 py-0.5 text-[10px] font-semibold"
+          className="min-h-[38px] shrink-0 rounded border px-3 py-1 text-xs font-semibold md:min-h-0 md:px-2 md:py-0.5 md:text-[10px]"
           style={{ borderColor: "var(--mss-border)", color: "var(--mss-danger, #E11D48)" }}
         >
           Clear BBCode
         </button>
       </div>
+    </>
+  );
+
+  if (isMobile) {
+    return (
+      <BottomSheet
+        ariaLabel="Rich text preview"
+        testId="mss-bbcode-popover"
+        onClose={onClose}
+      >
+        <div ref={cardRef} className="px-4 pb-4">
+          {innerContent}
+        </div>
+      </BottomSheet>
+    );
+  }
+
+  return createPortal(
+    <div
+      ref={cardRef}
+      data-testid="mss-bbcode-popover"
+      className={`fixed z-[60] w-[300px] max-w-[calc(100vw-16px)] ${above ? "-translate-y-full" : ""} rounded-xl border p-2.5 shadow-xl`}
+      style={{
+        top: pos.top,
+        left: pos.left,
+        background: "var(--mss-card-bg)",
+        borderColor: "var(--mss-border)",
+        color: "var(--mss-ink)",
+      }}
+    >
+      {innerContent}
     </div>,
     document.body
   );

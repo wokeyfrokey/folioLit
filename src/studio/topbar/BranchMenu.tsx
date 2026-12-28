@@ -25,6 +25,8 @@ import {
   TAP_DETENT,
 } from "../ui/motion-tokens";
 import { sanitizeBranchName, validateBranchName } from "../utils/branch-name";
+import { useViewportMode } from "../hooks/useViewportMode";
+import { BottomSheet } from "../ui/BottomSheet";
 
 export interface BranchMenuProps {
   currentBranch: string;
@@ -79,6 +81,7 @@ export function BranchMenu({
   onCreate,
   onClose,
 }: BranchMenuProps) {
+  const { isMobile } = useViewportMode();
   const [mode, setMode] = useState<"list" | "create">("list");
   const [pendingSwitch, setPendingSwitch] = useState<string | null>(null);
   const [rawName, setRawName] = useState("");
@@ -103,26 +106,10 @@ export function BranchMenu({
   }, [mode]);
 
   const rowBase =
-    "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50";
+    "flex min-h-[40px] sm:min-h-0 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50";
 
-  return (
-    <m.div
-      key="branch-menu"
-      role="dialog"
-      aria-label="Switch or create branch"
-      data-testid="mss-branch-menu"
-      variants={POPOVER_VARIANTS}
-      initial="initial"
-      animate="animate"
-      exit="exit"
-      transition={POPOVER_TRANSITION}
-      className="mss-frosted absolute left-0 top-full z-50 mt-1.5 flex max-h-[440px] w-[340px] max-w-[calc(100vw-24px)] origin-top-left flex-col overflow-y-auto rounded-xl border shadow-xl"
-      style={{
-        borderColor: "var(--mss-border)",
-        background: "var(--mss-card-bg)",
-        color: "var(--mss-ink)",
-      }}
-    >
+  const content = (
+    <>
       <div
         className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b px-3 py-2"
         style={{ borderColor: "var(--mss-border)", background: "var(--mss-card-bg)" }}
@@ -369,6 +356,40 @@ export function BranchMenu({
           </div>
         </form>
       )}
+    </>
+  );
+
+  if (isMobile) {
+    return (
+      <BottomSheet
+        ariaLabel="Switch or create branch"
+        testId="mss-branch-menu"
+        onClose={onClose}
+      >
+        {content}
+      </BottomSheet>
+    );
+  }
+
+  return (
+    <m.div
+      key="branch-menu"
+      role="dialog"
+      aria-label="Switch or create branch"
+      data-testid="mss-branch-menu"
+      variants={POPOVER_VARIANTS}
+      initial="initial"
+      animate="animate"
+      exit="exit"
+      transition={POPOVER_TRANSITION}
+      className="mss-frosted absolute left-0 top-full z-50 mt-1.5 flex max-h-[440px] w-[340px] max-w-[calc(100vw-24px)] origin-top-left flex-col overflow-y-auto rounded-xl border shadow-xl"
+      style={{
+        borderColor: "var(--mss-border)",
+        background: "var(--mss-card-bg)",
+        color: "var(--mss-ink)",
+      }}
+    >
+      {content}
     </m.div>
   );
 }

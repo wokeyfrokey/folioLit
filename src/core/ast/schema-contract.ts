@@ -67,7 +67,7 @@ export type CharacterPortraitRule = z.infer<typeof CharacterPortraitRuleSchema>;
 
 export const ProjectSchemaSchema = z.object({
   schemaVersion: z.string().default("1.0.0"),
-  targetDialogueDir: z.string().min(1),
+  targetDialogueDir: z.string(),
   maxLineLength: z.number().int().positive().default(180),
   excludedMethods: z
     .array(z.string())

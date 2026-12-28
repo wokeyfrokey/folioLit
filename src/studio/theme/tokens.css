@@ -296,3 +296,58 @@
 .react-flow__edge.mss-wire-target .react-flow__edge-path {
   stroke: var(--accent);
 }
+
+/* ==========================================================================
+ * TOUCH-NATIVE GUARDRAILS (Phones & Tablets)
+ * - 44x44px invisible socket hit-areas on touch/coarse pointers or < 768px
+ *   (keeps desktop 32x32px hitbox geometry intact with 0 perimeter overlaps).
+ * - Always-visible overflow triggers on @media (hover: none) so writers never
+ *   hit hover-only traps.
+ * - Touch Pan/Edit mode keeps nodes interactive (unlike desktop H pan lock).
+ * ========================================================================== */
+.mss-canvas-touch-pan .react-flow__node,
+.mss-canvas-touch-pan .react-flow__edge {
+  pointer-events: auto;
+}
+
+.mss-map-portal {
+  touch-action: manipulation;
+}
+
+@media (hover: none), (pointer: coarse), (max-width: 767px) {
+  .react-flow__handle,
+  .react-flow__handle.connectionindicator,
+  .mss-map-handle {
+    width: 44px !important;
+    height: 44px !important;
+  }
+
+  .react-flow__handle-left {
+    left: -12px !important;
+  }
+
+  .react-flow__handle-right {
+    right: -12px !important;
+  }
+
+  .mss-speaker-trigger {
+    min-height: 40px;
+    min-width: 36px;
+  }
+
+  .mss-touch-more-btn {
+    opacity: 1 !important;
+    pointer-events: auto !important;
+  }
+
+  .mss-hover-only-actions {
+    display: none !important;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) and (min-width: 768px) {
+  .mss-touch-more-btn {
+    display: none;
+  }
+}
+

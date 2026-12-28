@@ -154,10 +154,12 @@ export function ConnectRepoModal({
   const [ghSession, setGhSession] = useState<CookieSessionStatus | null>(null);
   const [repoSlug, setRepoSlug] = useState("wokeyfrokey/folioLit");
   const [branch, setBranch] = useState("main");
-  const [targetDir, setTargetDir] = useState("Resources/Dialogue Scripts");
+  const [targetDir, setTargetDir] = useState("");
   const [accessibleRepos, setAccessibleRepos] = useState<AccessibleRepoSummary[]>([]);
   const [repoSearch, setRepoSearch] = useState("");
   const [candidateDirs, setCandidateDirs] = useState<string[]>([]);
+  const [scanningDirs, setScanningDirs] = useState(false);
+  const scanSeqRef = useRef(0);
   const [errorInfo, setErrorInfo] = useState<FormattedAuthError | null>(null);
   const [loading, setLoading] = useState(false);
   // — Live Pull Activity Console state (initial connect + retries) —
@@ -240,18 +242,26 @@ export function ConnectRepoModal({
         const dialect = driverRegistry.getActiveDialect();
 
         if (pulled.files.length === 0) {
+          const branchLabel = rawBranch.trim() || "main";
+          const dirLabel = rawDir.trim();
+          const detail = dirLabel
+            ? `No .dialogue scripts found under “${dirLabel}” or anywhere else on branch “${branchLabel}”.`
+            : `No .dialogue scripts found anywhere on branch “${branchLabel}”.`;
           pushPullEvent({
             step: "error",
-            message: `No .dialogue scripts found under “${rawDir.trim()}”.`,
+            message: detail,
           });
           setPullPhase("error");
           setErrorInfo({
             kind: "404",
-            message: `No .dialogue scripts found under Dialogue Folder "${rawDir.trim()}". Check the Dialogue Folder path.`,
+            message: `${detail} Verify the repository and branch contain .dialogue files.`,
           });
           setLoading(false);
           return;
         }
+
+        // Reflect the actual resolved/auto-detected directory in the modal input.
+        setTargetDir(pulled.targetDialogueDir);
 
         pushPullEvent({
           step: "parse",
@@ -319,7 +329,7 @@ export function ConnectRepoModal({
     const inviteDir = searchParams.get("dir");
     if (inviteRepo) setRepoSlug(normalizeRepoSlug(inviteRepo));
     if (inviteBranch) setBranch(inviteBranch);
-    if (inviteDir) setTargetDir(inviteDir);
+    if (inviteDir !== null) setTargetDir(inviteDir);
 
     // The OAuth handoff is consumed once per mount (see `consumeOAuthHandoff`).
     // Re-reading and clearing the hash inside this effect would be destructive:
@@ -376,7 +386,7 @@ export function ConnectRepoModal({
         void connectAndHydrate(
           inviteRepo,
           searchParams.get("branch") ?? "main",
-          searchParams.get("dir") ?? "Resources/Dialogue Scripts",
+          searchParams.get("dir") ?? "",
           ""
         );
       }
@@ -468,33 +478,59 @@ export function ConnectRepoModal({
     setStep(2);
   };
 
-  const handleSelectRepo = async (repoItem: AccessibleRepoSummary) => {
-    setRepoSlug(repoItem.fullName);
-    setBranch(repoItem.defaultBranch || "main");
-    setErrorInfo(null);
-
-    const [owner, repo] = repoItem.fullName.split("/");
-    if (!owner || !repo) return;
-    try {
-      const repoDriver = driverRegistry.getActiveRepository();
-      const session = await repoDriver.connect({
-        owner,
-        repo,
-        branch: repoItem.defaultBranch || "main",
-        token: token.trim(),
-      });
-      const dirs = await repoDriver.listCandidateFolders(session);
-      setCandidateDirs(dirs);
-      const preferred =
-        dirs.find((d) => d === "Resources/Dialogue Scripts") ??
-        dirs.find((d) => d.toLowerCase().includes("dialogue")) ??
-        dirs[0];
-      if (preferred) {
-        setTargetDir(preferred);
+  /**
+   * Scans the chosen repo/branch for `.dialogue` files and pre-fills the best
+   * detected root (e.g. `src/data/dialogue`, `Resources/Dialogue Scripts`, etc.).
+   * Guarded by `scanSeqRef` so switching repos rapidly never lets an older scan
+   * overwrite the newer repository's folder.
+   */
+  const scanCandidateFolders = useCallback(
+    async (rawRepo: string, rawBranch: string, resetExisting = false) => {
+      const normalized = normalizeRepoSlug(rawRepo);
+      const [owner, repo] = normalized.split("/");
+      if (!owner || !repo) return;
+      const seq = ++scanSeqRef.current;
+      if (resetExisting) {
+        setTargetDir("");
+        setCandidateDirs([]);
       }
-    } catch {
-      // Non-fatal: writer can still adjust folder manually
-    }
+      setScanningDirs(true);
+      try {
+        const repoDriver = driverRegistry.getActiveRepository();
+        const session = await repoDriver.connect({
+          owner: owner.trim(),
+          repo: repo.trim(),
+          branch: rawBranch.trim() || "main",
+          token: token.trim(),
+        });
+        const dirs = await repoDriver.listCandidateFolders(session);
+        if (seq !== scanSeqRef.current) return;
+        setCandidateDirs(dirs);
+        if (dirs.length > 0) {
+          setTargetDir((prev) => {
+            if (resetExisting || prev.trim() === "" || !dirs.includes(prev.trim())) {
+              return dirs[0]!;
+            }
+            return prev;
+          });
+        }
+      } catch {
+        // Non-fatal: writer can leave blank for pull-time auto-detection or type manually.
+      } finally {
+        if (seq === scanSeqRef.current) {
+          setScanningDirs(false);
+        }
+      }
+    },
+    [token]
+  );
+
+  const handleSelectRepo = async (repoItem: AccessibleRepoSummary) => {
+    const nextBranch = repoItem.defaultBranch || "main";
+    setRepoSlug(repoItem.fullName);
+    setBranch(nextBranch);
+    setErrorInfo(null);
+    await scanCandidateFolders(repoItem.fullName, nextBranch, true);
   };
 
   const handleConnect = async (e: React.FormEvent) => {
@@ -774,7 +810,11 @@ export function ConnectRepoModal({
                 type="text"
                 value={repoSlug}
                 onChange={(e) => setRepoSlug(e.target.value)}
-                onBlur={() => setRepoSlug((prev) => normalizeRepoSlug(prev))}
+                onBlur={() => {
+                  const normalized = normalizeRepoSlug(repoSlug);
+                  setRepoSlug(normalized);
+                  void scanCandidateFolders(normalized, branch, false);
+                }}
                 className="min-h-[40px] w-full rounded-lg border px-3 py-2 text-sm"
                 style={{
                   background: "var(--mss-canvas-bg)",
@@ -796,6 +836,9 @@ export function ConnectRepoModal({
                   type="text"
                   value={branch}
                   onChange={(e) => setBranch(e.target.value)}
+                  onBlur={() => {
+                    void scanCandidateFolders(repoSlug, branch, false);
+                  }}
                   className="min-h-[40px] w-full rounded-lg border px-3 py-2 text-sm"
                   style={{
                     background: "var(--mss-canvas-bg)",
@@ -804,17 +847,26 @@ export function ConnectRepoModal({
                 />
               </div>
               <div>
-                <label
-                  htmlFor="mss-dir-input"
-                  className="mb-1 block text-xs font-medium"
-                >
-                  Dialogue Folder
-                </label>
+                <div className="mb-1 flex items-center justify-between gap-1">
+                  <label
+                    htmlFor="mss-dir-input"
+                    className="block text-xs font-medium"
+                  >
+                    Dialogue Folder
+                  </label>
+                  <span
+                    className="text-[10px]"
+                    style={{ color: "var(--mss-ink-muted)" }}
+                  >
+                    {scanningDirs ? "Scanning…" : "Optional · auto-detect"}
+                  </span>
+                </div>
                 <input
                   id="mss-dir-input"
                   type="text"
                   list="mss-candidate-dirs"
                   value={targetDir}
+                  placeholder="Auto-detect (e.g. src/data/dialogue)"
                   onChange={(e) => setTargetDir(e.target.value)}
                   className="min-h-[40px] w-full rounded-lg border px-3 py-2 text-sm"
                   style={{
@@ -826,12 +878,45 @@ export function ConnectRepoModal({
                 {candidateDirs.length > 0 && (
                   <datalist id="mss-candidate-dirs">
                     {candidateDirs.map((d) => (
-                      <option key={d} value={d} />
+                      <option key={d || "/"} value={d} />
                     ))}
                   </datalist>
                 )}
               </div>
             </div>
+            {candidateDirs.length > 0 && (
+              <div
+                data-testid="mss-detected-dirs"
+                className="flex flex-wrap items-center gap-1.5 text-[11px]"
+              >
+                <span style={{ color: "var(--mss-ink-muted)" }}>Detected:</span>
+                {candidateDirs.slice(0, 5).map((dir) => {
+                  const active = targetDir.trim() === dir;
+                  return (
+                    <button
+                      key={dir || "__root__"}
+                      type="button"
+                      onClick={() => setTargetDir(dir)}
+                      className="mss-pill border px-2 py-0.5 font-mono text-[11px]"
+                      style={
+                        active
+                          ? {
+                              borderColor: "var(--mss-cta)",
+                              background: "var(--accent-soft)",
+                              color: "var(--mss-cta)",
+                            }
+                          : {
+                              borderColor: "var(--mss-border)",
+                              color: "var(--mss-ink)",
+                            }
+                      }
+                    >
+                      {dir || "/ (repo root)"}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {errorInfo && (
               <div

@@ -7,6 +7,8 @@ import {
   SPRING_TACTILE,
   TAP_DETENT,
 } from "../../ui/motion-tokens";
+import { BottomSheet } from "../../ui/BottomSheet";
+import { useViewportMode } from "../../hooks/useViewportMode";
 import {
   buildCallExpression,
   buildParamEditor,
@@ -51,6 +53,7 @@ export function FunctionParamConfigurator({
   onConfirm,
   onCancel,
 }: FunctionParamConfiguratorProps) {
+  const { isMobile } = useViewportMode();
   const drafts = useMemo<DraftParam[]>(
     () =>
       fn.params.map((param, index) => {
@@ -86,45 +89,32 @@ export function FunctionParamConfigurator({
     params.map((p) => serializeParamValue(p.type, p.value))
   );
 
-  return (
-    <m.div
-      data-testid="mss-param-configurator"
-      variants={POPOVER_VARIANTS}
-      initial="initial"
-      animate="animate"
-      exit="exit"
-      transition={POPOVER_TRANSITION}
-      className="mss-frosted absolute z-40 w-[320px] rounded-xl border p-3 text-xs shadow-2xl"
-      style={{
-        ...(position ?? { left: "50%", top: 96 }),
-        background: "var(--mss-card-bg)",
-        borderColor: "var(--mss-border)",
-        color: "var(--mss-ink)",
-      }}
-      onMouseDown={(e) => e.stopPropagation()}
-    >
-      <div className="mb-2 flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="truncate font-mono text-[11px] font-semibold">
-            {fn.singleton}.{fn.name}()
-          </div>
-          {fn.docComment && (
-            <div className="truncate opacity-60" title={fn.docComment}>
-              {fn.docComment}
+  const body = (
+    <>
+      {!isMobile && (
+        <div className="mb-2 flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="truncate font-mono text-[11px] font-semibold">
+              {fn.singleton}.{fn.name}()
             </div>
-          )}
+            {fn.docComment && (
+              <div className="truncate opacity-60" title={fn.docComment}>
+                {fn.docComment}
+              </div>
+            )}
+          </div>
+          <m.button
+            type="button"
+            aria-label="Cancel function parameters"
+            onClick={onCancel}
+            whileTap={TAP_DETENT}
+            transition={SPRING_TACTILE}
+            className="shrink-0 rounded px-1 font-bold opacity-60 hover:opacity-100"
+          >
+            ×
+          </m.button>
         </div>
-        <m.button
-          type="button"
-          aria-label="Cancel function parameters"
-          onClick={onCancel}
-          whileTap={TAP_DETENT}
-          transition={SPRING_TACTILE}
-          className="shrink-0 rounded px-1 font-bold opacity-60 hover:opacity-100"
-        >
-          ×
-        </m.button>
-      </div>
+      )}
 
       {params.length === 0 && (
         <p className="opacity-60">Takes no arguments.</p>
@@ -257,12 +247,67 @@ export function FunctionParamConfigurator({
           onClick={() => onConfirm(callExpression)}
           whileTap={TAP_DETENT}
           transition={SPRING_TACTILE}
-          className="mss-pill px-3 py-1 font-semibold"
+          className="mss-pill px-3 py-1.5 font-semibold"
           style={{ background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }}
         >
           Insert do line
         </m.button>
       </div>
+    </>
+  );
+
+  if (isMobile) {
+    return (
+      <BottomSheet
+        ariaLabel={`Configure ${fn.singleton}.${fn.name} parameters`}
+        onClose={onCancel}
+        testId="mss-param-configurator"
+      >
+        <div className="space-y-2 p-3 text-xs">
+          <div className="mb-1 flex items-center justify-between gap-2 border-b pb-2" style={{ borderColor: "var(--mss-border)" }}>
+            <div className="min-w-0">
+              <div className="truncate font-mono text-xs font-semibold">
+                {fn.singleton}.{fn.name}()
+              </div>
+              {fn.docComment && (
+                <div className="truncate text-[11px] opacity-60" title={fn.docComment}>
+                  {fn.docComment}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              aria-label="Cancel function parameters"
+              onClick={onCancel}
+              className="shrink-0 rounded px-2 py-1 text-xs font-semibold opacity-70"
+            >
+              Close
+            </button>
+          </div>
+          {body}
+        </div>
+      </BottomSheet>
+    );
+  }
+
+  return (
+    <m.div
+      data-testid="mss-param-configurator"
+      variants={POPOVER_VARIANTS}
+      initial="initial"
+      animate="animate"
+      exit="exit"
+      transition={POPOVER_TRANSITION}
+      className="mss-frosted absolute z-40 w-[320px] rounded-xl border p-3 text-xs shadow-2xl"
+      style={{
+        ...(position ?? { left: "50%", top: 96 }),
+        background: "var(--mss-card-bg)",
+        borderColor: "var(--mss-border)",
+        color: "var(--mss-ink)",
+      }}
+      onMouseDown={(e) => e.stopPropagation()}
+    >
+      {body}
     </m.div>
   );
 }

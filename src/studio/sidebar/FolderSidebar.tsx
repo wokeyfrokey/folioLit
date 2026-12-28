@@ -15,9 +15,12 @@ import {
   type CharacterRegistryFile,
 } from "@core/characters";
 import { SidebarConfirmDialog } from "./SidebarConfirmDialog";
+import { useViewportMode } from "../hooks/useViewportMode";
+import { BottomSheet } from "../ui/BottomSheet";
 
 export interface FolderSidebarProps {
   isOpen: boolean;
+  onClose?: () => void;
   folders: readonly ScriptFolder[];
   files: Record<string, ScriptFileAST>;
   /** Needed for folder delete-impact counts; folders live on the project. */
@@ -70,8 +73,15 @@ type ConfirmState =
   | { kind: "map"; path: string; title: string; nodes: number }
   | null;
 
+type RowActionSheetState =
+  | { kind: "file"; file: ScriptFileAST }
+  | { kind: "folder"; folder: ScriptFolder }
+  | { kind: "cast"; id: string; name: string; usages: number }
+  | null;
+
 export function FolderSidebar({
   isOpen,
+  onClose,
   folders,
   files,
   project,
@@ -97,6 +107,10 @@ export function FolderSidebar({
   onDeleteMap,
   folderFocus,
 }: FolderSidebarProps) {
+  const { isMobile, isTablet } = useViewportMode();
+  const isDrawer = isMobile || isTablet;
+  const [mobileSegment, setMobileSegment] = useState<"files" | "cast">("files");
+  const [rowActionSheet, setRowActionSheet] = useState<RowActionSheetState>(null);
   const [search, setSearch] = useState("");
   const [showApiModal, setShowApiModal] = useState(false);
   const [renamingFileId, setRenamingFileId] = useState<string | null>(null);
@@ -287,19 +301,106 @@ export function FolderSidebar({
     setRenameError(null);
   };
 
+  const handlePickFile = (fileId: string) => {
+    onSelectFile(fileId);
+    if (isDrawer) onClose?.();
+  };
+
+  const handlePickMap = (path: string) => {
+    onOpenMap?.(path);
+    if (isDrawer) onClose?.();
+  };
+
   if (!isOpen) {
     return null;
   }
 
   return (
+    <>
+      {isDrawer && (
+        <div
+          data-testid="mss-sidebar-backdrop"
+          onClick={() => onClose?.()}
+          className="fixed inset-0 z-30"
+          style={{ background: "rgba(15, 23, 42, 0.42)", backdropFilter: "blur(2px)" }}
+        />
+      )}
     <aside
-      className="fixed inset-y-0 left-0 z-40 flex h-full w-[240px] shrink-0 flex-col border-r shadow-xl md:static md:z-auto md:shadow-none"
+      data-testid="mss-folder-sidebar"
+      data-drawer={isDrawer ? "true" : "false"}
+      className={
+        isMobile
+          ? "fixed inset-y-0 left-0 z-40 flex h-[100dvh] w-[min(86vw,320px)] shrink-0 flex-col border-r shadow-2xl"
+          : isTablet
+            ? "fixed inset-y-0 left-0 z-40 flex h-[100dvh] w-[280px] shrink-0 flex-col border-r shadow-2xl"
+            : "static z-auto flex h-full w-[240px] shrink-0 flex-col border-r shadow-none"
+      }
       style={{
         background: "var(--mss-card-bg)",
         borderColor: "var(--mss-pane-divider)",
         color: "var(--mss-ink)",
       }}
     >
+      {isDrawer && (
+        <div
+          className="flex items-center justify-between gap-2 border-b px-3 py-2"
+          style={{ borderColor: "var(--mss-border)" }}
+        >
+          <span className="text-xs font-semibold">Workspace</span>
+          <button
+            type="button"
+            aria-label="Close sidebar"
+            data-testid="mss-sidebar-close"
+            onClick={() => onClose?.()}
+            className="flex h-8 w-8 items-center justify-center rounded-lg border text-sm"
+            style={{ borderColor: "var(--mss-border)" }}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      {isMobile && (
+        <div
+          className="grid grid-cols-2 gap-1 border-b p-2"
+          style={{ borderColor: "var(--mss-border)" }}
+          role="tablist"
+          aria-label="Sidebar sections"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileSegment === "files"}
+            data-testid="mss-sidebar-segment-files"
+            onClick={() => setMobileSegment("files")}
+            className="mss-pill min-h-[38px] text-xs font-semibold"
+            style={
+              mobileSegment === "files"
+                ? { background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }
+                : { color: "var(--mss-ink-muted)" }
+            }
+          >
+            Files
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileSegment === "cast"}
+            data-testid="mss-sidebar-segment-cast"
+            onClick={() => setMobileSegment("cast")}
+            className="mss-pill min-h-[38px] text-xs font-semibold"
+            style={
+              mobileSegment === "cast"
+                ? { background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }
+                : { color: "var(--mss-ink-muted)" }
+            }
+          >
+            Cast ({castFile.characters.length})
+          </button>
+        </div>
+      )}
+
+      {(!isMobile || mobileSegment === "files") && (
       <div className="border-b p-2.5" style={{ borderColor: "var(--mss-border)" }}>
         <input
           type="search"
@@ -383,7 +484,9 @@ export function FolderSidebar({
           </div>
         )}
       </div>
+      )}
 
+      {(!isMobile || mobileSegment === "files") && (
       <div
         ref={folderListRef}
         className="flex-1 overflow-y-auto p-2 space-y-2"
@@ -455,35 +558,48 @@ export function FolderSidebar({
                   </button>
                   {!isDefault && (
                     <>
+                      <span className="mss-hover-only-actions flex items-center gap-1">
+                        <button
+                          type="button"
+                          title="Rename Folder"
+                          aria-label={`Rename folder ${folder.name}`}
+                          onClick={() => {
+                            const next = globalThis.prompt?.("Rename folder:", folder.name);
+                            if (next) onRenameFolder(folder.id, next);
+                          }}
+                          className="rounded px-1 text-[10px] hover:opacity-75"
+                        >
+                          ✎
+                        </button>
+                        <button
+                          type="button"
+                          title="Delete Folder"
+                          aria-label={`Delete folder ${folder.name}`}
+                          data-testid="mss-folder-delete-btn"
+                          onClick={() => {
+                            const impact = folderDeleteImpact(project, folder.id);
+                            setConfirm({
+                              kind: "folder",
+                              folderId: folder.id,
+                              folderName: folder.name,
+                              fileCount: impact.fileCount,
+                            });
+                          }}
+                          className="rounded px-1 text-[10px] text-rose-500 hover:opacity-75"
+                        >
+                          🗑
+                        </button>
+                      </span>
                       <button
                         type="button"
-                        title="Rename Folder"
-                        aria-label={`Rename folder ${folder.name}`}
-                        onClick={() => {
-                          const next = globalThis.prompt?.("Rename folder:", folder.name);
-                          if (next) onRenameFolder(folder.id, next);
-                        }}
-                        className="rounded px-1 text-[10px] hover:opacity-75"
+                        title={`Actions for ${folder.name}`}
+                        aria-label={`Actions for folder ${folder.name}`}
+                        data-testid="mss-folder-more-btn"
+                        onClick={() => setRowActionSheet({ kind: "folder", folder })}
+                        className="mss-touch-more-btn flex h-8 w-8 items-center justify-center rounded-md text-sm font-bold"
+                        style={{ color: "var(--mss-ink-muted)" }}
                       >
-                        ✎
-                      </button>
-                      <button
-                        type="button"
-                        title="Delete Folder"
-                        aria-label={`Delete folder ${folder.name}`}
-                        data-testid="mss-folder-delete-btn"
-                        onClick={() => {
-                          const impact = folderDeleteImpact(project, folder.id);
-                          setConfirm({
-                            kind: "folder",
-                            folderId: folder.id,
-                            folderName: folder.name,
-                            fileCount: impact.fileCount,
-                          });
-                        }}
-                        className="rounded px-1 text-[10px] text-rose-500 hover:opacity-75"
-                      >
-                        🗑
+                        ⋯
                       </button>
                     </>
                   )}
@@ -573,8 +689,8 @@ export function FolderSidebar({
                                 })
                               );
                             }}
-                            onClick={() => onSelectFile(file.fileId)}
-                            className="flex min-w-0 items-center gap-1 rounded-md px-2 py-1 text-left"
+                            onClick={() => handlePickFile(file.fileId)}
+                            className="flex min-h-[36px] min-w-0 flex-1 items-center gap-1 rounded-md px-2 py-1 text-left sm:min-h-0"
                             style={
                               isActive
                                 ? { fontWeight: 600, color: "inherit" }
@@ -603,7 +719,7 @@ export function FolderSidebar({
                               </span>
                             )}
                           </button>
-                          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                          <div className="mss-hover-only-actions flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
                             <button
                               type="button"
                               title="Rename File"
@@ -632,6 +748,17 @@ export function FolderSidebar({
                               🗑
                             </button>
                           </div>
+                          <button
+                            type="button"
+                            title={`Actions for ${file.fileName}`}
+                            aria-label={`More actions for ${file.fileName}`}
+                            data-testid="mss-file-more-btn"
+                            onClick={() => setRowActionSheet({ kind: "file", file })}
+                            className="mss-touch-more-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-sm font-bold"
+                            style={{ color: "var(--mss-ink-muted)" }}
+                          >
+                            ⋯
+                          </button>
                         </>
                       )}
                     </div>
@@ -642,9 +769,15 @@ export function FolderSidebar({
           );
         })}
       </div>
+      )}
 
       {/* Characters: workspace-wide speaker cast, stored in `characters.foliocast`. */}
-      <div className="border-t" style={{ borderColor: "var(--mss-border)" }}>
+      {(!isMobile || mobileSegment === "cast") && (
+      <div
+        className={isMobile ? "flex flex-1 flex-col overflow-y-auto pt-2" : "border-t"}
+        style={{ borderColor: "var(--mss-border)" }}
+      >
+        {!isMobile && (
         <button
           type="button"
           aria-expanded={castOpen}
@@ -671,7 +804,8 @@ export function FolderSidebar({
             {castFile.characters.length}
           </span>
         </button>
-        {castOpen && (
+        )}
+        {(castOpen || isMobile) && (
           <div className="px-3 pb-2">
             <div className="flex gap-1.5">
               <input
@@ -715,7 +849,7 @@ export function FolderSidebar({
                 {castError}
               </p>
             )}
-            <ul className="mt-1.5 space-y-0.5">
+            <ul data-testid="mss-cast-list" className="mt-1.5 space-y-0.5">
               {castFile.characters.length === 0 && (
                 <li className="py-1 text-[10px]" style={{ color: "var(--mss-ink-muted)" }}>
                   No cast yet — recurring speakers added here land in
@@ -769,7 +903,7 @@ export function FolderSidebar({
                             {usages}×
                           </span>
                         )}
-                        <span className="ml-auto flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/cast:opacity-100 group-focus-within/cast:opacity-100">
+                        <span className="mss-hover-only-actions ml-auto flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/cast:opacity-100 group-focus-within/cast:opacity-100">
                           <button
                             type="button"
                             title="Rename character"
@@ -803,6 +937,24 @@ export function FolderSidebar({
                             🗑
                           </button>
                         </span>
+                        <button
+                          type="button"
+                          title={`Actions for ${c.name}`}
+                          aria-label={`More actions for ${c.name}`}
+                          data-testid="mss-cast-more-btn"
+                          onClick={() =>
+                            setRowActionSheet({
+                              kind: "cast",
+                              id: c.id,
+                              name: c.name,
+                              usages,
+                            })
+                          }
+                          className="mss-touch-more-btn ml-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-sm font-bold"
+                          style={{ color: "var(--mss-ink-muted)" }}
+                        >
+                          ⋯
+                        </button>
                       </>
                     )}
                   </li>
@@ -812,9 +964,11 @@ export function FolderSidebar({
           </div>
         )}
       </div>
+      )}
 
       {/* Story Maps: `.foliomap` planning canvases (v3.0.0). */}
-      {(folioMaps && folioMaps.length > 0) || onCreateMap ? (
+      {(!isMobile || mobileSegment === "files") &&
+      ((folioMaps && folioMaps.length > 0) || onCreateMap) ? (
         <div className="border-t" style={{ borderColor: "var(--mss-border)" }}>
           <button
             type="button"
@@ -846,7 +1000,7 @@ export function FolderSidebar({
                     <button
                       type="button"
                       data-testid="mss-map-open"
-                      onClick={() => onOpenMap?.(m.path)}
+                      onClick={() => handlePickMap(m.path)}
                       className="min-w-0 flex-1 truncate text-left font-medium"
                       title={`${m.path}${m.dirty ? " (unsynced changes)" : ""}`}
                     >
@@ -1214,6 +1368,89 @@ export function FolderSidebar({
           }}
         />
       )}
+
+      {rowActionSheet && (
+        <BottomSheet
+          ariaLabel={
+            rowActionSheet.kind === "file"
+              ? `Actions for ${rowActionSheet.file.fileName}`
+              : rowActionSheet.kind === "folder"
+                ? `Actions for folder ${rowActionSheet.folder.name}`
+                : `Actions for ${rowActionSheet.name}`
+          }
+          testId="mss-row-action-sheet"
+          onClose={() => setRowActionSheet(null)}
+        >
+          <div className="flex flex-col gap-2 p-4 text-sm">
+            <div className="truncate pb-1 text-xs font-semibold" style={{ color: "var(--mss-ink-muted)" }}>
+              {rowActionSheet.kind === "file"
+                ? rowActionSheet.file.fileName
+                : rowActionSheet.kind === "folder"
+                  ? rowActionSheet.folder.name
+                  : rowActionSheet.name}
+            </div>
+            <button
+              type="button"
+              data-testid="mss-action-sheet-rename"
+              onClick={() => {
+                const target = rowActionSheet;
+                setRowActionSheet(null);
+                if (target.kind === "file") {
+                  startRename(target.file);
+                } else if (target.kind === "folder") {
+                  const next = globalThis.prompt?.(
+                    "Rename folder:",
+                    target.folder.name
+                  );
+                  if (next) onRenameFolder(target.folder.id, next);
+                } else {
+                  setCastRenamingId(target.id);
+                  setCastRenameValue(target.name);
+                  setCastError(null);
+                }
+              }}
+              className="flex min-h-[44px] w-full items-center gap-2 rounded-xl border px-3.5 py-2 text-left font-medium"
+              style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink)" }}
+            >
+              ✎ Rename
+            </button>
+            <button
+              type="button"
+              data-testid="mss-action-sheet-delete"
+              onClick={() => {
+                const target = rowActionSheet;
+                setRowActionSheet(null);
+                if (target.kind === "file") {
+                  setConfirm({
+                    kind: "file",
+                    fileId: target.file.fileId,
+                    fileName: target.file.fileName,
+                  });
+                } else if (target.kind === "folder") {
+                  const impact = folderDeleteImpact(project, target.folder.id);
+                  setConfirm({
+                    kind: "folder",
+                    folderId: target.folder.id,
+                    folderName: target.folder.name,
+                    fileCount: impact.fileCount,
+                  });
+                } else {
+                  setConfirm({
+                    kind: "cast",
+                    id: target.id,
+                    name: target.name,
+                    usages: target.usages,
+                  });
+                }
+              }}
+              className="flex min-h-[44px] w-full items-center gap-2 rounded-xl border border-rose-300 px-3.5 py-2 text-left font-semibold text-rose-600"
+            >
+              🗑 Delete
+            </button>
+          </div>
+        </BottomSheet>
+      )}
     </aside>
+    </>
   );
 }

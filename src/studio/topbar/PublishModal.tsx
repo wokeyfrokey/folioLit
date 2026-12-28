@@ -31,6 +31,7 @@ import { sanitizeBranchName } from "../utils/branch-name";
 
 import { findDanglingPortals } from "@core/beat-mutations";
 import type { MergeConflict } from "@core/merge/three-way-cst-merge";
+import { formatGitHubSyncError } from "../utils/github-error-copy";
 
 export interface PublishModalProps {
   isOpen: boolean;
@@ -280,37 +281,18 @@ export function PublishModal({
     [createNewBranch, session]
   );
 
-  const fail = (err: unknown) => {
-    if (isAuthExpiredError(err)) {
+  const fail = (err: unknown, action: "push" | "merge" = "push") => {
+    const formatted = formatGitHubSyncError(err, action);
+    if (formatted.category === "auth_expired") {
       setIsConflictError(false);
-      setErrorMsg(
-        "GitHub session expired · nothing was pushed. Your drafts are safe in the studio."
-      );
+      setErrorMsg(formatted.message);
       onAuthExpired?.();
       return;
     }
-    const conflict = isMergeConflictError(err);
-    const raw = describeError(err);
-    // Stale base / rejected ref update: the remote moved while we were writing.
-    if (
-      /not a fast.?forward|stale info|reference.*(behind|changed)|has new commits/i.test(
-        raw
-      )
-    ) {
-      setIsConflictError(false);
-      setErrorMsg(
-        `The remote branch has newer commits, so this push was rejected — ` +
-          `nothing was overwritten. Click “Pull latest” in the top bar first, ` +
-          `review the incoming changes, then push again.`
-      );
-      return;
-    }
-    setIsConflictError(conflict);
-    setErrorMsg(
-      conflict
-        ? `Merge conflict · ${raw}`
-        : raw
+    setIsConflictError(
+      formatted.category === "merge_conflict" || isMergeConflictError(err)
     );
+    setErrorMsg(formatted.message);
   };
 
   const handlePush = async () => {
@@ -496,6 +478,9 @@ export function PublishModal({
 
   const activeWorkflow = workflow;
 
+  const isMobileViewport =
+    typeof window !== "undefined" ? window.innerWidth < 768 : false;
+
   return (
     <AnimatePresence>
       {isOpen && (
@@ -505,23 +490,49 @@ export function PublishModal({
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.16 }}
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className={`fixed inset-0 z-50 flex ${
+        isMobileViewport
+          ? "items-end justify-center p-0"
+          : "items-center justify-center p-4"
+      }`}
       style={{ background: "rgba(15, 23, 42, 0.45)", backdropFilter: "blur(6px)" }}
     >
       <m.div
         key="publish-modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Publish to GitHub"
+        data-testid="mss-publish-modal"
+        data-sheet={isMobileViewport ? "mobile" : "modal"}
         variants={MODAL_VARIANTS}
         initial="initial"
         animate="animate"
         exit="exit"
         transition={MODAL_TRANSITION}
-        className="w-full max-w-2xl rounded-2xl border p-6 shadow-2xl space-y-4"
+        onMouseDown={(e) => e.stopPropagation()}
+        className={
+          isMobileViewport
+            ? "max-h-[82dvh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border-t p-4 pb-6 shadow-2xl space-y-4"
+            : "max-h-[90dvh] w-full max-w-2xl overflow-y-auto rounded-2xl border p-6 shadow-2xl space-y-4"
+        }
         style={{
           background: "var(--mss-card-bg)",
           borderColor: "var(--mss-border)",
           color: "var(--mss-ink)",
         }}
       >
+        {isMobileViewport && (
+          <div className="flex justify-center pb-1">
+            <span
+              aria-hidden
+              className="h-1 w-10 rounded-full opacity-40"
+              style={{ background: "var(--mss-ink-muted)" }}
+            />
+          </div>
+        )}
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-base font-semibold">Publish to GitHub</h2>

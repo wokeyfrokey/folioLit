@@ -1,8 +1,29 @@
 import { z } from "zod";
+import { withScriptRef } from "../folionote";
+import {
+  dropRefsInFolioMap,
+  renameRefInFolioMap,
+  type FolioMapDocument,
+} from "../foliomap";
 import type { NarrativeProjectAST, ScriptFileAST } from "./narrative-ast";
 
 export const DEFAULT_FOLDER_ID = "__default__" as const;
 export const DEFAULT_FOLDER_NAME = "Default" as const;
+
+function mapProjectFolioMaps(
+  maps: Record<string, FolioMapDocument> | undefined,
+  transform: (doc: FolioMapDocument) => FolioMapDocument
+): Record<string, FolioMapDocument> | undefined {
+  if (!maps || Object.keys(maps).length === 0) return maps;
+  let changed = false;
+  const next: Record<string, FolioMapDocument> = {};
+  for (const [path, doc] of Object.entries(maps)) {
+    const updated = transform(doc);
+    if (updated !== doc) changed = true;
+    next[path] = updated;
+  }
+  return changed ? next : maps;
+}
 
 export const ScriptFolderSchema = z.object({
   id: z.string().min(1),
@@ -298,6 +319,7 @@ export function renameCustomFolder(
   newName: string
 ): NarrativeProjectAST {
   const ensured = ensureDefaultFolder(project);
+  const previousFolder = ensured.folders.find((f) => f.id === folderId);
   const updatedFolders = renameFolder(ensured.folders, folderId, newName);
   const renamedFolder = updatedFolders.find((f) => f.id === folderId);
   if (!renamedFolder) {
@@ -315,6 +337,9 @@ export function renameCustomFolder(
       updatedFiles[fileId] = {
         ...file,
         repoPath: nextPath,
+        ...(file.folioNotes
+          ? { folioNotes: withScriptRef(file.folioNotes, nextPath) }
+          : {}),
         // Folder rename moved the file's remote location: track the origin so
         // the next push renames on GitHub instead of duplicating.
         renamedFromPath:
@@ -327,10 +352,25 @@ export function renameCustomFolder(
     }
   }
 
+  const oldFolderPath = previousFolder
+    ? resolveFolderRepoPath(ensured.targetDialogueDir, previousFolder)
+    : null;
+  const newFolderPath = resolveFolderRepoPath(
+    ensured.targetDialogueDir,
+    renamedFolder
+  );
+  const folioMaps =
+    oldFolderPath && oldFolderPath !== newFolderPath
+      ? mapProjectFolioMaps(ensured.folioMaps, (doc) =>
+          renameRefInFolioMap(doc, oldFolderPath, newFolderPath, renamedFolder.slug)
+        )
+      : ensured.folioMaps;
+
   return {
     ...ensured,
     folders: updatedFolders,
     files: updatedFiles,
+    ...(folioMaps !== undefined ? { folioMaps } : {}),
   };
 }
 
@@ -348,9 +388,11 @@ export function deleteCustomFolder(
   mode: "move-to-default" | "delete-files" = "move-to-default"
 ): NarrativeProjectAST {
   const ensured = ensureDefaultFolder(project);
+  const deletedFolder = ensured.folders.find((f) => f.id === folderId);
   const updatedFolders = deleteFolder(ensured.folders, folderId);
   const defaultFolder = updatedFolders[0] ?? createDefaultFolder();
 
+  const movedPaths: Array<{ oldPath: string; newPath: string; fileName: string }> = [];
   const updatedFiles: Record<string, ScriptFileAST> = {};
   for (const [fileId, file] of Object.entries(ensured.files)) {
     if (file.folderId === folderId) {
@@ -360,10 +402,20 @@ export function deleteCustomFolder(
           defaultFolder,
           file.fileName
         );
+        if (nextPath !== file.repoPath) {
+          movedPaths.push({
+            oldPath: file.repoPath,
+            newPath: nextPath,
+            fileName: file.fileName,
+          });
+        }
         updatedFiles[fileId] = {
           ...file,
           folderId: DEFAULT_FOLDER_ID,
           repoPath: nextPath,
+          ...(file.folioNotes
+            ? { folioNotes: withScriptRef(file.folioNotes, nextPath) }
+            : {}),
           renamedFromPath:
             nextPath !== file.repoPath ? file.renamedFromPath ?? file.repoPath : file.renamedFromPath,
         };
@@ -377,10 +429,39 @@ export function deleteCustomFolder(
     }
   }
 
+  let folioMaps = ensured.folioMaps;
+  if (deletedFolder && folioMaps && Object.keys(folioMaps).length > 0) {
+    const deadFolderPath = resolveFolderRepoPath(
+      ensured.targetDialogueDir,
+      deletedFolder
+    );
+    if (mode === "delete-files") {
+      folioMaps = mapProjectFolioMaps(folioMaps, (doc) =>
+        dropRefsInFolioMap(doc, deadFolderPath, true)
+      );
+    } else {
+      // Move-to-default: rewire each moved script portal to its new default
+      // path first, then drop only the deleted folder portal itself.
+      folioMaps = mapProjectFolioMaps(folioMaps, (doc) => {
+        let next = doc;
+        for (const moved of movedPaths) {
+          next = renameRefInFolioMap(
+            next,
+            moved.oldPath,
+            moved.newPath,
+            moved.fileName
+          );
+        }
+        return dropRefsInFolioMap(next, deadFolderPath, false);
+      });
+    }
+  }
+
   return {
     ...ensured,
     folders: updatedFolders,
     files: updatedFiles,
+    ...(folioMaps !== undefined ? { folioMaps } : {}),
   };
 }
 
@@ -402,14 +483,18 @@ export function moveFileToFolder(
     throw new FolderValidationError(`Folder "${targetFolderId}" not found.`);
   }
 
+  const nextPath = resolveScriptFileRepoPath(
+    ensured.targetDialogueDir,
+    targetFolder,
+    file.fileName
+  );
   const updatedFile: ScriptFileAST = {
     ...file,
     folderId: targetFolder.id,
-    repoPath: resolveScriptFileRepoPath(
-      ensured.targetDialogueDir,
-      targetFolder,
-      file.fileName
-    ),
+    repoPath: nextPath,
+    ...(file.folioNotes
+      ? { folioNotes: withScriptRef(file.folioNotes, nextPath) }
+      : {}),
   };
   if (updatedFile.repoPath !== file.repoPath && existsOnRemote(file)) {
     // Dragging a synced script between folders is a remote move: remember the
@@ -417,12 +502,20 @@ export function moveFileToFolder(
     updatedFile.renamedFromPath = file.renamedFromPath ?? file.repoPath;
   }
 
+  const folioMaps =
+    nextPath !== file.repoPath
+      ? mapProjectFolioMaps(ensured.folioMaps, (doc) =>
+          renameRefInFolioMap(doc, file.repoPath, nextPath, file.fileName)
+        )
+      : ensured.folioMaps;
+
   return {
     ...ensured,
     files: {
       ...ensured.files,
       [fileId]: updatedFile,
     },
+    ...(folioMaps !== undefined ? { folioMaps } : {}),
   };
 }
 
@@ -581,6 +674,13 @@ export function renameScriptFile(
       ? file.renamedFromPath ?? file.repoPath
       : undefined;
 
+  const folioMaps =
+    repoPath !== file.repoPath
+      ? mapProjectFolioMaps(ensured.folioMaps, (doc) =>
+          renameRefInFolioMap(doc, file.repoPath, repoPath, fileName)
+        )
+      : ensured.folioMaps;
+
   return {
     ...ensured,
     files: {
@@ -589,9 +689,13 @@ export function renameScriptFile(
         ...file,
         fileName,
         repoPath,
+        ...(file.folioNotes
+          ? { folioNotes: withScriptRef(file.folioNotes, repoPath) }
+          : {}),
         renamedFromPath: nextRenamedFrom,
       },
     },
+    ...(folioMaps !== undefined ? { folioMaps } : {}),
   };
 }
 
@@ -609,9 +713,13 @@ export function deleteScriptFile(
   if (!file) {
     throw new FolderValidationError(`File "${fileId}" not found.`);
   }
+  const folioMaps = mapProjectFolioMaps(ensured.folioMaps, (doc) =>
+    dropRefsInFolioMap(doc, file.repoPath, false)
+  );
   return {
     ...ensured,
     files: { ...ensured.files, [fileId]: { ...file, pendingDelete: true } },
+    ...(folioMaps !== undefined ? { folioMaps } : {}),
   };
 }
 

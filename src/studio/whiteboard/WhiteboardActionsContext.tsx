@@ -10,6 +10,7 @@
  */
 import { createContext, useContext, type ReactNode } from "react";
 import type { BeatNode } from "@core/ast/narrative-ast";
+import type { ReflectedFunction } from "@core/ast/schema-contract";
 import type {
   CharacterConstant,
   SpeakerOption,
@@ -78,6 +79,17 @@ export interface WhiteboardActions {
     fnJson: string,
     point: { x: number; y: number }
   ) => void;
+  /** Non-null while the writer tapped a Game Functions pill to enter Tap-to-Insert mode. */
+  armedFunction: ReflectedFunction | null;
+  /** Inserts the currently armed function at a tapped connector `+` (edge or divider). */
+  insertArmedFunction: (
+    anchorBeatUid: string,
+    position: "before" | "after",
+    point: { x: number; y: number },
+    fromEdge?: boolean
+  ) => void;
+  /** On touch/mobile, smoothly pans a focused dialogue card into the upper third above the software keyboard. */
+  focusNodeForKeyboard: (nodeId: string) => void;
 
   /* ------------------------------ wire rewiring ------------------------------ */
 

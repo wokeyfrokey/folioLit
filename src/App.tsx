@@ -25,6 +25,7 @@ import type {
   ScriptFileAST,
 } from "@core/ast/narrative-ast";
 import {
+  appendEndToSection,
   batchDeleteNodesSafely,
   batchDetachNodesSafely,
   cloneNodesForStaging,
@@ -47,12 +48,12 @@ import { isStagedNodeId, type StagedNode } from "./studio/types/staged-nodes";
 import { ThemeProvider } from "./studio/theme/ThemeProvider";
 import { ConnectRepoModal } from "./studio/onboarding/ConnectRepoModal";
 import { TopBar } from "./studio/topbar/TopBar";
+import { MobileBottomNav } from "./studio/topbar/MobileBottomNav";
 import { FolderSidebar } from "./studio/sidebar/FolderSidebar";
 import {
   WhiteboardCanvas,
   type TeleportRequest as WhiteboardTeleportRequest,
 } from "./studio/whiteboard/WhiteboardCanvas";
-import { appendEndToSection } from "./studio/whiteboard/beat-mutations";
 import { ScriptSheetDrawer } from "./studio/screenplay/ScriptSheetDrawer";
 import {
   useBeatMutations,
@@ -60,6 +61,8 @@ import {
   type MutationRecordOptions,
 } from "./studio/whiteboard/useBeatMutations";
 import { useScriptHistory } from "./studio/hooks/useScriptHistory";
+import { useFolioMapHistory } from "./studio/hooks/useFolioMapHistory";
+import { useViewportMode } from "./studio/hooks/useViewportMode";
 import { buildConditionHints } from "@core/reflection/condition-hints";
 import {
   applyPublishedBaseline,
@@ -68,10 +71,10 @@ import {
 import { buildWorkspaceChangesIndex } from "./studio/utils/workspace-changes";
 import { buildFilesFromPull, buildProjectCast, buildProjectFolioMaps } from "./studio/utils/workspace-pull";
 import { projectCastPending, projectFolioMapsPending } from "./studio/utils/push-mutations";
+import { formatGitHubSyncError } from "./studio/utils/github-error-copy";
 import {
   createEmptyFolioMap,
-  dropRefsInFolioMap,
-  renameRefInFolioMap,
+  nextFolioMapId,
   serializeFolioMap,
   type FolioMapDocument,
 } from "@core/foliomap";
@@ -258,9 +261,10 @@ export function App() {
   const [authEpoch, setAuthEpoch] = useState(0);
   /** Non-destructive “session expired” banner (audit item 19). */
   const [authExpiredNotice, setAuthExpiredNotice] = useState(false);
+  const { isMobile } = useViewportMode();
   const [activeFileId, setActiveFileId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth >= 768 : true
+    typeof window !== "undefined" ? window.innerWidth >= 1024 : true
   );
   const [sheetSectionTitle, setSheetSectionTitle] = useState<string | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -277,6 +281,11 @@ export function App() {
   const [viewMode, setViewMode] = useState<
     "diagram" | "debug" | "split" | "map"
   >("diagram");
+  useEffect(() => {
+    if (isMobile && viewMode === "split") {
+      setViewMode("diagram");
+    }
+  }, [isMobile, viewMode]);
   const [activeMapPathRaw, setActiveMapPathRaw] = useState<string | null>(null);
   const [previewWidthPx, setPreviewWidthPx] = useState(460);
   const [isResizingPreview, setIsResizingPreview] = useState(false);
@@ -385,10 +394,36 @@ export function App() {
     recordSnapshot,
     undoSnapshot,
     redoSnapshot,
-    clearAll: clearAllHistory,
-    canUndo,
-    canRedo,
+    clearAll: clearAllScriptHistory,
+    canUndo: canUndoScript,
+    canRedo: canRedoScript,
   } = useScriptHistory(activeFileId);
+
+  const folioMapList = useMemo(
+    () => Object.keys(project?.folioMaps ?? {}).sort(),
+    [project]
+  );
+  const activeMapPath =
+    activeMapPathRaw && project?.folioMaps?.[activeMapPathRaw]
+      ? activeMapPathRaw
+      : folioMapList[0] ?? null;
+  const activeMapPathRef = useRef<string | null>(null);
+  activeMapPathRef.current = activeMapPath;
+
+  const {
+    record: recordMapSnapshot,
+    undo: undoMapSnapshot,
+    redo: redoMapSnapshot,
+    clear: clearMapHistory,
+    clearAll: clearAllMapHistory,
+    canUndo: canUndoMap,
+    canRedo: canRedoMap,
+  } = useFolioMapHistory(activeMapPath);
+
+  const clearAllHistory = useCallback(() => {
+    clearAllScriptHistory();
+    clearAllMapHistory();
+  }, [clearAllScriptHistory, clearAllMapHistory]);
 
   /**
    * Tear the studio view down after auth ends (local sign-out or a cross-tab
@@ -627,24 +662,13 @@ export function App() {
   const handleCastUsage = useCallback((name: string) => {
     const source = projectRef.current;
     if (!source) return 0;
-    return countSpeakerUsage(Object.values(source.files), name);
+    const liveFiles = Object.values(source.files).filter((f) => !f.pendingDelete);
+    return countSpeakerUsage(liveFiles, name);
   }, []);
 
   /* ---- Story maps (`.foliomap`) — v3.0.0 Narrative Architecture ----
-   * Maps are PROJECT state like the cast (never beat history). One map is
-   * "active" for the canvas view; sidebar CRUD lives here so renames/deletes
-   * rewire portal references across EVERY map, not just the open one. */
-  const folioMapList = useMemo(
-    () => Object.keys(project?.folioMaps ?? {}).sort(),
-    [project]
-  );
-  const activeMapPath =
-    activeMapPathRaw && project?.folioMaps?.[activeMapPathRaw]
-      ? activeMapPathRaw
-      : folioMapList[0] ?? null;
-  const activeMapPathRef = useRef<string | null>(null);
-  activeMapPathRef.current = activeMapPath;
-
+   * Maps keep their own per-map undo/redo history (`useFolioMapHistory`),
+   * strictly isolated from script beat history (`useScriptHistory`). */
   const ensureFolioMap = useCallback((): string => {
     const source = projectRef.current;
     if (!source) return "";
@@ -654,7 +678,8 @@ export function App() {
       setActiveMapPathRaw(first);
       return first;
     }
-    const path = `${source.targetDialogueDir.replace(/\/+$/, "")}/story.foliomap`;
+    const rootDir = source.targetDialogueDir.replace(/\/+$/, "");
+    const path = rootDir ? `${rootDir}/story.foliomap` : "story.foliomap";
     const doc = createEmptyFolioMap("Story Map");
     setProject((p) =>
       p ? { ...p, folioMaps: { ...(p.folioMaps ?? {}), [path]: doc } } : p
@@ -663,20 +688,84 @@ export function App() {
     return path;
   }, []);
 
-  const handleMapChange = useCallback((next: FolioMapDocument) => {
-    setProject((p) => {
+  const handleMapChange = useCallback(
+    (next: FolioMapDocument) => {
+      const source = projectRef.current;
       const path = activeMapPathRef.current;
-      if (!p || !path) return p;
-      return { ...p, folioMaps: { ...(p.folioMaps ?? {}), [path]: next } };
-    });
-  }, []);
+      if (!source || !path) return;
+      const before = source.folioMaps?.[path];
+      if (!before || before === next) return;
+      // Coalesce rapid title or note typing while treating structural edits
+      // (node/edge adds, deletes, moves) as discrete undo steps.
+      let coalesceKey: string | null = null;
+      if (
+        before.nodes.length === next.nodes.length &&
+        before.edges.length === next.edges.length
+      ) {
+        if (before.title !== next.title) {
+          coalesceKey = `map:title:${path}`;
+        } else {
+          const editedNote = next.nodes.find((n, idx) => {
+            const prev = before.nodes[idx];
+            return (
+              prev &&
+              prev.id === n.id &&
+              n.type === "note" &&
+              prev.type === "note" &&
+              prev.position.x === n.position.x &&
+              prev.position.y === n.position.y &&
+              (prev.data as { text: string }).text !==
+                (n.data as { text: string }).text
+            );
+          });
+          if (editedNote) {
+            coalesceKey = `map:note:${editedNote.id}`;
+          }
+        }
+      }
+      recordMapSnapshot(path, before, { coalesceKey });
+      setProject((p) => {
+        if (!p) return p;
+        return { ...p, folioMaps: { ...(p.folioMaps ?? {}), [path]: next } };
+      });
+    },
+    [recordMapSnapshot]
+  );
+
+  const handleMapUndo = useCallback(() => {
+    const source = projectRef.current;
+    const path = activeMapPathRef.current;
+    if (!source || !path) return;
+    const current = source.folioMaps?.[path];
+    if (!current) return;
+    const restored = undoMapSnapshot(path, current);
+    if (!restored) return;
+    setProject((p) =>
+      p ? { ...p, folioMaps: { ...(p.folioMaps ?? {}), [path]: restored } } : p
+    );
+  }, [undoMapSnapshot]);
+
+  const handleMapRedo = useCallback(() => {
+    const source = projectRef.current;
+    const path = activeMapPathRef.current;
+    if (!source || !path) return;
+    const current = source.folioMaps?.[path];
+    if (!current) return;
+    const reapplied = redoMapSnapshot(path, current);
+    if (!reapplied) return;
+    setProject((p) =>
+      p ? { ...p, folioMaps: { ...(p.folioMaps ?? {}), [path]: reapplied } } : p
+    );
+  }, [redoMapSnapshot]);
 
   const handleCreateMap = useCallback((rawName: string) => {
     const source = projectRef.current;
     if (!source) return;
     const clean = rawName.trim().replace(/\.foliomap$/i, "");
     if (!clean || /[\\/:*?"<>|]/.test(clean)) return;
-    const path = `${source.targetDialogueDir.replace(/\/+$/, "")}/${clean.toLowerCase().replace(/\s+/g, "-")}.foliomap`;
+    const rootDir = source.targetDialogueDir.replace(/\/+$/, "");
+    const slugFile = `${clean.toLowerCase().replace(/\s+/g, "-")}.foliomap`;
+    const path = rootDir ? `${rootDir}/${slugFile}` : slugFile;
     if (source.folioMaps?.[path]) return;
     setProject((p) =>
       p
@@ -692,35 +781,39 @@ export function App() {
     setActiveMapPathRaw(path);
   }, []);
 
-  const handleDeleteMap = useCallback((path: string) => {
-    const source = projectRef.current;
-    if (!source?.folioMaps?.[path]) return;
-    const rest = { ...source.folioMaps };
-    delete rest[path];
-    const restBase = { ...(source.folioMapsBaseline ?? {}) };
-    delete restBase[path];
-    setProject((p) =>
-      p
-        ? {
-            ...p,
-            folioMaps: rest,
-            folioMapsBaseline:
-              Object.keys(restBase).length > 0 ? restBase : undefined,
-          }
-        : p
-    );
-    // Deleting the map you're standing on: fall back to the next one, or
-    // leave Map view entirely when the workspace runs out of maps.
-    setActiveMapPathRaw((current) => {
-      if (current !== path) return current;
-      const survivors = Object.keys(rest).sort();
-      if (survivors.length === 0) {
-        setViewMode("diagram");
-        return null;
-      }
-      return survivors[0]!;
-    });
-  }, []);
+  const handleDeleteMap = useCallback(
+    (path: string) => {
+      const source = projectRef.current;
+      if (!source?.folioMaps?.[path]) return;
+      clearMapHistory(path);
+      const rest = { ...source.folioMaps };
+      delete rest[path];
+      const restBase = { ...(source.folioMapsBaseline ?? {}) };
+      delete restBase[path];
+      setProject((p) =>
+        p
+          ? {
+              ...p,
+              folioMaps: rest,
+              folioMapsBaseline:
+                Object.keys(restBase).length > 0 ? restBase : undefined,
+            }
+          : p
+      );
+      // Deleting the map you're standing on: fall back to the next one, or
+      // leave Map view entirely when the workspace runs out of maps.
+      setActiveMapPathRaw((current) => {
+        if (current !== path) return current;
+        const survivors = Object.keys(rest).sort();
+        if (survivors.length === 0) {
+          setViewMode("diagram");
+          return null;
+        }
+        return survivors[0]!;
+      });
+    },
+    [clearMapHistory]
+  );
 
   /** Sync `.foliomap` portal refs across all maps after a rename/delete. */
 
@@ -1161,14 +1254,17 @@ export function App() {
     [activeFileId, recordSnapshot, notify]
   );
 
+  const canUndo = viewMode === "map" ? canUndoMap : canUndoScript;
+  const canRedo = viewMode === "map" ? canRedoMap : canRedoScript;
+  const handleActiveUndo = viewMode === "map" ? handleMapUndo : handleUndo;
+  const handleActiveRedo = viewMode === "map" ? handleMapRedo : handleRedo;
+
   /**
    * Global undo chords. The inline editors are React-controlled and bound to
    * the CST, so native browser undo (which only knows the textarea's own
    * buffer) is intercepted everywhere — including inside inputs — and replaced
-   * by the coalesced AST history. Registered on the CAPTURE phase because the
-   * inline editors' `isolateKey` stops keydown propagation before it ever
-   * reaches a bubble listener. Suppressed while a modal owns the screen:
-   * ConnectRepoModal is exactly the `!project` state, PublishModal is tracked.
+   * by the coalesced history for the ACTIVE view (`.foliomap` in Map view,
+   * active `.dialogue` script in Diagram/Split/Debug). Never leaks across views.
    */
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1178,12 +1274,12 @@ export function App() {
       const isRedo = (key === "z" && e.shiftKey) || key === "y";
       if (!isUndo && !isRedo) return;
       e.preventDefault();
-      if (isUndo) handleUndo();
-      else handleRedo();
+      if (isUndo) handleActiveUndo();
+      else handleActiveRedo();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [project, publishOpen, featuresOpen, handleUndo, handleRedo]);
+  }, [project, publishOpen, featuresOpen, handleActiveUndo, handleActiveRedo]);
 
   /**
    * Live local drafts: every visual edit re-emits the `.dialogue` view here, so
@@ -1314,24 +1410,7 @@ export function App() {
     setProject((p) => {
       if (!p) return p;
       try {
-        const before = p.files[fileId]?.repoPath;
-        const next = renameScriptFile(p, fileId, newName);
-        const after = next.files[fileId]?.repoPath;
-        // Rewire `.foliomap` portals that referenced the moved script.
-        if (
-          before &&
-          after &&
-          before !== after &&
-          next.folioMaps &&
-          Object.keys(next.folioMaps).length > 0
-        ) {
-          const maps: Record<string, FolioMapDocument> = {};
-          for (const [k, d] of Object.entries(next.folioMaps)) {
-            maps[k] = renameRefInFolioMap(d, before, after, after.split("/").pop());
-          }
-          return { ...next, folioMaps: maps };
-        }
-        return next;
+        return renameScriptFile(p, fileId, newName);
       } catch {
         // Sidebar validates first; a race (e.g. same name twice fast) no-ops.
         return p;
@@ -1346,14 +1425,6 @@ export function App() {
         if (!p) return p;
         try {
           next = deleteScriptFile(p, fileId);
-          const deadPath = p.files[fileId]?.repoPath;
-          if (deadPath && next.folioMaps && Object.keys(next.folioMaps).length > 0) {
-            const maps: Record<string, FolioMapDocument> = {};
-            for (const [k, d] of Object.entries(next.folioMaps)) {
-              maps[k] = dropRefsInFolioMap(d, deadPath, false);
-            }
-            next = { ...next, folioMaps: maps };
-          }
           return next;
         } catch {
           return p;
@@ -1377,18 +1448,6 @@ export function App() {
         if (!p) return p;
         try {
           next = deleteCustomFolder(p, folderId, mode);
-          if (mode === "delete-files" && next.folioMaps && Object.keys(next.folioMaps).length > 0) {
-            const folder = p.folders.find((f) => f.id === folderId);
-            if (folder) {
-              const dir = p.targetDialogueDir.replace(/\/+$/, "");
-              const deadPath = folder.slug ? `${dir}/${folder.slug}` : dir;
-              const maps: Record<string, FolioMapDocument> = {};
-              for (const [k, d] of Object.entries(next.folioMaps)) {
-                maps[k] = dropRefsInFolioMap(d, deadPath, true);
-              }
-              next = { ...next, folioMaps: maps };
-            }
-          }
           return next;
         } catch {
           return p;
@@ -1435,7 +1494,7 @@ export function App() {
   // TopBar can always state WHICH branch is active and WHAT is pending.
 
   const plainGitHubError = (err: unknown): string =>
-    err instanceof Error ? err.message : String(err);
+    formatGitHubSyncError(err, "pull").message;
 
   const refreshBranches = useCallback(async () => {
     if (!session) return;
@@ -1513,6 +1572,7 @@ export function App() {
           ? {
               ...prev,
               baseCommitSha: pulled.baseCommitSha,
+              targetDialogueDir: pulled.targetDialogueDir,
               folders: pulled.folders,
               files,
               metadataFiles: pulled.metadataFiles,
@@ -1520,6 +1580,9 @@ export function App() {
               ...buildProjectFolioMaps(pulled),
             }
           : prev
+      );
+      setSchema((prev) =>
+        prev ? { ...prev, targetDialogueDir: pulled.targetDialogueDir } : prev
       );
       setRemoteAhead(false);
       notify({
@@ -1607,6 +1670,7 @@ export function App() {
           ? {
               ...prev,
               baseCommitSha: pulled.baseCommitSha,
+              targetDialogueDir: pulled.targetDialogueDir,
               folders: pulled.folders,
               metadataFiles: pulled.metadataFiles,
               files: merge.mergedFiles,
@@ -1619,6 +1683,9 @@ export function App() {
                 : buildProjectFolioMaps(pulled)),
             }
           : prev
+      );
+      setSchema((prev) =>
+        prev ? { ...prev, targetDialogueDir: pulled.targetDialogueDir } : prev
       );
       setRemoteAhead(false);
       notify({
@@ -1675,6 +1742,7 @@ export function App() {
                 ...prev,
                 branch: branchName,
                 baseCommitSha: pulled.baseCommitSha,
+                targetDialogueDir: pulled.targetDialogueDir,
                 folders: pulled.folders,
                 files,
                 metadataFiles: pulled.metadataFiles,
@@ -1683,11 +1751,19 @@ export function App() {
               }
             : prev
         );
+        setSchema((prev) =>
+          prev ? { ...prev, targetDialogueDir: pulled.targetDialogueDir } : prev
+        );
         setSession(nextSession);
         setRemoteAhead(false);
         setActiveFileId((prev) => (prev && files[prev] ? prev : Object.keys(files)[0] ?? null));
         const params = new URLSearchParams(window.location.search);
         params.set("branch", branchName);
+        if (pulled.targetDialogueDir) {
+          params.set("dir", pulled.targetDialogueDir);
+        } else {
+          params.delete("dir");
+        }
         window.history.replaceState(
           null,
           "",
@@ -1850,6 +1926,7 @@ export function App() {
             <>
               <TopBar
                 repoSlug={project.repoSlug}
+                activeFileName={activeFile?.fileName ?? null}
                 branch={project.branch}
                 isSandbox={isSandbox}
                 editedCount={editedCount}
@@ -1958,6 +2035,7 @@ export function App() {
               <div className="flex min-h-0 flex-1 overflow-hidden">
                 <FolderSidebar
                   isOpen={sidebarOpen}
+                  onClose={() => setSidebarOpen(false)}
                   folders={project.folders}
                   files={project.files}
                   project={project}
@@ -2003,31 +2081,11 @@ export function App() {
                   onRenameFolder={(id, name) =>
                     setProject((p) => {
                       if (!p) return p;
-                      const prev = p.folders.find((f) => f.id === id);
-                      const next = renameCustomFolder(p, id, name);
-                      const nf = next.folders.find((f) => f.id === id);
-                      // Portal refs under the old folder path cascade to the
-                      // new one (labels follow the slug, paths recurse).
-                      if (
-                        prev &&
-                        nf &&
-                        nf.slug !== prev.slug &&
-                        next.folioMaps &&
-                        Object.keys(next.folioMaps).length > 0
-                      ) {
-                        const dir = p.targetDialogueDir.replace(/\/+$/, "");
-                        const maps: Record<string, FolioMapDocument> = {};
-                        for (const [k, d] of Object.entries(next.folioMaps)) {
-                          maps[k] = renameRefInFolioMap(
-                            d,
-                            `${dir}/${prev.slug}`,
-                            `${dir}/${nf.slug}`,
-                            nf.slug
-                          );
-                        }
-                        return { ...next, folioMaps: maps };
+                      try {
+                        return renameCustomFolder(p, id, name);
+                      } catch {
+                        return p;
                       }
-                      return next;
                     })
                   }
                   onDeleteFolder={handleDeleteFolder}
@@ -2044,9 +2102,10 @@ export function App() {
                     const folder = project.folders.find((f) => f.id === folderId);
                     const folderSlug =
                       folder && !folder.isDefault ? folder.slug : "";
-                    const repoPath = folderSlug
-                      ? `${project.targetDialogueDir}/${folderSlug}/${fileName}`
-                      : `${project.targetDialogueDir}/${fileName}`;
+                    const baseDir = project.targetDialogueDir.replace(/\/+$/, "");
+                    const repoPath = [baseDir, folderSlug, fileName]
+                      .filter(Boolean)
+                      .join("/");
                     const newFile = dialect.parseFile({
                       fileId,
                       folderId: folder?.id ?? DEFAULT_FOLDER_ID,
@@ -2244,6 +2303,56 @@ export function App() {
                   onRevertBeat={beatActions.revertBeat}
                 />
               </div>
+
+              {isMobile && (
+                <MobileBottomNav
+                  viewMode={viewMode}
+                  onChangeViewMode={(mode) => {
+                    if (mode === "map") ensureFolioMap();
+                    setViewMode(mode);
+                  }}
+                  canUndo={canUndo}
+                  canRedo={canRedo}
+                  onUndo={handleActiveUndo}
+                  onRedo={handleActiveRedo}
+                  onQuickAdd={() => {
+                    if (viewMode === "map") {
+                      const path = activeMapPath ?? ensureFolioMap();
+                      const currentDoc = project.folioMaps?.[path];
+                      if (!currentDoc) return;
+                      const id = nextFolioMapId(
+                        currentDoc.nodes.map((n) => n.id),
+                        "node_note"
+                      );
+                      const jitter = currentDoc.nodes.length * 24;
+                      handleMapChange({
+                        ...currentDoc,
+                        nodes: [
+                          ...currentDoc.nodes,
+                          {
+                            id,
+                            type: "note",
+                            position: {
+                              x: 80 + (jitter % 240),
+                              y: 80 + (jitter % 180),
+                            },
+                            data: { text: "" },
+                          },
+                        ],
+                      });
+                      return;
+                    }
+                    if (!activeFile) return;
+                    const firstSec = activeFile.sections[0];
+                    if (!firstSec) return;
+                    const lastBeat = firstSec.body[firstSec.body.length - 1];
+                    const anchorUid = lastBeat
+                      ? lastBeat.uid
+                      : `title_${firstSec.uid}`;
+                    beatActions.appendDialogueLine(anchorUid);
+                  }}
+                />
+              )}
 
               <PublishModal
                 isOpen={publishOpen}

@@ -7,9 +7,12 @@ import { ChangesPopover, type TeleportTarget } from "./ChangesPopover";
 import type { WorkspaceChangesIndex } from "../utils/workspace-changes";
 import type { BranchInfo } from "@core/ports/repository-driver.port";
 import { TAP_DETENT, SPRING_TACTILE } from "../ui/motion-tokens";
+import { useViewportMode } from "../hooks/useViewportMode";
+import { BottomSheet } from "../ui/BottomSheet";
 
 export interface TopBarProps {
   repoSlug: string;
+  activeFileName?: string | null;
   branch: string;
   isSandbox: boolean;
   editedCount: number;
@@ -83,6 +86,7 @@ function ClusterDivider({ className }: { className?: string }) {
 
 export function TopBar({
   repoSlug,
+  activeFileName,
   branch,
   isSandbox,
   editedCount,
@@ -114,27 +118,33 @@ export function TopBar({
   onPublishClick,
 }: TopBarProps) {
   const { theme, setTheme } = useStudioTheme();
+  const { isMobile, isTablet } = useViewportMode();
   const [changesOpen, setChangesOpen] = useState(false);
   const [branchOpen, setBranchOpen] = useState(false);
   const [pullConfirmOpen, setPullConfirmOpen] = useState(false);
+  const [overflowOpen, setOverflowOpen] = useState(false);
   const changesWrapRef = useRef<HTMLDivElement | null>(null);
   const branchWrapRef = useRef<HTMLDivElement | null>(null);
   const pullWrapRef = useRef<HTMLDivElement | null>(null);
+  const overflowWrapRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!changesOpen && !branchOpen && !pullConfirmOpen) {
+    if (!changesOpen && !branchOpen && !pullConfirmOpen && !overflowOpen) {
       return;
     }
     const onDocMouseDown = (e: MouseEvent) => {
       const node = e.target as Node;
-      if (changesOpen && !changesWrapRef.current?.contains(node)) {
+      if (!isMobile && changesOpen && !changesWrapRef.current?.contains(node)) {
         setChangesOpen(false);
       }
-      if (branchOpen && !branchWrapRef.current?.contains(node)) {
+      if (!isMobile && branchOpen && !branchWrapRef.current?.contains(node)) {
         setBranchOpen(false);
       }
       if (pullConfirmOpen && !pullWrapRef.current?.contains(node)) {
         setPullConfirmOpen(false);
+      }
+      if (!isMobile && overflowOpen && !overflowWrapRef.current?.contains(node)) {
+        setOverflowOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -142,6 +152,7 @@ export function TopBar({
         setChangesOpen(false);
         setBranchOpen(false);
         setPullConfirmOpen(false);
+        setOverflowOpen(false);
       }
     };
     document.addEventListener("mousedown", onDocMouseDown);
@@ -150,7 +161,7 @@ export function TopBar({
       document.removeEventListener("mousedown", onDocMouseDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [changesOpen, branchOpen, pullConfirmOpen]);
+  }, [changesOpen, branchOpen, pullConfirmOpen, overflowOpen, isMobile]);
 
   const syncStatusLabel =
     editedCount > 0
@@ -172,6 +183,381 @@ export function TopBar({
     }
     onPullLatest();
   };
+
+  const overflowItems = (
+    <div className="flex flex-col gap-2 p-3 text-xs">
+      <div className="flex items-center justify-between gap-2 pb-1 border-b" style={{ borderColor: "var(--mss-border)" }}>
+        <span className="font-semibold" style={{ color: "var(--mss-ink)" }}>
+          Studio Menu
+        </span>
+        <button
+          type="button"
+          onClick={() => setOverflowOpen(false)}
+          className="rounded px-2 py-1 text-xs opacity-70 hover:opacity-100"
+        >
+          Close
+        </button>
+      </div>
+
+      {/* Debug Diff view toggle (hidden from primary bar on phones & tablets) */}
+      <button
+        type="button"
+        data-testid="mss-overflow-debug-toggle"
+        onClick={() => {
+          onChangeViewMode(viewMode === "debug" ? "diagram" : "debug");
+          setOverflowOpen(false);
+        }}
+        className="flex min-h-[40px] w-full items-center justify-between rounded-lg border px-3 py-2 text-left font-medium"
+        style={{
+          borderColor: viewMode === "debug" ? "var(--mss-cta)" : "var(--mss-border)",
+          background: viewMode === "debug" ? "var(--accent-soft)" : "transparent",
+          color: viewMode === "debug" ? "var(--mss-cta)" : "var(--mss-ink)",
+        }}
+      >
+        <span>Debug Diff View</span>
+        <span className="text-[11px] opacity-75">
+          {viewMode === "debug" ? "Active" : "Off"}
+        </span>
+      </button>
+
+      {isMobile && !isSandbox && (
+        <button
+          type="button"
+          disabled={syncBusy}
+          onClick={() => {
+            setOverflowOpen(false);
+            requestPull();
+          }}
+          data-testid="mss-pull-latest"
+          className="flex min-h-[40px] w-full items-center justify-between rounded-lg border px-3 py-2 text-left font-medium disabled:opacity-50"
+          style={{
+            borderColor: remoteAhead ? "var(--mss-cta)" : "var(--mss-border)",
+            color: remoteAhead ? "var(--mss-cta)" : "var(--mss-ink)",
+          }}
+        >
+          <span>↓ {remoteAhead ? "Pull latest updates" : `Pull from ${branch}`}</span>
+          {remoteAhead && (
+            <span className="text-[10px] font-semibold">Updates ready</span>
+          )}
+        </button>
+      )}
+
+      {/* Appearance */}
+      <div
+        className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2"
+        style={{ borderColor: "var(--mss-border)" }}
+      >
+        <span className="font-medium">Theme</span>
+        <div className="flex items-center gap-1.5">
+          <select
+            aria-label="Theme"
+            value={theme}
+            onChange={(e) => setTheme(e.target.value as StudioTheme)}
+            className="mss-pill min-h-[34px] cursor-pointer border px-2.5 text-xs outline-none"
+            style={{
+              background: "var(--mss-card-bg)",
+              borderColor: "var(--mss-border)",
+              color: "var(--mss-ink)",
+            }}
+          >
+            {(Object.keys(THEME_LABELS) as StudioTheme[]).map((t) => (
+              <option key={t} value={t}>
+                {THEME_LABELS[t]}
+              </option>
+            ))}
+          </select>
+          <AccentMenu />
+        </div>
+      </div>
+
+      {onOpenFeatures && (
+        <button
+          type="button"
+          data-testid="mss-features-page-toggle"
+          onClick={() => {
+            setOverflowOpen(false);
+            onOpenFeatures();
+          }}
+          className="flex min-h-[40px] w-full items-center gap-2 rounded-lg border px-3 py-2 text-left font-medium"
+          style={{ borderColor: "var(--mss-border)" }}
+        >
+          ★ Features &amp; Guide
+        </button>
+      )}
+
+      <button
+        type="button"
+        onClick={() => {
+          setOverflowOpen(false);
+          onRefreshApi();
+        }}
+        className="flex min-h-[40px] w-full items-center gap-2 rounded-lg border px-3 py-2 text-left font-medium"
+        style={{ borderColor: "var(--mss-border)" }}
+      >
+        ↻ Refresh Godot API
+      </button>
+
+      {!isSandbox && (
+        <button
+          type="button"
+          onClick={() => {
+            void globalThis.navigator?.clipboard?.writeText(window.location.href);
+            setOverflowOpen(false);
+          }}
+          className="flex min-h-[40px] w-full items-center gap-2 rounded-lg border px-3 py-2 text-left font-medium"
+          style={{ borderColor: "var(--mss-border)" }}
+        >
+          🔗 Copy Writer Invite Link
+        </button>
+      )}
+
+      {onDisconnect && (
+        <button
+          type="button"
+          data-testid="mss-sign-out"
+          onClick={() => {
+            setOverflowOpen(false);
+            (onSignOut ?? onDisconnect)();
+          }}
+          className="flex min-h-[40px] w-full items-center gap-2 rounded-lg border border-rose-300 px-3 py-2 text-left font-semibold text-rose-600"
+        >
+          Disconnect Repository
+        </button>
+      )}
+    </div>
+  );
+
+  if (isMobile) {
+    const pillTitle = activeFileName
+      ? activeFileName.replace(/\.dialogue$/i, "")
+      : repoSlug;
+    return (
+      <header
+        data-testid="mss-mobile-topbar"
+        className="mss-frosted relative z-30 flex h-12 shrink-0 items-center gap-1.5 border-b px-2"
+        style={{
+          borderColor: "var(--mss-pane-divider)",
+          color: "var(--mss-ink)",
+        }}
+      >
+        <button
+          type="button"
+          onClick={onToggleSidebar}
+          aria-label="Toggle Folders"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border text-base"
+          style={{ borderColor: "var(--mss-border)" }}
+        >
+          ☰
+        </button>
+
+        {/* Active File / Branch pill */}
+        <button
+          type="button"
+          data-testid={isSandbox ? "mss-mobile-file-pill" : "mss-branch-pill"}
+          onClick={() => {
+            if (!isSandbox) {
+              setBranchOpen((v) => !v);
+              if (!branchOpen) onListBranches();
+            } else {
+              onToggleSidebar();
+            }
+          }}
+          className="mss-pill flex h-10 min-w-0 flex-1 items-center gap-1.5 border px-2.5 text-left text-xs font-medium"
+          style={{
+            borderColor: "var(--mss-border)",
+            background: "var(--mss-card-bg)",
+            color: "var(--mss-ink)",
+          }}
+        >
+          <span className="min-w-0 flex-1 truncate font-semibold">{pillTitle}</span>
+          {!isSandbox && (
+            <span
+              className="shrink-0 truncate max-w-[76px] rounded px-1.5 py-0.5 font-mono text-[10px]"
+              style={{
+                background: "var(--accent-soft)",
+                color: "var(--mss-cta)",
+              }}
+            >
+              {branch}
+            </span>
+          )}
+        </button>
+
+        {/* Push/Pull status dot → Changes Bottom Sheet */}
+        <m.button
+          type="button"
+          data-testid="mss-changes-pill"
+          aria-expanded={changesOpen}
+          aria-haspopup="dialog"
+          aria-label={syncStatusHint}
+          onClick={() => setChangesOpen((v) => !v)}
+          whileTap={TAP_DETENT}
+          transition={SPRING_TACTILE}
+          className="mss-pill relative flex h-10 min-w-[40px] shrink-0 items-center justify-center gap-1 border px-2 text-xs font-semibold"
+          style={{
+            borderColor:
+              editedCount > 0 || remoteAhead ? "var(--mss-cta)" : "var(--mss-border)",
+            background: "var(--mss-card-bg)",
+            color: "var(--mss-ink)",
+          }}
+        >
+          <span
+            aria-hidden
+            className="inline-block h-2.5 w-2.5 rounded-full"
+            style={{
+              background:
+                editedCount > 0
+                  ? "var(--mss-cta)"
+                  : remoteAhead
+                    ? "#d97706"
+                    : "#10b981",
+            }}
+          />
+          {editedCount > 0 && <span className="tabular-nums">{editedCount}</span>}
+        </m.button>
+
+        {/* Compact Push trigger */}
+        <m.button
+          type="button"
+          onClick={onPublishClick}
+          data-testid="mss-publish-button"
+          aria-label={
+            isSandbox
+              ? `Push ${editedCount} file(s) to ${branch} (disabled in Sandbox)`
+              : `Push ${editedCount} file(s) to ${branch} on GitHub`
+          }
+          whileTap={TAP_DETENT}
+          transition={SPRING_TACTILE}
+          className="mss-pill inline-flex h-10 shrink-0 items-center gap-1 px-2.5 text-xs font-semibold shadow-sm"
+          style={{
+            background: "var(--mss-cta)",
+            color: "var(--mss-cta-ink)",
+          }}
+        >
+          ↑ Push
+        </m.button>
+
+        {/* Overflow menu trigger */}
+        <button
+          type="button"
+          data-testid="mss-topbar-overflow"
+          aria-label="More options"
+          aria-expanded={overflowOpen}
+          onClick={() => setOverflowOpen((v) => !v)}
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border text-base font-bold"
+          style={{ borderColor: "var(--mss-border)" }}
+        >
+          ⋯
+        </button>
+
+        {branchOpen && !isSandbox && (
+          <BranchMenu
+            currentBranch={branch}
+            defaultBranch={defaultBranch}
+            branches={branches}
+            loading={branchesLoading}
+            error={branchesError}
+            dirtyCount={editedCount}
+            busy={syncBusy}
+            canSwitch
+            onRefresh={onListBranches}
+            onSwitch={(target) => {
+              setBranchOpen(false);
+              onSwitchBranch(target);
+            }}
+            onCreate={(name) => {
+              setBranchOpen(false);
+              onCreateBranch(name);
+            }}
+            onClose={() => setBranchOpen(false)}
+          />
+        )}
+
+        {changesOpen && (
+          <ChangesPopover
+            branch={branch}
+            changesIndex={changesIndex ?? EMPTY_CHANGES_INDEX}
+            onTeleportToTarget={(target) => onTeleportToTarget?.(target)}
+            onRevertFile={onRevertFile}
+            onClose={() => setChangesOpen(false)}
+          />
+        )}
+
+        {overflowOpen && (
+          <BottomSheet
+            ariaLabel="Studio menu"
+            testId="mss-topbar-overflow-menu"
+            onClose={() => setOverflowOpen(false)}
+          >
+            {overflowItems}
+          </BottomSheet>
+        )}
+
+        {pullConfirmOpen && (
+          <BottomSheet
+            ariaLabel={`Discard local changes and pull ${branch}?`}
+            testId="mss-pull-confirm"
+            onClose={() => setPullConfirmOpen(false)}
+          >
+            <div className="space-y-3 p-4 text-xs">
+              <p className="font-semibold">
+                Pull {branch} with {editedCount} unpublished{" "}
+                {editedCount === 1 ? "change" : "changes"}?
+              </p>
+              <p style={{ color: "var(--mss-ink-muted)" }}>
+                Pulling replaces local drafts with GitHub&apos;s latest files.
+                {remoteAhead
+                  ? " Merge & Pull folds remote commits into your drafts without losing them."
+                  : " Push first to keep them, or discard and pull."}
+              </p>
+              <div className="flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPullConfirmOpen(false)}
+                  data-testid="mss-pull-confirm-cancel"
+                  className="min-h-[40px] rounded-lg border px-3 py-1.5 font-medium"
+                  style={{ borderColor: "var(--mss-border)" }}
+                >
+                  Cancel
+                </button>
+                {remoteAhead && (
+                  <button
+                    type="button"
+                    disabled={syncBusy}
+                    onClick={() => {
+                      setPullConfirmOpen(false);
+                      onMergePull();
+                    }}
+                    data-testid="mss-pull-confirm-merge"
+                    className="mss-pill min-h-[40px] border px-3 py-1.5 font-semibold"
+                    style={{
+                      borderColor: "var(--mss-cta)",
+                      background: "var(--accent-soft)",
+                      color: "var(--mss-cta)",
+                    }}
+                  >
+                    Merge &amp; Pull
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={syncBusy}
+                  onClick={() => {
+                    setPullConfirmOpen(false);
+                    onPullLatest();
+                  }}
+                  data-testid="mss-pull-confirm-discard"
+                  className="min-h-[40px] rounded-lg border border-rose-400 px-3 py-1.5 font-semibold text-rose-700"
+                >
+                  Discard &amp; Pull
+                </button>
+              </div>
+            </div>
+          </BottomSheet>
+        )}
+      </header>
+    );
+  }
 
   return (
     <header
@@ -589,7 +975,10 @@ export function TopBar({
           className={`mss-pill flex ${CTRL_H} shrink-0 items-center border p-0.5 text-xs`}
           style={{ borderColor: "var(--mss-border)" }}
         >
-          {(["diagram", "split", "debug", "map"] as const).map((mode) => (
+          {(isTablet
+            ? (["diagram", "split", "map"] as const)
+            : (["diagram", "split", "debug", "map"] as const)
+          ).map((mode) => (
             <m.button
               key={mode}
               type="button"
@@ -610,87 +999,118 @@ export function TopBar({
       </div>
 
       {/* ══ RIGHT — utilities, appearance, session ══ */}
-      <div className="flex shrink-0 items-center gap-1">
-        {/* Info / utility pair. Short labels; full meaning stays in tooltips. */}
-        {onOpenFeatures && (
-          <m.button
-            type="button"
-            onClick={onOpenFeatures}
-            data-testid="mss-features-page-toggle"
-            aria-label="Open Features & Guide"
-            title="Features & Guide"
-            whileTap={TAP_DETENT}
-            transition={SPRING_TACTILE}
-            className={`mss-pill hidden ${CTRL_H} shrink-0 items-center whitespace-nowrap border px-2.5 text-xs font-medium sm:inline-flex`}
-            style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink)" }}
-          >
-            ★ Guide
-          </m.button>
-        )}
-        <button
-          type="button"
-          onClick={onRefreshApi}
-          aria-label="Refresh API"
-          title="Re-read the Godot project's scripts & flags from GitHub"
-          className={`hidden ${CTRL_H} shrink-0 items-center whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium sm:inline-flex`}
-          style={{ borderColor: "var(--mss-border)" }}
-        >
-          ↻ Refresh API
-        </button>
-
-        <ClusterDivider />
-
-        {/* Appearance pair: same height, same pill language. */}
-        <select
-          aria-label="Theme"
-          value={theme}
-          onChange={(e) => setTheme(e.target.value as StudioTheme)}
-          className={`mss-pill ${CTRL_H} shrink-0 cursor-pointer whitespace-nowrap border px-2.5 text-xs outline-none`}
-          style={{
-            background: "var(--mss-card-bg)",
-            borderColor: "var(--mss-border)",
-            color: "var(--mss-ink)",
-          }}
-        >
-          {(Object.keys(THEME_LABELS) as StudioTheme[]).map((t) => (
-            <option key={t} value={t}>
-              {THEME_LABELS[t]}
-            </option>
-          ))}
-        </select>
-        <AccentMenu />
-
-        <ClusterDivider className="lg:block" />
-
-        {/* Session pair: share access / leave. Full wording in aria + title. */}
-        {!isSandbox && (
+      {isTablet ? (
+        <div ref={overflowWrapRef} className="relative ml-1.5 flex shrink-0 items-center">
           <button
             type="button"
-            onClick={() => {
-              void globalThis.navigator?.clipboard?.writeText(window.location.href);
-            }}
-            aria-label="Copy Writer Invite Link"
-            title="Copy a writer invite link for this workspace URL"
-            className={`hidden ${CTRL_H} shrink-0 items-center whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium lg:inline-flex`}
+            data-testid="mss-topbar-overflow"
+            aria-label="More options"
+            aria-expanded={overflowOpen}
+            onClick={() => setOverflowOpen((v) => !v)}
+            className={`flex ${CTRL_H} w-9 items-center justify-center rounded-lg border text-base font-bold`}
             style={{ borderColor: "var(--mss-border)" }}
           >
-            🔗 Invite
+            ⋯
           </button>
-        )}
-        {onDisconnect && (
+          {overflowOpen && (
+            <div
+              role="dialog"
+              aria-label="Studio menu"
+              data-testid="mss-topbar-overflow-menu"
+              className="mss-frosted absolute right-0 top-full z-50 mt-1.5 w-[280px] max-w-[calc(100vw-24px)] rounded-xl border shadow-xl"
+              style={{
+                borderColor: "var(--mss-border)",
+                background: "var(--mss-card-bg)",
+                color: "var(--mss-ink)",
+              }}
+            >
+              {overflowItems}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="flex shrink-0 items-center gap-1">
+          {/* Info / utility pair. Short labels; full meaning stays in tooltips. */}
+          {onOpenFeatures && (
+            <m.button
+              type="button"
+              onClick={onOpenFeatures}
+              data-testid="mss-features-page-toggle"
+              aria-label="Open Features & Guide"
+              title="Features & Guide"
+              whileTap={TAP_DETENT}
+              transition={SPRING_TACTILE}
+              className={`mss-pill hidden ${CTRL_H} shrink-0 items-center whitespace-nowrap border px-2.5 text-xs font-medium sm:inline-flex`}
+              style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink)" }}
+            >
+              ★ Guide
+            </m.button>
+          )}
           <button
             type="button"
-            onClick={onSignOut ?? onDisconnect}
-            aria-label="Disconnect Repository"
-            title="Disconnect this GitHub repository from the studio"
-            data-testid="mss-sign-out"
+            onClick={onRefreshApi}
+            aria-label="Refresh API"
+            title="Re-read the Godot project's scripts & flags from GitHub"
             className={`hidden ${CTRL_H} shrink-0 items-center whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium sm:inline-flex`}
             style={{ borderColor: "var(--mss-border)" }}
           >
-            Disconnect
+            ↻ Refresh API
           </button>
-        )}
-      </div>
+
+          <ClusterDivider />
+
+          {/* Appearance pair: same height, same pill language. */}
+          <select
+            aria-label="Theme"
+            value={theme}
+            onChange={(e) => setTheme(e.target.value as StudioTheme)}
+            className={`mss-pill ${CTRL_H} shrink-0 cursor-pointer whitespace-nowrap border px-2.5 text-xs outline-none`}
+            style={{
+              background: "var(--mss-card-bg)",
+              borderColor: "var(--mss-border)",
+              color: "var(--mss-ink)",
+            }}
+          >
+            {(Object.keys(THEME_LABELS) as StudioTheme[]).map((t) => (
+              <option key={t} value={t}>
+                {THEME_LABELS[t]}
+              </option>
+            ))}
+          </select>
+          <AccentMenu />
+
+          <ClusterDivider className="lg:block" />
+
+          {/* Session pair: share access / leave. Full wording in aria + title. */}
+          {!isSandbox && (
+            <button
+              type="button"
+              onClick={() => {
+                void globalThis.navigator?.clipboard?.writeText(window.location.href);
+              }}
+              aria-label="Copy Writer Invite Link"
+              title="Copy a writer invite link for this workspace URL"
+              className={`hidden ${CTRL_H} shrink-0 items-center whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium lg:inline-flex`}
+              style={{ borderColor: "var(--mss-border)" }}
+            >
+              🔗 Invite
+            </button>
+          )}
+          {onDisconnect && (
+            <button
+              type="button"
+              onClick={onSignOut ?? onDisconnect}
+              aria-label="Disconnect Repository"
+              title="Disconnect this GitHub repository from the studio"
+              data-testid="mss-sign-out"
+              className={`hidden ${CTRL_H} shrink-0 items-center whitespace-nowrap rounded-lg border px-2.5 text-xs font-medium sm:inline-flex`}
+              style={{ borderColor: "var(--mss-border)" }}
+            >
+              Disconnect
+            </button>
+          )}
+        </div>
+      )}
     </header>
   );
 }

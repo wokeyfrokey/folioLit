@@ -391,6 +391,8 @@ function FolioMapCanvasInner({
             })
           }
           connectionMode={ConnectionMode.Loose}
+          connectionRadius={52}
+          onlyRenderVisibleElements={nodes.length > 40}
           snapToGrid
           snapGrid={[GRID, GRID]}
           fitView
@@ -426,7 +428,7 @@ function FolioMapCanvasInner({
 
         {/* Floating toolbar: title, add-note, drop hint. */}
         <div
-          className="mss-pill absolute left-3 top-3 z-20 flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs shadow-sm"
+          className="mss-pill absolute left-3 top-3 z-20 flex max-w-[calc(100%-1.5rem)] items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs shadow-sm"
           style={{
             borderColor: "var(--mss-border)",
             background: "var(--mss-card-bg)",
@@ -438,18 +440,18 @@ function FolioMapCanvasInner({
             data-testid="mss-map-title"
             value={doc.title}
             onChange={(e) => commit((d) => ({ ...d, title: e.target.value }))}
-            className="w-[180px] bg-transparent font-semibold outline-none"
+            className="min-w-0 w-[130px] sm:w-[180px] bg-transparent font-semibold outline-none"
           />
           <button
             type="button"
             data-testid="mss-map-add-note"
             onClick={addNote}
-            className="mss-pill whitespace-nowrap border px-2 py-0.5 font-medium"
+            className="mss-pill min-h-[34px] sm:min-h-0 whitespace-nowrap border px-2.5 py-0.5 font-medium"
             style={{ borderColor: "var(--mss-cta)", color: "var(--mss-cta)" }}
           >
             + Note
           </button>
-          <span style={{ color: "var(--mss-ink-muted)" }}>
+          <span className="hidden md:inline" style={{ color: "var(--mss-ink-muted)" }}>
             drag scripts/folders from the sidebar here
           </span>
         </div>

@@ -16,6 +16,14 @@
           [data-theme="soft-slate"], [data-theme="soft-slate"] *)
 );
 
+html,
+body,
+#root {
+  height: 100dvh;
+  margin: 0;
+  overscroll-behavior: none;
+}
+
 /*
  * Canonical diff tokens — the single source of truth for every +/− surface
  * (Unified, Split, Raw mutation highlight, badges). Scoping is by explicit

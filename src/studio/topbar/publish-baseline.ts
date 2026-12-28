@@ -80,7 +80,13 @@ export function applyPublishedBaseline(
     if (file.pendingDelete && deleted.has(path)) {
       continue;
     }
-    if (committed.size > 0 && !committed.has(path) && !deleted.has(path)) {
+    if (
+      committed.size > 0 &&
+      !committed.has(path) &&
+      !deleted.has(path) &&
+      !committed.has(notePath) &&
+      !deleted.has(notePath)
+    ) {
       files[fileId] = file;
       continue;
     }

@@ -27,12 +27,14 @@ function PortalShell({
   icon,
   data,
   trailing,
+  selected,
   onActivate,
 }: {
   testId: string;
   icon: string;
   data: DialogueRefNodeData;
   trailing?: string;
+  selected?: boolean;
   onActivate: () => void;
 }) {
   return (
@@ -45,11 +47,13 @@ function PortalShell({
           ? `${data.label} — reference is missing`
           : `${data.label} — double-click to open`
       }
-      className="flex w-[240px] cursor-pointer items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium shadow-sm transition-opacity hover:shadow-md"
+      className="mss-map-portal flex w-[240px] cursor-pointer items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium shadow-sm transition-opacity hover:shadow-md"
       style={{
         borderColor: data.missing
           ? "var(--mss-warning, #d97706)"
-          : "var(--mss-border)",
+          : selected
+            ? "var(--mss-cta)"
+            : "var(--mss-border)",
         background: "var(--mss-card-bg)",
         color: data.missing ? "var(--mss-ink-muted)" : "var(--mss-ink)",
         opacity: data.missing ? 0.75 : 1,
@@ -74,10 +78,32 @@ function PortalShell({
       <span title={data.label} className="min-w-0 flex-1 truncate">
         {displayName(data.label)}
       </span>
-      {trailing && (
+      {trailing && !selected && (
         <span aria-hidden className="shrink-0 text-[10px] opacity-70">
           {trailing}
         </span>
+      )}
+      {!data.missing && (
+        <button
+          type="button"
+          data-testid="mss-map-portal-open"
+          aria-label={`Open ${data.label}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onActivate();
+          }}
+          onMouseDown={(e) => e.stopPropagation()}
+          className={`nodrag nopan mss-pill shrink-0 border px-2 py-0.5 text-[10px] font-semibold transition-opacity ${
+            selected ? "opacity-100" : "mss-touch-more-btn opacity-0"
+          }`}
+          style={{
+            borderColor: "var(--mss-cta)",
+            background: "var(--accent-soft)",
+            color: "var(--mss-cta)",
+          }}
+        >
+          Open ↗
+        </button>
       )}
       {data.missing && (
         <span
@@ -97,7 +123,7 @@ function PortalShell({
 }
 
 export const DialogueFilePortalNode = React.memo(
-  function DialogueFilePortalNode({ data }: NodeProps) {
+  function DialogueFilePortalNode({ data, selected }: NodeProps) {
     const { onOpenScript } = useFolioMapActions();
     const ref = data as unknown as DialogueRefNodeData;
     return (
@@ -106,6 +132,7 @@ export const DialogueFilePortalNode = React.memo(
         icon="📄"
         data={ref}
         trailing=".dialogue"
+        selected={selected}
         onActivate={() => onOpenScript(ref.path)}
       />
     );
@@ -113,7 +140,7 @@ export const DialogueFilePortalNode = React.memo(
 );
 
 export const DialogueFolderPortalNode = React.memo(
-  function DialogueFolderPortalNode({ data }: NodeProps) {
+  function DialogueFolderPortalNode({ data, selected }: NodeProps) {
     const { onFocusFolder } = useFolioMapActions();
     const ref = data as unknown as DialogueRefNodeData;
     return (
@@ -121,6 +148,7 @@ export const DialogueFolderPortalNode = React.memo(
         testId="mss-map-folder-node"
         icon="📁"
         data={ref}
+        selected={selected}
         onActivate={() => onFocusFolder(ref.path)}
       />
     );

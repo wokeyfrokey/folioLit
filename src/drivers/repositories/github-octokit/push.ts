@@ -42,6 +42,12 @@ function normalizePath(p: string): string {
 function assertPathInScope(repoPath: string, targetDialogueDir: string): string {
   const normPath = normalizePath(repoPath);
   const normDir = normalizePath(targetDialogueDir);
+  if (normDir === "") {
+    if (!normPath || normPath.split("/").includes("..")) {
+      throw new ScopeViolationError(repoPath, targetDialogueDir);
+    }
+    return normPath;
+  }
   if (!normPath.startsWith(`${normDir}/`)) {
     throw new ScopeViolationError(repoPath, targetDialogueDir);
   }

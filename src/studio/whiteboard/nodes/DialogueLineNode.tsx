@@ -90,6 +90,7 @@ const VIEW_HINT: Record<CardBBCodeView, string> = {
 
 /** One stacked line of a grouped card: fully editable, individually removable. */
 const DialogueRow = React.memo(function DialogueRow({
+  nodeId,
   row,
   showRemove,
   tagDraftValue,
@@ -99,6 +100,7 @@ const DialogueRow = React.memo(function DialogueRow({
   onCancelTag,
   onSplitFocus,
 }: {
+  nodeId: string;
   row: DialogueBeatRow;
   showRemove: boolean;
   /** Non-null while THIS row owns the `+ Tag` draft input. */
@@ -110,8 +112,14 @@ const DialogueRow = React.memo(function DialogueRow({
   /** Hands the freshly created half-line's uid up for caret autofocus. */
   onSplitFocus: (newBeatUid: string) => void;
 }) {
-  const { mutations, castOptions, registerCharacter, knownExpressions, detachNode } =
-    useWhiteboardActions();
+  const {
+    mutations,
+    castOptions,
+    registerCharacter,
+    knownExpressions,
+    detachNode,
+    focusNodeForKeyboard,
+  } = useWhiteboardActions();
   const listSalt = row.uid.replace(/[^a-zA-Z0-9]/g, "");
 
   const speaker = useCommitOnLeave(row.speaker, (next) =>
@@ -469,7 +477,7 @@ const DialogueRow = React.memo(function DialogueRow({
       </div>
 
       <div className="flex items-start gap-1">
-        <div className="flex shrink-0 flex-col items-stretch gap-0.5">
+        <div className="flex shrink-0 flex-col items-stretch gap-2 md:gap-0.5 [@media(pointer:coarse)]:gap-2">
         <m.button
           type="button"
           aria-label="Rich text & BBCode effects"
@@ -545,7 +553,15 @@ const DialogueRow = React.memo(function DialogueRow({
             </m.button>
           )}
         </div>
-        <div className="min-w-0 flex-1" ref={proseWrapRef}>
+        <div
+          className="min-w-0 flex-1"
+          ref={proseWrapRef}
+          onFocusCapture={(e) => {
+            if ((e.target as HTMLElement | null)?.tagName === "TEXTAREA") {
+              focusNodeForKeyboard(nodeId);
+            }
+          }}
+        >
           {activeView === "stripped" ? (
             // Read-only clean view. Click or keyboard focus reveals the raw
             // textarea (auto-focused) — nothing here can edit or commit text,
@@ -723,8 +739,14 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
   id,
   data,
 }: NodeProps<StudioNode>) {
-  const { mutations, requestFunctionDrop, openQuickCreate, splitCardAtRow } =
-    useWhiteboardActions();
+  const {
+    mutations,
+    requestFunctionDrop,
+    openQuickCreate,
+    splitCardAtRow,
+    armedFunction,
+    insertArmedFunction,
+  } = useWhiteboardActions();
   const [tagDraft, setTagDraft] = useState<{ uid: string; value: string } | null>(
     null
   );
@@ -856,7 +878,7 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
                     setDividerHint(null);
                   }}
                   onDrop={(e) => onDividerDrop(rows[index - 1]!.uid, e)}
-                  animate={{ height: dividerHint === row.uid ? 26 : 16 }}
+                  animate={{ height: dividerHint === row.uid || armedFunction ? 26 : 16 }}
                   transition={SPRING_GENTLE}
                   className={`group/div relative my-1 flex items-center rounded ${
                     dividerHint === row.uid ? "mss-divider-breathing" : ""
@@ -874,16 +896,41 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
                     className="block w-full border-t border-dashed"
                     style={{
                       borderColor:
-                        dividerHint === row.uid
+                        dividerHint === row.uid || armedFunction
                           ? "var(--mss-cta)"
                           : "var(--mss-border)",
-                      opacity: dividerHint === row.uid ? 1 : 0.8,
+                      opacity: dividerHint === row.uid || armedFunction ? 1 : 0.8,
                     }}
                   />
                   {dividerHint === row.uid ? (
                     <span className="ml-1 text-[8px] font-bold" style={{ color: "var(--mss-cta)" }}>
                       ƒ drop
                     </span>
+                  ) : armedFunction ? (
+                    <m.button
+                      type="button"
+                      aria-label={`Insert ${armedFunction.name} between these lines`}
+                      title={`Tap to insert ${armedFunction.singleton}.${armedFunction.name}() here`}
+                      data-testid="mss-divider-insert-fn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        insertArmedFunction(rows[index - 1]!.uid, "after", {
+                          x: e.clientX,
+                          y: e.clientY,
+                        });
+                      }}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      whileTap={TAP_DETENT}
+                      transition={SPRING_TACTILE}
+                      className="nodrag nopan mss-pill absolute left-1/2 -translate-x-1/2 border px-2.5 py-0.5 text-[10px] font-bold leading-4 shadow-md"
+                      style={{
+                        borderColor: "var(--mss-card-bg)",
+                        background: "var(--mss-cta)",
+                        color: "var(--mss-cta-ink)",
+                      }}
+                    >
+                      + ƒ {armedFunction.name}
+                    </m.button>
                   ) : (
                     <m.button
                       type="button"
@@ -910,6 +957,7 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
                 </m.div>
               )}
               <DialogueRow
+                nodeId={id}
                 row={row}
                 showRemove={true}
                 onSplitFocus={handleSplitFocus}

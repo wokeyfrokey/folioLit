@@ -1,14 +1,18 @@
 import {
   buildSemanticUid,
   type BeatNode,
+  type ChoiceHubNode,
   type ChoiceOptionModel,
   type ConditionBranch,
+  type ConditionNode,
   type DialogueLineNode as DialogueLineBeat,
+  type NarrativeProjectAST,
   type ScriptFileAST,
   type TagEntry,
   type TitleSectionNode,
 } from "./ast/narrative-ast";
 import { createSyntheticSpan, markSpanDirty } from "./ast/source-span";
+import { formatGdArg } from "./reflection/typed-params";
 import { driverRegistry } from "./registry/driver-registry";
 
 export const TITLE_UID_PREFIX = "title_";
@@ -1542,5 +1546,1248 @@ export function mergeAdjacentDialogueCards(
 
   return changed ? commitCoreMutation(file, sections) : file;
 }
+
+/* ========================================================================== */
+/*  Canonical beat identity, editing, and socket-rewiring mutations           */
+/*  (Single source of truth — src/studio/whiteboard/beat-mutations.ts         */
+/*   re-exports everything from here.)                                        */
+/* ========================================================================== */
+
+function syntheticSpan(file: ScriptFileAST) {
+  return createSyntheticSpan(file.indentUnit, file.lineEnding);
+}
+
+function containsBeatInTree(
+  nodes: readonly BeatNode[],
+  predicate: (node: BeatNode) => boolean
+): boolean {
+  for (const node of nodes) {
+    if (predicate(node)) {
+      return true;
+    }
+    if (node.kind === "choice_hub") {
+      for (const option of node.options) {
+        if (containsBeatInTree(option.body, predicate)) return true;
+      }
+    } else if (node.kind === "condition") {
+      for (const branch of node.branches) {
+        if (containsBeatInTree(branch.body, predicate)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * The tag the canvas presents as a line's facial expression: an explicit
+ * `[#expression:Smirk]` / `[#expr:Smirk]` pair, or Dialogue Manager's bare
+ * `[#Smirk]`. Shared by rendering and mutation so an edit always targets the
+ * slot the writer is looking at.
+ */
+export function findExpressionTag<T extends { key: string; value: string }>(
+  tags: readonly T[]
+): T | undefined {
+  return (
+    tags.find((tag) => tag.key === "expression" || tag.key === "expr") ??
+    tags.find((tag) => tag.value.length === 0)
+  );
+}
+
+/**
+ * `Jas [#Smirk]: hello` is legal Dialogue Manager syntax, but the strict
+ * `^Name:` speaker regex cannot see a name that a tag precedes, so the parser
+ * returns an empty speaker with `Jas : hello` as the prose. This recovers the
+ * identity for display *and* for editing (so a canvas edit of such a line writes
+ * a real speaker instead of typing into the prose). The AST itself is only
+ * changed when the writer actually edits, keeping emission byte-verbatim.
+ */
+export function deriveDialogueIdentity(beat: {
+  speaker: string;
+  text: string;
+}): { speaker: string; text: string; derived: boolean } {
+  if (beat.speaker.length > 0) {
+    return { speaker: beat.speaker, text: beat.text, derived: false };
+  }
+  const match = /^([A-Z][A-Za-z0-9_]*)\s*:\s*(.+)$/.exec(beat.text);
+  if (!match) {
+    return { speaker: "", text: beat.text, derived: false };
+  }
+  return { speaker: match[1] ?? "", text: (match[2] ?? "").trim(), derived: true };
+}
+
+/** The section a canvas node belongs to (`title_<uid>` nodes carry their own). */
+export function sectionUidForBeat(file: ScriptFileAST, beatUid: string): string | null {
+  if (beatUid.startsWith(TITLE_UID_PREFIX)) {
+    return beatUid.slice(TITLE_UID_PREFIX.length);
+  }
+  for (const section of file.sections) {
+    if (containsBeatInTree(section.body, (beat) => beat.uid === beatUid)) {
+      return section.uid;
+    }
+  }
+  return null;
+}
+
+/** Looks a beat up anywhere in the file, including nested option/branch bodies. */
+export function findBeatInFile(
+  file: ScriptFileAST,
+  beatUid: string
+): BeatNode | null {
+  if (beatUid.startsWith(TITLE_UID_PREFIX)) {
+    return null;
+  }
+  let found: BeatNode | null = null;
+  const walk = (nodes: readonly BeatNode[]): void => {
+    for (const node of nodes) {
+      if (found) {
+        return;
+      }
+      if (node.uid === beatUid) {
+        found = node;
+        return;
+      }
+      if (node.kind === "choice_hub") {
+        for (const option of node.options) walk(option.body);
+      } else if (node.kind === "condition") {
+        for (const branch of node.branches) walk(branch.body);
+      }
+    }
+  };
+  walk(file.preamble);
+  for (const section of file.sections) {
+    walk(section.body);
+    if (found) {
+      return found;
+    }
+  }
+  return found;
+}
+
+/** Immutably rewrites the beat subtree of one section. */
+function mapBeatTree(
+  section: TitleSectionNode,
+  targetUid: string,
+  replace: (node: BeatNode) => BeatNode
+): TitleSectionNode {
+  const walk = (nodes: readonly BeatNode[]): BeatNode[] =>
+    nodes.map((node) => {
+      if (node.uid === targetUid) {
+        return replace(node);
+      }
+      if (node.kind === "choice_hub") {
+        return {
+          ...node,
+          options: node.options.map((option) => ({
+            ...option,
+            body: walk(option.body),
+          })),
+        };
+      }
+      if (node.kind === "condition") {
+        return {
+          ...node,
+          branches: node.branches.map((branch) => ({
+            ...branch,
+            body: walk(branch.body),
+          })),
+        };
+      }
+      return node;
+    });
+
+  return { ...section, body: walk(section.body) };
+}
+
+function mapAllSections(
+  file: ScriptFileAST,
+  mutate: (section: TitleSectionNode) => TitleSectionNode
+): TitleSectionNode[] {
+  return file.sections.map(mutate);
+}
+
+/**
+ * Inserts `beat` directly after `sourceUid`. Works for nested option/branch
+ * beats and for `title_<sectionUid>` anchors (insert at section start), so a
+ * `+` click never silently targets the first match in the file.
+ */
+export function insertBeatAfter(
+  file: ScriptFileAST,
+  sourceUid: string,
+  beat: BeatNode,
+  where: "before" | "after" = "after"
+): ScriptFileAST {
+  let changed = false;
+  const walk = (nodes: readonly BeatNode[]): BeatNode[] => {
+    const next: BeatNode[] = [];
+    for (const node of nodes) {
+      if (node.uid === sourceUid) {
+        next.push(...(where === "before" ? [beat, node] : [node, beat]));
+        changed = true;
+        continue;
+      }
+      if (node.kind === "choice_hub") {
+        next.push({
+          ...node,
+          options: node.options.map((option) => ({
+            ...option,
+            body: walk(option.body),
+          })),
+        });
+        continue;
+      }
+      if (node.kind === "condition") {
+        next.push({
+          ...node,
+          branches: node.branches.map((branch) => ({
+            ...branch,
+            body: walk(branch.body),
+          })),
+        });
+        continue;
+      }
+      next.push(node);
+    }
+    return next;
+  };
+
+  const titleMatch = /^title_(.+)$/.exec(sourceUid);
+  if (titleMatch) {
+    const sectionUid = titleMatch[1] ?? "";
+    const sections = file.sections.map((section) =>
+      section.uid === sectionUid ? { ...section, body: [beat, ...section.body] } : section
+    );
+    if (sections.some((section, index) => section !== file.sections[index])) {
+      return commitCoreMutation(file, sections);
+    }
+    return file;
+  }
+
+  const sections = mapAllSections(file, (section) => {
+    const body = walk(section.body);
+    return changed ? { ...section, body } : section;
+  });
+
+  return changed ? commitCoreMutation(file, sections) : file;
+}
+
+/** Appends a fresh `- Option` row with its own deterministic `option-<n>` handle. */
+export function appendChoiceOption(
+  file: ScriptFileAST,
+  hubUid: string,
+  text = "New Option"
+): ScriptFileAST {
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, hubUid, (node) => {
+      if (node.kind !== "choice_hub") {
+        return node;
+      }
+      changed = true;
+      const index = node.options.length;
+      const option: ChoiceOptionModel = {
+        uid: `${node.uid}::option::${index}`,
+        text: `${text} ${index + 1}`,
+        tags: [],
+        guardExpr: "",
+        inlineJumpTarget: null,
+        body: [],
+        span: syntheticSpan(file),
+      };
+      return { ...node, options: [...node.options, option] };
+    })
+  );
+  return changed ? commitCoreMutation(file, sections) : file;
+}
+
+/**
+ * Appends an `elif` / `else` branch to a condition gate. New `elif` branches are
+ * inserted before an existing `else` so the fallthrough stays last, and every
+ * branch keeps its own index-stable `branch-<n>` handle.
+ */
+export function appendConditionBranch(
+  file: ScriptFileAST,
+  conditionUid: string,
+  keyword: Exclude<ConditionBranch["branchKind"], "random_weight"> = "elif",
+  conditionExpr = 'StoryState.has_flag("new_flag")'
+): ScriptFileAST {
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, conditionUid, (node) => {
+      if (node.kind !== "condition") {
+        return node;
+      }
+      const elseIndex = node.branches.findIndex(
+        (entry) => entry.branchKind === "else"
+      );
+      if (keyword === "else" && elseIndex !== -1 && node.mode !== "random_weight") {
+        return node;
+      }
+      changed = true;
+      const branchKind: ConditionBranch["branchKind"] =
+        node.mode === "random_weight" ? "random_weight" : keyword;
+      const branch: ConditionBranch = {
+        branchKind,
+        conditionExpr: branchKind === "else" ? "" : conditionExpr,
+        ...(branchKind === "random_weight" ? { weight: 1 } : {}),
+        body: [],
+        span: syntheticSpan(file),
+      };
+      const branches = [...node.branches];
+      if (branchKind === "else" || elseIndex === -1) {
+        branches.push(branch);
+      } else {
+        branches.splice(elseIndex, 0, branch);
+      }
+      return { ...node, branches };
+    })
+  );
+  return changed ? commitCoreMutation(file, sections) : file;
+}
+
+/** Wires a choice option row onto a jump target (section, file or `END`). */
+export function setOptionTarget(
+  file: ScriptFileAST,
+  hubUid: string,
+  optionIndex: number,
+  targetRaw: string | null
+): ScriptFileAST {
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, hubUid, (node) => {
+      if (node.kind !== "choice_hub") {
+        return node;
+      }
+      const option = node.options[optionIndex];
+      if (!option) {
+        return node;
+      }
+      if (option.inlineJumpTarget === targetRaw && option.span.dirty) {
+        return node;
+      }
+      changed = true;
+      const options = node.options.map((entry, index) =>
+        index === optionIndex
+          ? { ...entry, inlineJumpTarget: targetRaw, span: markSpanDirty(entry.span) }
+          : entry
+      );
+      return { ...node, options };
+    })
+  );
+  return changed ? commitCoreMutation(file, sections) : file;
+}
+
+/** Clears the dirty flag on one beat (any depth) so the verbatim span returns. */
+export function revertBeat(file: ScriptFileAST, beatUid: string): ScriptFileAST {
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, beatUid, (node) => {
+      changed = true;
+      return { ...node, span: { ...node.span, dirty: false } };
+    })
+  );
+  return changed ? { ...file, sections } : file;
+}
+
+/** Updates dialogue prose and flags only that span dirty (surgical emit). */
+export function updateBeatText(
+  file: ScriptFileAST,
+  beatUid: string,
+  newText: string
+): ScriptFileAST {
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, beatUid, (node) => {
+      if (node.kind !== "dialogue_line") {
+        return node;
+      }
+      if (node.text === newText && node.span.dirty) {
+        return node;
+      }
+      changed = true;
+      return { ...node, text: newText, span: markSpanDirty(node.span) };
+    })
+  );
+  return changed ? { ...file, sections, dirty: true } : file;
+}
+
+/** Updates a beat's expression/condition text without touching sibling nodes. */
+export function updateBranchCondition(
+  file: ScriptFileAST,
+  conditionUid: string,
+  branchIndex: number,
+  conditionExpr: string
+): ScriptFileAST {
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, conditionUid, (node) => {
+      if (node.kind !== "condition") {
+        return node;
+      }
+      const branch = node.branches[branchIndex];
+      if (!branch || branch.branchKind === "else") {
+        return node;
+      }
+      if (branch.conditionExpr === conditionExpr && branch.span.dirty) {
+        return node;
+      }
+      changed = true;
+      const branches = node.branches.map((entry, index) =>
+        index === branchIndex
+          ? { ...entry, conditionExpr, span: markSpanDirty(entry.span) }
+          : entry
+      );
+      return { ...node, branches };
+    })
+  );
+  return changed ? commitCoreMutation(file, sections) : file;
+}
+
+/** Removes one branch from a condition gate via `deleteConditionBranchSafely`. */
+export function removeConditionBranch(
+  file: ScriptFileAST,
+  conditionUid: string,
+  branchIndex: number
+): ScriptFileAST {
+  return deleteConditionBranchSafely(file, conditionUid, branchIndex).file;
+}
+
+/** Rewrites an existing `do Owner.func(...)` mutation in place. */
+export function updateFunctionCall(
+  file: ScriptFileAST,
+  beatUid: string,
+  callee: string,
+  args: readonly string[]
+): ScriptFileAST {
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, beatUid, (node) => {
+      if (node.kind !== "function_call") {
+        return node;
+      }
+      changed = true;
+      const keyword = /^(do|call|emit|wait|speed)\b/.exec(node.rawExpression)?.[1] ?? "do";
+      const rawExpression = `${keyword} ${callee}(${args.map(formatGdArg).join(", ")})`;
+      return {
+        ...node,
+        callee,
+        args: [...args],
+        rawExpression,
+        span: { ...node.span, rawText: rawExpression, dirty: true },
+      };
+    })
+  );
+  return changed ? commitCoreMutation(file, sections) : file;
+}
+
+function collapseProse(text: string): string {
+  return text.replace(/[\r\n]+/g, " ").replace(/[ \t]{2,}/g, " ").trim();
+}
+
+function adoptDerivedSpeaker(
+  node: DialogueLineBeat,
+  patch: { speaker?: string; text?: string }
+): { speaker: string; text: string } {
+  const identity = deriveDialogueIdentity(node);
+  return {
+    speaker: patch.speaker !== undefined ? patch.speaker : identity.speaker,
+    text: patch.text !== undefined ? collapseProse(patch.text) : identity.text,
+  };
+}
+
+function resolveIdentity(node: DialogueLineBeat): DialogueLineBeat {
+  const identity = deriveDialogueIdentity(node);
+  if (!identity.derived) {
+    return node;
+  }
+  return { ...node, speaker: identity.speaker, text: identity.text };
+}
+
+/**
+ * Patches a dialogue line's speaker and/or prose in one commit. An empty speaker
+ * is meaningful: it renders as narration (`Just prose.`), not a missing value.
+ */
+export function editDialogueBeat(
+  file: ScriptFileAST,
+  beatUid: string,
+  patch: { speaker?: string; text?: string }
+): ScriptFileAST {
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, beatUid, (node) => {
+      if (node.kind !== "dialogue_line") {
+        return node;
+      }
+      const next = adoptDerivedSpeaker(node, patch);
+      const speaker = next.speaker.trim();
+      if (speaker === node.speaker && next.text === node.text) {
+        return node;
+      }
+      changed = true;
+      return {
+        ...node,
+        speaker,
+        text: next.text,
+        span: markSpanDirty(node.span),
+      };
+    })
+  );
+  return changed ? commitCoreMutation(file, sections) : file;
+}
+
+/** Writes the expression tag (`[#Smirk]`) of a dialogue line. */
+export function setBeatExpression(
+  file: ScriptFileAST,
+  beatUid: string,
+  expression: string
+): ScriptFileAST {
+  const wanted = expression.replace(/^[#\[\]]+|[#\[\]]+$/g, "").trim();
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, beatUid, (node) => {
+      if (node.kind !== "dialogue_line") {
+        return node;
+      }
+      const current = findExpressionTag(node.tags);
+      const currentName = current
+        ? current.value.length > 0
+          ? current.value
+          : current.key
+        : "";
+      if (currentName === wanted) {
+        return node;
+      }
+      changed = true;
+      const base = resolveIdentity(node);
+      if (wanted.length === 0) {
+        return {
+          ...base,
+          tags: current ? base.tags.filter((tag) => tag !== current) : base.tags,
+          span: markSpanDirty(base.span),
+        };
+      }
+      if (current) {
+        return {
+          ...base,
+          tags: base.tags.map((tag) =>
+            tag === current ? { key: wanted, value: "", raw: "" } : tag
+          ),
+          span: markSpanDirty(base.span),
+        };
+      }
+      return {
+        ...base,
+        tags: [{ key: wanted, value: "", raw: "" }, ...base.tags],
+        span: markSpanDirty(base.span),
+      };
+    })
+  );
+  return changed ? commitCoreMutation(file, sections) : file;
+}
+
+/** Appends a `[#key:value]` tag to a dialogue line (`+ Tag` on the card). */
+export function addBeatTag(
+  file: ScriptFileAST,
+  beatUid: string,
+  key: string,
+  value = ""
+): ScriptFileAST {
+  const tagKey = key.replace(/^[#\[\]:]+|[#\[\]]+$/g, "").trim();
+  if (tagKey.length === 0) {
+    return file;
+  }
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, beatUid, (node) => {
+      if (node.kind !== "dialogue_line") {
+        return node;
+      }
+      if (node.tags.some((tag) => tag.key === tagKey)) {
+        return node;
+      }
+      changed = true;
+      const base = resolveIdentity(node);
+      return {
+        ...base,
+        tags: [...base.tags, { key: tagKey, value: value.trim(), raw: "" }],
+        span: markSpanDirty(base.span),
+      };
+    })
+  );
+  return changed ? commitCoreMutation(file, sections) : file;
+}
+
+/** Drops one tag from a dialogue line by key. */
+export function removeBeatTag(
+  file: ScriptFileAST,
+  beatUid: string,
+  key: string
+): ScriptFileAST {
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, beatUid, (node) => {
+      if (node.kind !== "dialogue_line") {
+        return node;
+      }
+      const kept = node.tags.filter((tag) => tag.key !== key);
+      if (kept.length === node.tags.length) {
+        return node;
+      }
+      changed = true;
+      const base = resolveIdentity(node);
+      return { ...base, tags: kept, span: markSpanDirty(base.span) };
+    })
+  );
+  return changed ? commitCoreMutation(file, sections) : file;
+}
+
+/** Renames a choice option's player-facing label, addressed by option uid. */
+export function editChoiceOptionText(
+  file: ScriptFileAST,
+  hubUid: string,
+  optionUid: string,
+  text: string
+): ScriptFileAST {
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, hubUid, (node) => {
+      if (node.kind !== "choice_hub") {
+        return node;
+      }
+      const index = node.options.findIndex((option) => option.uid === optionUid);
+      if (index < 0) {
+        return node;
+      }
+      const option = node.options[index]!;
+      const nextText = collapseProse(text);
+      if (option.text === nextText) {
+        return node;
+      }
+      changed = true;
+      const options = node.options.map((entry, entryIndex) =>
+        entryIndex === index
+          ? { ...entry, text: nextText, span: markSpanDirty(entry.span) }
+          : entry
+      );
+      return { ...node, options, span: markSpanDirty(node.span) };
+    })
+  );
+  return changed ? commitCoreMutation(file, sections) : file;
+}
+
+/** Retargets a `=> section` / `=> file/section` portal beat and rewires it. */
+export function editPortalTarget(
+  file: ScriptFileAST,
+  beatUid: string,
+  targetRaw: string
+): ScriptFileAST {
+  const target = targetRaw.trim().replace(/^=>+\s*/, "").trim();
+  if (target.length === 0) {
+    return file;
+  }
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, beatUid, (node) => {
+      if (node.kind !== "portal_jump") {
+        return node;
+      }
+      if (node.targetRaw === target) {
+        return node;
+      }
+      changed = true;
+      const slash = target.indexOf("/");
+      const title = slash >= 0 ? target.slice(slash + 1) : target;
+      return {
+        ...node,
+        targetRaw: target,
+        ...(slash >= 0 ? { targetFile: target.slice(0, slash) } : {}),
+        ...(title.length > 0 ? { targetTitle: title } : {}),
+        span: markSpanDirty(node.span),
+      };
+    })
+  );
+  return changed ? commitCoreMutation(file, sections) : file;
+}
+
+/** Edits a `# comment` beat's text. */
+export function editCommentText(
+  file: ScriptFileAST,
+  beatUid: string,
+  text: string
+): ScriptFileAST {
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, beatUid, (node) => {
+      if (node.kind !== "comment_trivia" || node.isBlankLine) {
+        return node;
+      }
+      const stripped = collapseProse(text).replace(/^#+\s*/, "").trim();
+      const next = stripped.length > 0 ? ` ${stripped}` : "";
+      if (next === node.text) {
+        return node;
+      }
+      changed = true;
+      return { ...node, text: next, span: markSpanDirty(node.span) };
+    })
+  );
+  return changed ? commitCoreMutation(file, sections) : file;
+}
+
+/** Deterministic uid for studio-authored beats (never index- or time-based collisions). */
+export function makeSyntheticBeatUid(
+  parentUid: string,
+  kind: string,
+  index: number
+): string {
+  return `${parentUid}::${kind}::${index}`;
+}
+
+/** Convenience for callers that only know the project, not the file object. */
+export function replaceFileInProject(
+  project: NarrativeProjectAST,
+  fileId: string,
+  file: ScriptFileAST
+): NarrativeProjectAST {
+  return { ...project, files: { ...project.files, [fileId]: file } };
+}
+
+export function isChoiceHub(node: BeatNode): node is ChoiceHubNode {
+  return node.kind === "choice_hub";
+}
+
+export function isConditionNode(node: BeatNode): node is ConditionNode {
+  return node.kind === "condition";
+}
+
+/** Deletes one beat anywhere in the file via `deleteNodeSafely`. */
+export function removeBeat(file: ScriptFileAST, beatUid: string): ScriptFileAST {
+  return deleteNodeSafely(file, beatUid).file;
+}
+
+export function removeChoiceOption(
+  file: ScriptFileAST,
+  hubUid: string,
+  optionUidOrIndex: string | number
+): ScriptFileAST {
+  return deleteChoiceOptionSafely(file, hubUid, optionUidOrIndex).file;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Blender-style socket rewiring (CST-driven, single outgoing slot)   */
+/* ------------------------------------------------------------------ */
+
+export interface SocketConnection {
+  /** Canvas node id of the wire origin: beat uid or `title_<sectionUid>`. */
+  sourceNodeId: string;
+  /** Fork handle (`option-0`, `branch-1`, …) or null for beat outputs. */
+  sourceHandle?: string | null;
+  /** Canvas node id of the drop target: title header, beat card or END. */
+  targetNodeId: string;
+}
+
+type SocketTarget =
+  | { kind: "section"; raw: string; sectionUid: string }
+  | { kind: "end" };
+
+function countBeatsOf(file: ScriptFileAST, kind: BeatNode["kind"]): number {
+  let total = 0;
+  const walk = (nodes: readonly BeatNode[]): void => {
+    for (const node of nodes) {
+      if (node.kind === kind) {
+        total += 1;
+      } else if (node.kind === "choice_hub") {
+        for (const option of node.options) walk(option.body);
+      } else if (node.kind === "condition") {
+        for (const branch of node.branches) walk(branch.body);
+      }
+    }
+  };
+  walk(file.preamble);
+  for (const section of file.sections) walk(section.body);
+  return total;
+}
+
+function jumpSpan(file: ScriptFileAST, rawText: string) {
+  return { ...syntheticSpan(file), rawText };
+}
+
+function portalBeat(file: ScriptFileAST, raw: string, keepUid?: string): BeatNode {
+  return {
+    uid:
+      keepUid ?? `${file.fileId}::portal_jump::${countBeatsOf(file, "portal_jump")}`,
+    kind: "portal_jump",
+    targetRaw: raw,
+    targetTitle: raw,
+    span: jumpSpan(file, `=> ${raw}`),
+  };
+}
+
+function endBeat(file: ScriptFileAST, keepUid?: string): BeatNode {
+  return {
+    uid:
+      keepUid ??
+      `${file.fileId}::end_terminal::${countBeatsOf(file, "end_terminal")}`,
+    kind: "end_terminal",
+    hardStop: false,
+    span: jumpSpan(file, "=> END"),
+  };
+}
+
+/** 1-click quick-fix for DM103 (implicit fall-through): appends a `=> END`. */
+export function appendEndToSection(
+  file: ScriptFileAST,
+  sectionUid: string
+): ScriptFileAST {
+  const section = file.sections.find((s) => s.uid === sectionUid);
+  if (!section) {
+    return file;
+  }
+  const last = section.body[section.body.length - 1];
+  if (last && (last.kind === "end_terminal" || last.kind === "portal_jump")) {
+    return file;
+  }
+  const sections = file.sections.map((s) =>
+    s.uid === sectionUid ? { ...s, body: [...s.body, endBeat(file)] } : s
+  );
+  return commitCoreMutation(file, sections);
+}
+
+function optionIndexOfHandle(handle?: string | null): number | null {
+  const match = handle ? /^option-(\d+)$/.exec(handle) : null;
+  return match ? Number(match[1]) : null;
+}
+
+function branchIndexOfHandle(handle?: string | null): number | null {
+  const match = handle ? /^branch-(\d+)$/.exec(handle) : null;
+  return match ? Number(match[1]) : null;
+}
+
+/** Translates a canvas target id into the jump the AST can express. */
+export function resolveSocketTarget(
+  file: ScriptFileAST,
+  targetNodeId: string
+): SocketTarget | null {
+  const titleMatch = /^title_(.+)$/.exec(targetNodeId);
+  if (titleMatch) {
+    const section = file.sections.find((s) => s.uid === titleMatch[1]);
+    return section
+      ? { kind: "section", raw: section.title, sectionUid: section.uid }
+      : null;
+  }
+  const beat = findBeatInFile(file, targetNodeId);
+  if (!beat) {
+    return null;
+  }
+  if (beat.kind === "end_terminal") {
+    return { kind: "end" };
+  }
+  if (beat.kind === "portal_jump") {
+    const dest = file.sections.find(
+      (s) => s.title.toLowerCase() === beat.targetRaw.trim().toLowerCase()
+    );
+    return {
+      kind: "section",
+      raw: beat.targetRaw,
+      sectionUid: dest?.uid ?? "",
+    };
+  }
+  const ownerUid = sectionUidForBeat(file, targetNodeId);
+  const owner = file.sections.find((s) => s.uid === ownerUid);
+  return owner
+    ? { kind: "section", raw: owner.title, sectionUid: owner.uid }
+    : null;
+}
+
+function rewriteBodyTail(
+  file: ScriptFileAST,
+  body: readonly BeatNode[],
+  target: SocketTarget
+): BeatNode[] | null {
+  const last = body[body.length - 1];
+  if (target.kind === "end") {
+    if (!last || last.kind === "end_terminal") {
+      return last ? null : [...body, endBeat(file)];
+    }
+    if (last.kind === "portal_jump") {
+      return [...body.slice(0, -1), endBeat(file, last.uid)];
+    }
+    return [...body, endBeat(file)];
+  }
+  if (last && last.kind === "portal_jump") {
+    if (last.targetRaw === target.raw) {
+      return null;
+    }
+    return [...body.slice(0, -1), portalBeat(file, target.raw, last.uid)];
+  }
+  if (last && last.kind === "end_terminal") {
+    return [...body.slice(0, -1), portalBeat(file, target.raw, last.uid)];
+  }
+  return [...body, portalBeat(file, target.raw)];
+}
+
+function dropTailJump(body: readonly BeatNode[]): BeatNode[] | null {
+  const last = body[body.length - 1];
+  if (last && (last.kind === "portal_jump" || last.kind === "end_terminal")) {
+    return body.slice(0, -1);
+  }
+  return null;
+}
+
+function rewriteBeatLists(
+  file: ScriptFileAST,
+  onList: (list: readonly BeatNode[]) => readonly BeatNode[] | null
+): { preamble: BeatNode[]; sections: TitleSectionNode[]; changed: boolean } {
+  let changed = false;
+  const walk = (nodes: readonly BeatNode[]): BeatNode[] => {
+    const mapped = nodes.map((node) => {
+      if (node.kind === "choice_hub") {
+        return {
+          ...node,
+          options: node.options.map((option) => ({
+            ...option,
+            body: walk(option.body),
+          })),
+        };
+      }
+      if (node.kind === "condition") {
+        return {
+          ...node,
+          branches: node.branches.map((branch) => ({
+            ...branch,
+            body: walk(branch.body),
+          })),
+        };
+      }
+      return node;
+    });
+    const next = onList(mapped);
+    if (next === null) {
+      return mapped;
+    }
+    changed = true;
+    return [...next];
+  };
+  return {
+    preamble: walk(file.preamble),
+    sections: file.sections.map((section) => ({
+      ...section,
+      body: walk(section.body),
+    })),
+    changed,
+  };
+}
+
+function spliceJumpAfter(
+  file: ScriptFileAST,
+  anchorUid: string,
+  target: SocketTarget
+): ScriptFileAST {
+  const out = rewriteBeatLists(file, (list) => {
+    const index = list.findIndex((beat) => beat.uid === anchorUid);
+    if (index < 0) {
+      return null;
+    }
+    const following = list[index + 1];
+    if (target.kind === "end") {
+      if (following && following.kind === "end_terminal") {
+        return null;
+      }
+      if (following && following.kind === "portal_jump") {
+        return [
+          ...list.slice(0, index + 1),
+          endBeat(file, following.uid),
+          ...list.slice(index + 2),
+        ];
+      }
+      return [
+        ...list.slice(0, index + 1),
+        endBeat(file),
+        ...list.slice(index + 1),
+      ];
+    }
+    if (following && following.kind === "portal_jump") {
+      if (following.targetRaw === target.raw) {
+        return null;
+      }
+      return [
+        ...list.slice(0, index + 1),
+        portalBeat(file, target.raw, following.uid),
+        ...list.slice(index + 2),
+      ];
+    }
+    if (following && following.kind === "end_terminal") {
+      return [
+        ...list.slice(0, index + 1),
+        portalBeat(file, target.raw, following.uid),
+        ...list.slice(index + 2),
+      ];
+    }
+    return [
+      ...list.slice(0, index + 1),
+      portalBeat(file, target.raw),
+      ...list.slice(index + 1),
+    ];
+  });
+  return out.changed ? commitCoreMutation(file, out.sections, out.preamble) : file;
+}
+
+function rewireOptionSlot(
+  file: ScriptFileAST,
+  hubUid: string,
+  index: number,
+  target: SocketTarget
+): ScriptFileAST {
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, hubUid, (node) => {
+      if (node.kind !== "choice_hub") {
+        return node;
+      }
+      const option = node.options[index];
+      if (!option) {
+        return node;
+      }
+      const expressInline =
+        option.body.length === 0 && target.kind === "section";
+      const body = expressInline ? null : rewriteBodyTail(file, option.body, target);
+      const inlineChanged = expressInline
+        ? option.inlineJumpTarget !== target.raw
+        : option.inlineJumpTarget !== null;
+      if (body === null && !inlineChanged) {
+        return node;
+      }
+      changed = true;
+      return {
+        ...node,
+        options: node.options.map((entry, i) =>
+          i === index
+            ? {
+                ...entry,
+                ...(body ? { body } : {}),
+                inlineJumpTarget: expressInline ? target.raw : null,
+                ...(inlineChanged ? { span: markSpanDirty(entry.span) } : {}),
+              }
+            : entry
+        ),
+      };
+    })
+  );
+  return changed ? commitCoreMutation(file, sections) : file;
+}
+
+function rewireBranchSlot(
+  file: ScriptFileAST,
+  conditionUid: string,
+  index: number,
+  target: SocketTarget
+): ScriptFileAST {
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, conditionUid, (node) => {
+      if (node.kind !== "condition") {
+        return node;
+      }
+      const branch = node.branches[index];
+      if (!branch) {
+        return node;
+      }
+      const body = rewriteBodyTail(file, branch.body, target);
+      if (body === null) {
+        return node;
+      }
+      changed = true;
+      return {
+        ...node,
+        branches: node.branches.map((entry, i) =>
+          i === index ? { ...entry, body } : entry
+        ),
+      };
+    })
+  );
+  return changed ? commitCoreMutation(file, sections) : file;
+}
+
+/** Blender-style socket drop rewiring. */
+export function rewireConnection(
+  file: ScriptFileAST,
+  { sourceNodeId, sourceHandle, targetNodeId }: SocketConnection
+): ScriptFileAST {
+  const target = resolveSocketTarget(file, targetNodeId);
+  if (!target || sourceNodeId.length === 0 || sourceNodeId === targetNodeId) {
+    return file;
+  }
+
+  const optionIndex = optionIndexOfHandle(sourceHandle);
+  if (optionIndex !== null) {
+    return rewireOptionSlot(file, sourceNodeId, optionIndex, target);
+  }
+  const branchIndex = branchIndexOfHandle(sourceHandle);
+  if (branchIndex !== null) {
+    return rewireBranchSlot(file, sourceNodeId, branchIndex, target);
+  }
+
+  const titleMatch = /^title_(.+)$/.exec(sourceNodeId);
+  if (titleMatch) {
+    const section = file.sections.find((s) => s.uid === titleMatch[1]);
+    if (!section || (target.kind === "section" && target.sectionUid === section.uid)) {
+      return file;
+    }
+    const body = rewriteBodyTail(file, section.body, target);
+    if (body === null) {
+      return file;
+    }
+    return commitCoreMutation(
+      file,
+      file.sections.map((s) => (s.uid === section.uid ? { ...s, body } : s))
+    );
+  }
+
+  const anchor = findBeatInFile(file, sourceNodeId);
+  if (!anchor) {
+    return file;
+  }
+  if (anchor.kind === "portal_jump") {
+    if (target.kind === "end") {
+      const out = rewriteBeatLists(file, (list) => {
+        const i = list.findIndex((beat) => beat.uid === anchor.uid);
+        if (i < 0) {
+          return null;
+        }
+        if (list[i]!.kind === "end_terminal") {
+          return null;
+        }
+        return [...list.slice(0, i), endBeat(file, anchor.uid), ...list.slice(i + 1)];
+      });
+      return out.changed ? commitCoreMutation(file, out.sections, out.preamble) : file;
+    }
+    return editPortalTarget(file, anchor.uid, target.raw);
+  }
+  if (
+    anchor.kind === "choice_hub" ||
+    anchor.kind === "condition" ||
+    anchor.kind === "end_terminal"
+  ) {
+    return file;
+  }
+  if (target.kind === "section" && target.sectionUid === "" && target.raw === "") {
+    return file;
+  }
+  return spliceJumpAfter(file, anchor.uid, target);
+}
+
+/** Removes ONLY the jump/terminal link of one socket slot. */
+export function disconnectConnection(
+  file: ScriptFileAST,
+  { sourceNodeId, sourceHandle }: SocketConnection
+): ScriptFileAST {
+  const optionIndex = optionIndexOfHandle(sourceHandle);
+  if (optionIndex !== null) {
+    let changed = false;
+    const sections = mapAllSections(file, (section) =>
+      mapBeatTree(section, sourceNodeId, (node) => {
+        if (node.kind !== "choice_hub") {
+          return node;
+        }
+        const option = node.options[optionIndex];
+        if (!option) {
+          return node;
+        }
+        if (option.body.length === 0) {
+          if (option.inlineJumpTarget === null) {
+            return node;
+          }
+          changed = true;
+          return {
+            ...node,
+            options: node.options.map((entry, i) =>
+              i === optionIndex
+                ? {
+                    ...entry,
+                    inlineJumpTarget: null,
+                    span: markSpanDirty(entry.span),
+                  }
+                : entry
+            ),
+          };
+        }
+        const body = dropTailJump(option.body);
+        if (body === null) {
+          return node;
+        }
+        changed = true;
+        return {
+          ...node,
+          options: node.options.map((entry, i) =>
+            i === optionIndex ? { ...entry, body } : entry
+          ),
+        };
+      })
+    );
+    return changed ? commitCoreMutation(file, sections) : file;
+  }
+
+  const branchIndex = branchIndexOfHandle(sourceHandle);
+  if (branchIndex !== null) {
+    let changed = false;
+    const sections = mapAllSections(file, (section) =>
+      mapBeatTree(section, sourceNodeId, (node) => {
+        if (node.kind !== "condition") {
+          return node;
+        }
+        const branch = node.branches[branchIndex];
+        if (!branch) {
+          return node;
+        }
+        const body = dropTailJump(branch.body);
+        if (body === null) {
+          return node;
+        }
+        changed = true;
+        return {
+          ...node,
+          branches: node.branches.map((entry, i) =>
+            i === branchIndex ? { ...entry, body } : entry
+          ),
+        };
+      })
+    );
+    return changed ? commitCoreMutation(file, sections) : file;
+  }
+
+  const titleMatch = /^title_(.+)$/.exec(sourceNodeId);
+  if (titleMatch) {
+    const section = file.sections.find((s) => s.uid === titleMatch[1]);
+    if (!section) {
+      return file;
+    }
+    const body = dropTailJump(section.body);
+    return body === null
+      ? file
+      : commitCoreMutation(
+          file,
+          file.sections.map((s) => (s.uid === section.uid ? { ...s, body } : s))
+        );
+  }
+
+  const anchor = findBeatInFile(file, sourceNodeId);
+  if (!anchor) {
+    return file;
+  }
+  if (anchor.kind === "portal_jump" || anchor.kind === "end_terminal") {
+    return removeBeat(file, anchor.uid);
+  }
+  const out = rewriteBeatLists(file, (list) => {
+    const index = list.findIndex((beat) => beat.uid === sourceNodeId);
+    if (index < 0) {
+      return null;
+    }
+    const following = list[index + 1];
+    if (!following || (following.kind !== "portal_jump" && following.kind !== "end_terminal")) {
+      return null;
+    }
+    return [...list.slice(0, index + 1), ...list.slice(index + 2)];
+  });
+  return out.changed ? commitCoreMutation(file, out.sections, out.preamble) : file;
+}
+
 
 

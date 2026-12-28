@@ -7,8 +7,11 @@ import type {
   TitleSectionNode,
 } from "@core/ast/narrative-ast";
 import {
+  deriveDialogueIdentity,
   findDanglingPortals,
+  findExpressionTag,
   findUnreachableSections,
+  sectionUidForBeat,
 } from "@core/beat-mutations";
 import {
   JUMP_CHANNEL_OFFSET,
@@ -53,55 +56,7 @@ export function isTitleNodeId(nodeId: string): boolean {
   return nodeId.startsWith(TITLE_NODE_PREFIX);
 }
 
-/**
- * The tag the canvas presents as a line's facial expression: an explicit
- * `[#expression:Smirk]` / `[#expr:Smirk]` pair, or Dialogue Manager's bare
- * `[#Smirk]`. Shared by rendering and mutation so an edit always targets the
- * slot the writer is looking at.
- */
-export function findExpressionTag<T extends { key: string; value: string }>(
-  tags: readonly T[]
-): T | undefined {
-  return (
-    tags.find((tag) => tag.key === "expression" || tag.key === "expr") ??
-    tags.find((tag) => tag.value.length === 0)
-  );
-}
-
-/**
- * `Jas [#Smirk]: hello` is legal Dialogue Manager syntax, but the strict
- * `^Name:` speaker regex cannot see a name that a tag precedes, so the parser
- * returns an empty speaker with `Jas : hello` as the prose. This recovers the
- * identity for display *and* for editing (so a canvas edit of such a line writes
- * a real speaker instead of typing into the prose). The AST itself is only
- * changed when the writer actually edits, keeping emission byte-verbatim.
- */
-export function deriveDialogueIdentity(beat: {
-  speaker: string;
-  text: string;
-}): { speaker: string; text: string; derived: boolean } {
-  if (beat.speaker.length > 0) {
-    return { speaker: beat.speaker, text: beat.text, derived: false };
-  }
-  const match = /^([A-Z][A-Za-z0-9_]*)\s*:\s*(.+)$/.exec(beat.text);
-  if (!match) {
-    return { speaker: "", text: beat.text, derived: false };
-  }
-  return { speaker: match[1] ?? "", text: (match[2] ?? "").trim(), derived: true };
-}
-
-/** The section a canvas node belongs to (`title_<uid>` nodes carry their own). */
-export function sectionUidForBeat(file: ScriptFileAST, beatUid: string): string | null {
-  if (isTitleNodeId(beatUid)) {
-    return beatUid.slice(TITLE_NODE_PREFIX.length);
-  }
-  for (const section of file.sections) {
-    if (containsBeat(section.body, (beat) => beat.uid === beatUid)) {
-      return section.uid;
-    }
-  }
-  return null;
-}
+export { deriveDialogueIdentity, findExpressionTag, sectionUidForBeat };
 
 export type CanvasNodeType =
   | "title"
@@ -400,27 +355,6 @@ function tagSummary(tags: readonly { key: string; value: string }[]): string {
 
 function isRenderableBeat(node: BeatNode): boolean {
   return !(node.kind === "comment_trivia" && node.isBlankLine);
-}
-
-function containsBeat(
-  nodes: readonly BeatNode[],
-  predicate: (node: BeatNode) => boolean
-): boolean {
-  for (const node of nodes) {
-    if (predicate(node)) {
-      return true;
-    }
-    if (node.kind === "choice_hub") {
-      for (const option of node.options) {
-        if (containsBeat(option.body, predicate)) return true;
-      }
-    } else if (node.kind === "condition") {
-      for (const branch of node.branches) {
-        if (containsBeat(branch.body, predicate)) return true;
-      }
-    }
-  }
-  return false;
 }
 
 /** Nested bodies that hang off per-index handles (options or condition branches). */

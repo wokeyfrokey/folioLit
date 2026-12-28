@@ -10,6 +10,8 @@ import {
   SPRING_TACTILE,
   TAP_DETENT,
 } from "../ui/motion-tokens";
+import { useViewportMode } from "../hooks/useViewportMode";
+import { BottomSheet } from "../ui/BottomSheet";
 
 export interface TeleportTarget {
   repoPath: string;
@@ -33,6 +35,7 @@ export function ChangesPopover({
   onRevertFile,
   onClose,
 }: ChangesPopoverProps) {
+  const { isMobile } = useViewportMode();
   const [filterQuery, setFilterQuery] = useState("");
   const [confirmRevertId, setConfirmRevertId] = useState<string | null>(null);
 
@@ -66,24 +69,8 @@ export function ChangesPopover({
     });
   };
 
-  return (
-    <m.div
-      key="changes-popover"
-      role="dialog"
-      aria-label="Workspace changes"
-      data-testid="mss-changes-popover"
-      variants={POPOVER_VARIANTS}
-      initial="initial"
-      animate="animate"
-      exit="exit"
-      transition={POPOVER_TRANSITION}
-      className="mss-frosted absolute left-0 top-full z-50 mt-1.5 flex max-h-[420px] w-[380px] max-w-[calc(100vw-24px)] origin-top-left flex-col overflow-y-auto rounded-xl border shadow-xl"
-      style={{
-        borderColor: "var(--mss-border)",
-        background: "var(--mss-card-bg)",
-        color: "var(--mss-ink)",
-      }}
-    >
+  const bodyContent = (
+    <>
       {changesIndex.editedFileCount === 0 ? (
         <div className="flex flex-col items-center justify-center gap-1.5 px-4 py-6 text-center">
           <span
@@ -328,6 +315,40 @@ export function ChangesPopover({
           </div>
         </>
       )}
+    </>
+  );
+
+  if (isMobile) {
+    return (
+      <BottomSheet
+        ariaLabel="Workspace changes"
+        testId="mss-changes-popover"
+        onClose={onClose}
+      >
+        {bodyContent}
+      </BottomSheet>
+    );
+  }
+
+  return (
+    <m.div
+      key="changes-popover"
+      role="dialog"
+      aria-label="Workspace changes"
+      data-testid="mss-changes-popover"
+      variants={POPOVER_VARIANTS}
+      initial="initial"
+      animate="animate"
+      exit="exit"
+      transition={POPOVER_TRANSITION}
+      className="mss-frosted absolute left-0 top-full z-50 mt-1.5 flex max-h-[420px] w-[380px] max-w-[calc(100vw-24px)] origin-top-left flex-col overflow-y-auto rounded-xl border shadow-xl"
+      style={{
+        borderColor: "var(--mss-border)",
+        background: "var(--mss-card-bg)",
+        color: "var(--mss-ink)",
+      }}
+    >
+      {bodyContent}
     </m.div>
   );
 }
