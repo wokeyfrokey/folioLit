@@ -38,7 +38,10 @@ function downloadText(filename: string, content: string, mime = "text/plain;char
 }
 
 const SETTING_FIELDS: Array<{
-  key: Exclude<keyof FormulaExportSettings, "emitAvailableThoughts">;
+  key: Exclude<
+    keyof FormulaExportSettings,
+    "emitAvailableThoughts" | "emit_question_speaker" | "question_speaker_property"
+  >;
   label: string;
 }> = [
   { key: "thoughtScriptPath", label: "thought.gd Script Path" },
@@ -435,6 +438,64 @@ export function TresPreviewDrawer({
                 </span>
               </span>
             </label>
+            <div
+              className="rounded-xl border p-3 space-y-2"
+              style={{ borderColor: "var(--mss-border)" }}
+              data-testid="mss-tres-speaker-section"
+            >
+              <label className="flex items-start gap-2">
+                <input
+                  type="checkbox"
+                  data-testid="mss-tres-emit-speaker"
+                  checked={Boolean(doc.export_settings.emit_question_speaker)}
+                  onChange={(e) =>
+                    onUpdateExportSettings({
+                      emit_question_speaker: e.target.checked,
+                    })
+                  }
+                  className="mt-0.5 h-4 w-4 accent-[var(--mss-cta)]"
+                />
+                <span>
+                  <span className="block font-semibold">
+                    Emit speaker on Question `.tres`
+                  </span>
+                  <span style={{ color: "var(--mss-ink-muted)" }}>
+                    Keep off until question.gd adds an @export speaker field in
+                    Godot. Until then, Asked By stays in
+                    thought_formulas.folioformula for writers.
+                  </span>
+                </span>
+              </label>
+              {doc.export_settings.emit_question_speaker && (
+                <label className="block space-y-1">
+                  <span
+                    className="text-[11px] font-semibold"
+                    style={{ color: "var(--mss-ink-muted)" }}
+                  >
+                    Godot property name
+                  </span>
+                  <input
+                    type="text"
+                    data-testid="mss-tres-speaker-property"
+                    value={doc.export_settings.question_speaker_property ?? "speaker"}
+                    onChange={(e) =>
+                      onUpdateExportSettings({
+                        question_speaker_property: e.target.value,
+                      })
+                    }
+                    className="w-48 max-w-full rounded-lg border bg-transparent px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-[var(--mss-cta)]"
+                    style={{ borderColor: "var(--mss-border)" }}
+                  />
+                  <span
+                    className="block text-[10px]"
+                    style={{ color: "var(--mss-ink-muted)" }}
+                  >
+                    GDScript identifier; blank or invalid falls back to{" "}
+                    <code>speaker</code>. Reflected live in the `.tres` preview.
+                  </span>
+                </label>
+              )}
+            </div>
           </div>
         )}
       </div>

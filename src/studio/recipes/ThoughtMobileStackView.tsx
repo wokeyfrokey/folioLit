@@ -34,12 +34,14 @@ import {
   type ThoughtItem,
   type ThoughtRecipeRow,
 } from "@core/thought-formulas";
+import type { CastSpeakerOption } from "./FormulaActionsContext";
 import { SlotPillPicker } from "./SlotPillPicker";
 
 export interface ThoughtMobileStackViewProps {
   question: QuestionEntry;
   thoughts: readonly ThoughtItem[];
   canonicalTags: readonly string[];
+  castSpeakers?: readonly CastSpeakerOption[];
   existingQuestionIds: ReadonlySet<string>;
   knownDialoguePaths: ReadonlySet<string>;
   lintByRowId: ReadonlyMap<string, FormulaLintDiagnostic[]>;
@@ -48,6 +50,7 @@ export interface ThoughtMobileStackViewProps {
     question_id?: string;
     question_name?: string;
     question_text?: string;
+    asked_by?: string | null;
   }) => void;
   onAddMix: () => void;
   onUpdateMixSlot: (rowId: string, which: "slotA" | "slotB", value: RecipeSlot | null) => void;
@@ -104,6 +107,7 @@ export function ThoughtMobileStackView({
   question,
   thoughts,
   canonicalTags,
+  castSpeakers = [],
   existingQuestionIds,
   knownDialoguePaths,
   lintByRowId,
@@ -135,6 +139,9 @@ export function ThoughtMobileStackView({
       : null;
 
   const qDiags = lintByQuestionId.get(question.question_id) ?? [];
+  const askedBy = (question.asked_by ?? "").trim() || null;
+  const missingSpeaker =
+    askedBy !== null && !castSpeakers.some((c) => c.name === askedBy);
 
   const grouped = useMemo(() => {
     const map: Record<DerivedTier, ThoughtRecipeRow[]> = {
@@ -211,6 +218,48 @@ export function ThoughtMobileStackView({
                 className="text-[10px] font-semibold uppercase tracking-wide"
                 style={{ color: "var(--mss-ink-muted)" }}
               >
+                Asked By
+              </span>
+              <select
+                data-testid="mss-mobile-asked-by"
+                aria-label="Asked by character"
+                value={askedBy ?? ""}
+                onChange={(e) =>
+                  onUpdateQuestion({
+                    asked_by: e.target.value === "" ? null : e.target.value,
+                  })
+                }
+                className="min-h-[40px] w-full rounded-lg border bg-transparent px-2.5 py-1.5 text-sm font-semibold outline-none focus:border-[var(--mss-cta)]"
+                style={{
+                  borderColor: missingSpeaker ? "#d97706" : "var(--mss-border)",
+                }}
+              >
+                <option value="">Any / Set in Script</option>
+                {castSpeakers.map((s) => (
+                  <option key={s.name} value={s.name}>
+                    {s.name}
+                  </option>
+                ))}
+                {missingSpeaker && (
+                  <option value={askedBy ?? ""}>{askedBy} (Missing from Cast)</option>
+                )}
+              </select>
+              {missingSpeaker && (
+                <span
+                  data-testid="mss-mobile-asked-by-missing"
+                  className="block text-[11px] font-semibold"
+                  style={{ color: "#d97706" }}
+                >
+                  Missing from Cast — re-pick a character or use Any / Set in Script
+                </span>
+              )}
+            </label>
+
+            <label className="block space-y-1">
+              <span
+                className="text-[10px] font-semibold uppercase tracking-wide"
+                style={{ color: "var(--mss-ink-muted)" }}
+              >
                 Title
               </span>
               <input
@@ -265,17 +314,23 @@ export function ThoughtMobileStackView({
                 className="text-[10px] font-semibold uppercase tracking-wide"
                 style={{ color: "var(--mss-ink-muted)" }}
               >
-                Player Prompt
+                Question Text
               </span>
               <textarea
                 rows={2}
                 value={question.question_text}
-                aria-label="Question prompt text"
+                aria-label="Question text"
                 placeholder="How are you feeling?"
                 onChange={(e) => onUpdateQuestion({ question_text: e.target.value })}
                 className="w-full resize-none rounded-lg border bg-transparent px-2.5 py-2 text-sm leading-snug outline-none focus:border-[var(--mss-cta)]"
                 style={{ borderColor: "var(--mss-border)" }}
               />
+              <span
+                className="block text-[11px]"
+                style={{ color: "var(--mss-ink-muted)" }}
+              >
+                What the character asks the player
+              </span>
             </label>
           </div>
         )}

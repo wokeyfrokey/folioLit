@@ -17,9 +17,18 @@ export interface CatalogHighlight {
   value: string;
 }
 
+/** A canonical cast entry from `characters.foliocast` (ASKED BY dropdown). */
+export interface CastSpeakerOption {
+  name: string;
+  /** Optional accent hex from the cast registry (rendered as a dot). */
+  color?: string;
+}
+
 export interface FormulaActions {
   thoughts: readonly ThoughtItem[];
   canonicalTags: readonly string[];
+  /** Canonical `characters.foliocast` characters available as Question speakers. */
+  castSpeakers: readonly CastSpeakerOption[];
   existingQuestionIds: ReadonlySet<string>;
   knownDialoguePaths: ReadonlySet<string>;
   highlight: CatalogHighlight | null;
@@ -33,6 +42,7 @@ export interface FormulaActions {
     question_id?: string;
     question_name?: string;
     question_text?: string;
+    asked_by?: string | null;
   }) => void;
   onUpdateMixSlot: (rowId: string, which: "slotA" | "slotB", value: RecipeSlot | null) => void;
   onUpdateMixSummary: (rowId: string, summary: string) => void;
@@ -48,6 +58,7 @@ export interface FormulaActions {
 const NOOP: FormulaActions = {
   thoughts: [],
   canonicalTags: [],
+  castSpeakers: [],
   existingQuestionIds: new Set(),
   knownDialoguePaths: new Set(),
   highlight: null,

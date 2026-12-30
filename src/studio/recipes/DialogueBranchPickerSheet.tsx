@@ -8,6 +8,8 @@ export interface DialogueBranchPickerSheetProps {
   knownDialoguePaths: ReadonlySet<string>;
   orphanScanFolder: string;
   referencedPaths: ReadonlySet<string>;
+  /** Question-scoped default filename for a new branch created from this recipe row. */
+  suggestedBranchName?: string;
   onSelect: (path: string) => void;
   onClose: () => void;
 }
@@ -37,6 +39,7 @@ export function DialogueBranchPickerSheet({
   knownDialoguePaths,
   orphanScanFolder,
   referencedPaths,
+  suggestedBranchName,
   onSelect,
   onClose,
 }: DialogueBranchPickerSheetProps) {
@@ -129,6 +132,20 @@ export function DialogueBranchPickerSheet({
             className="min-w-0 flex-1 bg-transparent text-xs outline-none"
           />
         </div>
+        {suggestedBranchName && (
+          <p
+            className="text-[10px]"
+            style={{ color: "var(--mss-ink-muted)" }}
+          >
+            Suggested new branch name:{" "}
+            <code
+              className="font-mono"
+              data-testid="mss-branch-picker-suggestion"
+            >
+              {suggestedBranchName}
+            </code>
+          </p>
+        )}
         {currentNorm && (
           <button
             type="button"

@@ -8,21 +8,31 @@ import {
   ChevronUp,
   ExternalLink,
   FlaskConical,
+  GitCompare,
   Info,
   Play,
   ShieldAlert,
 } from "lucide-react";
 import {
   evaluateThoughtPair,
+  evaluateThoughtPairAcrossQuestions,
   type FormulaLintDiagnostic,
   type QuestionEntry,
   type RecipeSlot,
+  type ThoughtFormulasDocument,
   type ThoughtItem,
 } from "@core/thought-formulas";
 import { SlotPillPicker } from "./SlotPillPicker";
 
 export interface ThoughtSimulatorBarProps {
   question: QuestionEntry | null;
+  /** Optional full document: powers the inline Question switcher + the
+   *  Compare-across-questions table (`evaluateThoughtPairAcrossQuestions`). */
+  doc?: ThoughtFormulasDocument;
+  onSelectQuestion?: (questionId: string) => void;
+  /** Compare-row click: switch to that question and focus its winning recipe
+   *  row (or the question anchor when unmatched). */
+  onFocusQuestionRow?: (questionId: string, rowId: string | null) => void;
   thoughts: readonly ThoughtItem[];
   diagnostics: readonly FormulaLintDiagnostic[];
   knownDialoguePaths: ReadonlySet<string>;
@@ -33,8 +43,21 @@ export interface ThoughtSimulatorBarProps {
   onOpenBenchmark?: () => void;
 }
 
+function truncateSimText(text: string, max: number): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+function shortBranchName(repoPath: string): string {
+  const parts = repoPath.split("/");
+  return parts[parts.length - 1] || repoPath;
+}
+
 export function ThoughtSimulatorBar({
   question,
+  doc,
+  onSelectQuestion,
+  onFocusQuestionRow,
   thoughts,
   diagnostics,
   knownDialoguePaths,
@@ -46,8 +69,29 @@ export function ThoughtSimulatorBar({
 }: ThoughtSimulatorBarProps) {
   const [open, setOpen] = useState(true);
   const [tab, setTab] = useState<"tester" | "linter">("tester");
+  // Sticky pairing: these live in component state and are NEVER cleared when
+  // the active Question changes, so writers can flip questions and watch the
+  // same (Left, Right) pairing resolve differently per QuestionReference.
   const [leftSlot, setLeftSlot] = useState<RecipeSlot | null>(null);
   const [rightSlot, setRightSlot] = useState<RecipeSlot | null>(null);
+  const [compareOpen, setCompareOpen] = useState(false);
+
+  const questionOptions = useMemo<readonly QuestionEntry[]>(
+    () => doc?.questions ?? (question ? [question] : []),
+    [doc, question]
+  );
+
+  // Per-Question resolution table for the current pair (only when 2+ questions).
+  const compareReport = useMemo(() => {
+    if (!doc || doc.questions.length <= 1) return null;
+    if (!leftSlot || !rightSlot) return null;
+    if (leftSlot.kind !== "thought" || rightSlot.kind !== "thought") return null;
+    return evaluateThoughtPairAcrossQuestions(
+      doc,
+      leftSlot.value,
+      rightSlot.value
+    );
+  }, [doc, leftSlot, rightSlot]);
 
   const errorCount = diagnostics.filter((d) => d.severity === "error").length;
   const warningCount = diagnostics.filter((d) => d.severity === "warning").length;
@@ -205,10 +249,75 @@ export function ThoughtSimulatorBar({
 
       {open && tab === "tester" && (
         <div
-          className="flex flex-wrap items-center gap-2 border-t px-3 py-2 text-xs"
+          className="space-y-1.5 border-t px-3 py-2 text-xs"
           style={{ borderColor: "var(--mss-border)" }}
         >
+          <div className="flex flex-wrap items-center gap-2">
+            {questionOptions.length > 0 && (
+              <div className="flex min-w-0 items-center gap-1.5 text-[11px]">
+                <span
+                  className="shrink-0 text-[10px] font-semibold uppercase tracking-wide"
+                  style={{ color: "var(--mss-ink-muted)" }}
+                >
+                  Question:
+                </span>
+                <select
+                  data-testid="mss-sim-question-select"
+                  aria-label="Simulator active question"
+                  value={question?.question_id ?? ""}
+                  onChange={(e) => onSelectQuestion?.(e.target.value)}
+                  className="nodrag nopan min-w-0 max-w-[280px] truncate rounded-md border bg-transparent px-2 py-0.5 text-[11px] font-semibold outline-none focus:border-[var(--mss-cta)]"
+                  style={{
+                    borderColor: "var(--mss-border)",
+                    color: "var(--mss-ink)",
+                  }}
+                >
+                  {questionOptions.map((q) => (
+                    <option key={q.question_id} value={q.question_id}>
+                      {(q.asked_by ?? "").trim() || "Any / Set in Script"} ·{" "}
+                      {q.question_name || q.question_id}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            {question && (
+              <div
+                data-testid="mss-sim-prompt-context"
+                className="flex min-w-0 flex-1 items-center gap-1.5 text-[11px]"
+              >
+                <span
+                  data-testid="mss-sim-prompt-speaker"
+                  className="mss-pill shrink-0 px-2 py-0.5 font-semibold"
+                  style={{
+                    background: "var(--mss-pill-portal-bg)",
+                    color: "var(--mss-pill-portal-ink)",
+                  }}
+                >
+                  {(question.asked_by ?? "").trim() || "Character"} asks:
+                </span>
+                <span
+                  data-testid="mss-sim-prompt-text"
+                  className="truncate italic"
+                  style={{ color: "var(--mss-ink-muted)" }}
+                  title={question.question_text}
+                >
+                  {truncateSimText(
+                    question.question_text.trim() || "(No question text yet)",
+                    110
+                  )}
+                </span>
+              </div>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
           <div className="flex w-full max-w-sm items-center gap-1.5">
+            <span
+              className="shrink-0 text-[10px] font-semibold uppercase tracking-wide"
+              style={{ color: "var(--mss-ink-muted)" }}
+            >
+              Player combines:
+            </span>
             <SlotPillPicker
               value={leftSlot}
               otherSlot={rightSlot}
@@ -292,6 +401,12 @@ export function ThoughtSimulatorBar({
                     {evalResult.witness.rightValue}]
                   </code>
                 )}
+                <span
+                  className="text-[10px] font-semibold uppercase tracking-wide"
+                  style={{ color: "var(--mss-ink-muted)" }}
+                >
+                  Player replies (preview):
+                </span>
                 {evalResult.row.reply_summary.trim() === "" ? (
                   <span
                     data-testid="mss-sim-empty-summary"
@@ -323,6 +438,12 @@ export function ThoughtSimulatorBar({
                     Swapped T2 (needs Godot symmetry fix)
                   </span>
                 )}
+                <span
+                  className="text-[10px] font-semibold uppercase tracking-wide"
+                  style={{ color: "var(--mss-ink-muted)" }}
+                >
+                  Branch:
+                </span>
                 {(() => {
                   const branchPath = evalResult.row.dialoguePath.trim();
                   if (!branchPath) {
@@ -341,18 +462,28 @@ export function ThoughtSimulatorBar({
                   }
                   if (knownDialoguePaths.has(branchPath)) {
                     return (
-                      <button
-                        type="button"
-                        onClick={() => onOpenScript(branchPath)}
-                        className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold"
-                        style={{
-                          borderColor: "var(--mss-border)",
-                          color: "var(--mss-cta)",
-                        }}
-                      >
-                        Open Script
-                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                      </button>
+                      <>
+                        <span
+                          data-testid="mss-sim-branch-name"
+                          className="font-mono text-[10px]"
+                          style={{ color: "var(--mss-ink-muted)" }}
+                          title={branchPath}
+                        >
+                          {shortBranchName(branchPath)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onOpenScript(branchPath)}
+                          className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold"
+                          style={{
+                            borderColor: "var(--mss-border)",
+                            color: "var(--mss-cta)",
+                          }}
+                        >
+                          Open Script
+                          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      </>
                     );
                   }
                   return (
@@ -362,8 +493,9 @@ export function ThoughtSimulatorBar({
                         background: "var(--mss-pill-neg-bg)",
                         color: "var(--mss-pill-neg-ink)",
                       }}
+                      title={branchPath}
                     >
-                      Missing .dialogue
+                      Missing .dialogue ({shortBranchName(branchPath)})
                     </span>
                   );
                 })()}
@@ -381,6 +513,212 @@ export function ThoughtSimulatorBar({
               </span>
             )}
           </div>
+          </div>
+          {compareReport && (
+            <div className="space-y-1" data-testid="mss-sim-compare-region">
+              <button
+                type="button"
+                data-testid="mss-sim-compare-toggle"
+                aria-expanded={compareOpen}
+                onClick={() => setCompareOpen((v) => !v)}
+                className="mss-pill inline-flex items-center gap-1 border px-2 py-0.5 text-[10px] font-semibold hover:opacity-90"
+                style={{
+                  borderColor: "var(--mss-border)",
+                  background: compareOpen ? "var(--accent-soft)" : "transparent",
+                  color: "var(--mss-cta)",
+                }}
+              >
+                <GitCompare className="h-3 w-3" aria-hidden="true" />
+                {compareOpen
+                  ? `Hide comparison`
+                  : `Compare across ${compareReport.evaluations.length} questions`}
+              </button>
+              {compareOpen && (
+                <div
+                  data-testid="mss-sim-compare-panel"
+                  className="max-h-60 overflow-auto rounded-lg border"
+                  style={{ borderColor: "var(--mss-border)" }}
+                >
+                  <table className="w-full border-collapse text-left text-[11px]">
+                    <thead>
+                      <tr
+                        style={{
+                          background: "var(--mss-surface-elevated)",
+                          color: "var(--mss-ink-muted)",
+                        }}
+                      >
+                        <th className="px-2 py-1 text-[9px] font-bold uppercase tracking-wide">
+                          Question (Speaker)
+                        </th>
+                        <th className="px-2 py-1 text-[9px] font-bold uppercase tracking-wide">
+                          Result Tier
+                        </th>
+                        <th className="px-2 py-1 text-[9px] font-bold uppercase tracking-wide">
+                          Player Reply Preview
+                        </th>
+                        <th className="px-2 py-1 text-[9px] font-bold uppercase tracking-wide">
+                          Target .dialogue
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {compareReport.evaluations.map((e) => {
+                        const isActive = e.questionId === question?.question_id;
+                        const row = e.result.matched ? e.result.row ?? null : null;
+                        const path = row ? row.dialoguePath.trim() : "";
+                        const matched = Boolean(row);
+                        const speaker = e.askedBy || "Any / Set in Script";
+                        return (
+                          <tr
+                            key={e.questionId}
+                            data-testid="mss-sim-compare-row"
+                            data-question-id={e.questionId}
+                            data-active={isActive ? "true" : "false"}
+                            onClick={() =>
+                              onFocusQuestionRow?.(
+                                e.questionId,
+                                row ? row.id : null
+                              )
+                            }
+                            className="cursor-pointer border-t align-top hover:opacity-90"
+                            style={{
+                              borderColor: "var(--mss-border)",
+                              background: isActive
+                                ? "var(--accent-soft)"
+                                : undefined,
+                              color: "var(--mss-ink)",
+                            }}
+                            title="Click to switch to this question and focus its winning recipe"
+                          >
+                            <td className="px-2 py-1">
+                              <span className="block font-semibold">
+                                {e.questionName || e.questionId}
+                              </span>
+                              <span
+                                className="block text-[10px]"
+                                style={{ color: "var(--mss-ink-muted)" }}
+                              >
+                                {speaker} ·{" "}
+                                <code className="font-mono">{e.questionId}</code>
+                              </span>
+                            </td>
+                            <td
+                              className="whitespace-nowrap px-2 py-1"
+                              data-testid="mss-sim-compare-tier"
+                            >
+                              {e.result.matched && e.result.tier ? (
+                                <span
+                                  className="mss-pill px-1.5 py-0.5 text-[10px] font-bold"
+                                  style={{
+                                    background: "var(--mss-pill-pos-bg)",
+                                    color: "var(--mss-pill-pos-ink)",
+                                  }}
+                                >
+                                  {e.result.tier} #
+                                  {(e.result.tierIndex ?? 0) + 1}
+                                </span>
+                              ) : (
+                                <span
+                                  className="mss-pill px-1.5 py-0.5 text-[10px] font-semibold"
+                                  style={{
+                                    background: "var(--mss-pill-condition-bg)",
+                                    color: "var(--mss-pill-condition-ink)",
+                                  }}
+                                >
+                                  No Match (null)
+                                </span>
+                              )}
+                            </td>
+                            <td
+                              className="px-2 py-1"
+                              data-testid="mss-sim-compare-reply"
+                            >
+                              {matched ? (
+                                row!.reply_summary.trim() !== "" ? (
+                                  row!.reply_summary
+                                ) : (
+                                  <span
+                                    style={{ color: "var(--mss-ink-muted)" }}
+                                  >
+                                    (empty reply summary)
+                                  </span>
+                                )
+                              ) : (
+                                <span style={{ color: "var(--mss-ink-muted)" }}>
+                                  —
+                                </span>
+                              )}
+                            </td>
+                            <td
+                              className="px-2 py-1"
+                              data-testid="mss-sim-compare-dialogue"
+                            >
+                              {matched ? (
+                                path ? (
+                                  <span className="flex flex-wrap items-center gap-1">
+                                    <span
+                                      className="font-mono text-[10px]"
+                                      title={path}
+                                    >
+                                      {shortBranchName(path)}
+                                    </span>
+                                    {e.isSharedDialogue && (
+                                      <span
+                                        data-testid="mss-sim-compare-shared"
+                                        className="mss-pill px-1.5 py-0.5 text-[9px] font-bold"
+                                        style={{
+                                          background:
+                                            "var(--mss-pill-condition-bg)",
+                                          color:
+                                            "var(--mss-pill-condition-ink)",
+                                        }}
+                                        title="Another question resolves this same pairing to the same .dialogue path"
+                                      >
+                                        Shared file
+                                      </span>
+                                    )}
+                                    <button
+                                      type="button"
+                                      data-testid="mss-sim-compare-open"
+                                      onClick={(ev) => {
+                                        ev.stopPropagation();
+                                        onOpenScript(path);
+                                      }}
+                                      className="inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-semibold"
+                                      style={{
+                                        borderColor: "var(--mss-border)",
+                                        color: "var(--mss-cta)",
+                                      }}
+                                    >
+                                      Open ↗
+                                    </button>
+                                  </span>
+                                ) : (
+                                  <span
+                                    className="text-[10px]"
+                                    style={{ color: "var(--mss-ink-muted)" }}
+                                  >
+                                    Unassigned
+                                  </span>
+                                )
+                              ) : (
+                                <span
+                                  className="text-[10px]"
+                                  style={{ color: "var(--mss-ink-muted)" }}
+                                >
+                                  —
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 

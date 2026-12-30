@@ -54,6 +54,8 @@ export interface QuestionEntry {
   question_id: string;
   question_name: string;
   question_text: string;
+  /** Character from `characters.foliocast` asking this question; `null`/omitted = "Any / Set in Script". */
+  asked_by?: string | null;
   available_thoughts?: string[];
   combinations: ThoughtRecipeRow[];
   canvas: QuestionCanvasState;
@@ -68,6 +70,10 @@ export interface FormulaExportSettings {
   dialogueBranchBasePath: string;
   orphanScanFolder: string;
   emitAvailableThoughts: boolean;
+  /** Opt-in Godot handoff: emit `question.asked_by` into `questions/<id>.tres`. Default false. */
+  emit_question_speaker?: boolean;
+  /** Godot property name used when `emit_question_speaker` is enabled. Default `"speaker"`. */
+  question_speaker_property?: string;
 }
 
 export interface ThoughtFormulasDocument {
@@ -115,6 +121,9 @@ export interface QuestionCoverageReport {
 
 export interface FormulaLintOptions {
   dialoguePathsMissingStart?: ReadonlySet<string>;
+  /** Canonical `characters.foliocast` names. When provided, an `asked_by`
+   *  speaker not present here raises `UNKNOWN_QUESTION_SPEAKER`. */
+  knownSpeakers?: readonly string[];
 }
 
 export type FormulaLintSeverity = "error" | "warning";
@@ -140,6 +149,7 @@ export interface FormulaLintDiagnostic {
     | "NON_DIALOGUE_PATH"
     | "BROKEN_DIALOGUE_PATH"
     | "MISSING_START_TITLE"
+    | "UNKNOWN_QUESTION_SPEAKER"
     | "ORPHAN_DIALOGUE_FILE";
   message: string;
   questionId?: string;
@@ -165,9 +175,27 @@ export const DEFAULT_FORMULA_EXPORT_SETTINGS: FormulaExportSettings = {
   dialogueBranchBasePath: "res://",
   orphanScanFolder: "src/data/dialogue/branches",
   emitAvailableThoughts: false,
+  emit_question_speaker: false,
+  question_speaker_property: "speaker",
 };
 
 const VALID_ID_RE = /^[a-z0-9_]+$/;
+const GDSCRIPT_PROPERTY_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+const DEFAULT_QUESTION_SPEAKER_PROPERTY = "speaker";
+
+/** Normalizes a stored `asked_by` value: trimmed non-empty string, else `null`. */
+function normalizeAskedBy(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed === "" ? null : trimmed;
+}
+
+/** Validates a Godot property name as a GDScript identifier; blank/invalid → "speaker". */
+function normalizeSpeakerProperty(raw: unknown): string {
+  if (typeof raw !== "string") return DEFAULT_QUESTION_SPEAKER_PROPERTY;
+  const trimmed = raw.trim();
+  return GDSCRIPT_PROPERTY_RE.test(trimmed) ? trimmed : DEFAULT_QUESTION_SPEAKER_PROPERTY;
+}
 
 function normKey(value: string): string {
   return value.trim().toLowerCase();
@@ -323,6 +351,13 @@ export function parseThoughtFormulasWithStatus(
       typeof rawSettings.emitAvailableThoughts === "boolean"
         ? rawSettings.emitAvailableThoughts
         : DEFAULT_FORMULA_EXPORT_SETTINGS.emitAvailableThoughts,
+    emit_question_speaker:
+      typeof rawSettings.emit_question_speaker === "boolean"
+        ? rawSettings.emit_question_speaker
+        : DEFAULT_FORMULA_EXPORT_SETTINGS.emit_question_speaker,
+    question_speaker_property: normalizeSpeakerProperty(
+      rawSettings.question_speaker_property
+    ),
   };
 
   const canonical_tags = Array.isArray(obj.canonical_tags)
@@ -401,6 +436,7 @@ export function parseThoughtFormulasWithStatus(
         question_id: q.question_id.trim(),
         question_name: strOr(q.question_name, q.question_id),
         question_text: strOr(q.question_text, ""),
+        asked_by: normalizeAskedBy(q.asked_by),
         combinations,
         canvas: {
           questionPos: parsePoint(rawCanvas.questionPos, { x: 64, y: 160 }),
@@ -450,6 +486,10 @@ export function serializeThoughtFormulas(doc: ThoughtFormulasDocument): string {
       dialogueBranchBasePath: s.dialogueBranchBasePath,
       orphanScanFolder: normalizeRepoPath(s.orphanScanFolder),
       emitAvailableThoughts: Boolean(s.emitAvailableThoughts),
+      emit_question_speaker: Boolean(s.emit_question_speaker),
+      question_speaker_property: normalizeSpeakerProperty(
+        s.question_speaker_property
+      ),
     },
     canonical_tags: doc.canonical_tags.slice(),
     thoughts: doc.thoughts.map((t) => {
@@ -479,6 +519,10 @@ export function serializeThoughtFormulas(doc: ThoughtFormulasDocument): string {
         question_name: q.question_name,
         question_text: q.question_text,
       };
+      const askedBy = normalizeAskedBy(q.asked_by);
+      if (askedBy !== null) {
+        entry.asked_by = askedBy;
+      }
       if (q.available_thoughts !== undefined) {
         entry.available_thoughts = q.available_thoughts.slice();
       }
@@ -867,6 +911,66 @@ export function renameDialogueRefInFormulas(
   return anyTouched ? { ...doc, questions } : doc;
 }
 
+/**
+ * Character-rename cascade for `asked_by`: updates every Question whose
+ * `asked_by` exactly matches `oldName` (case-sensitive, after trimming) to
+ * `newName`. Non-matching questions keep their object identity. A blank
+ * `newName` never wipes speakers — deletion is surfaced via the
+ * `UNKNOWN_QUESTION_SPEAKER` lint warning instead.
+ */
+export function renameQuestionSpeaker(
+  doc: ThoughtFormulasDocument,
+  oldName: string,
+  newName: string
+): ThoughtFormulasDocument {
+  const from = oldName.trim();
+  const to = newName.trim();
+  if (!from || !to || from === to) return doc;
+  let changed = false;
+  const questions = doc.questions.map((q) => {
+    if (normalizeAskedBy(q.asked_by) !== from) return q;
+    changed = true;
+    return { ...q, asked_by: to };
+  });
+  return changed ? { ...doc, questions } : doc;
+}
+
+/** Slugifies one segment of a suggested `.dialogue` filename. */
+function slugifyBranchSegment(raw: string): string {
+  const slug = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\u00c0-\u024f]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  return slug || "any";
+}
+
+/**
+ * Question-scoped default filename for a new `.dialogue` branch scaffolded
+ * from a recipe row: `<question_slug>_<slotA>_<slotB>.dialogue` (T2 pairs are
+ * canonicalized so slot order never changes the name). Two Questions using the
+ * exact same pairing therefore never collide on disk.
+ */
+export function suggestBranchFilename(
+  questionId: string,
+  slotA: RecipeSlot | null,
+  slotB: RecipeSlot | null
+): string {
+  const questionSlug = slugifyBranchSegment(questionId || "question");
+  const canon = canonicalizeSlots(slotA, slotB);
+  const a = canon.slotA ? slugifyBranchSegment(canon.slotA.value) : "any";
+  const b = canon.slotB ? slugifyBranchSegment(canon.slotB.value) : "any";
+  return `${questionSlug}_${a}_${b}.dialogue`;
+}
+
+/** Row convenience wrapper around `suggestBranchFilename`. */
+export function suggestBranchFilenameForRow(
+  question: Pick<QuestionEntry, "question_id">,
+  row: Pick<ThoughtRecipeRow, "slotA" | "slotB">
+): string {
+  return suggestBranchFilename(question.question_id, row.slotA, row.slotB);
+}
+
 export function findQuestionsReferencingDialogue(
   doc: ThoughtFormulasDocument | undefined,
   repoPath: string
@@ -1027,6 +1131,98 @@ export function evaluateThoughtPair(
   return { matched: false };
 }
 
+export interface ThoughtPairQuestionEvaluation {
+  questionId: string;
+  questionName: string;
+  askedBy: string | null;
+  questionText: string;
+  result: ThoughtEvaluationResult;
+  /** Normalized target `.dialogue` path of the winning recipe, or null when unmatched/unassigned. */
+  dialoguePath: string | null;
+  /** True when another question resolves this same pairing to the same `.dialogue` path. */
+  isSharedDialogue: boolean;
+}
+
+export interface ThoughtPairAcrossQuestionsReport {
+  evaluations: ThoughtPairQuestionEvaluation[];
+  /** Normalized `.dialogue` paths claimed by two or more questions for this pairing. */
+  sharedDialoguePaths: string[];
+  sharedDialoguePathCount: number;
+  hasSharedDialogue: boolean;
+}
+
+/**
+ * Per-question output proof for one (Left Thought, Right Thought) pairing:
+ * runs the EXACT same `evaluateThoughtPair` matching as the Live Pair Tester
+ * against every Question in `doc.questions` (document order). Each Question
+ * owns its own QuestionReference recipes, so the same pairing can legitimately
+ * yield a different winning tier, `reply_summary` and `.dialogue` target (or
+ * no match at all) per Question.
+ */
+export function evaluateThoughtPairAcrossQuestions(
+  doc: ThoughtFormulasDocument,
+  leftThoughtId: string,
+  rightThoughtId: string
+): ThoughtPairAcrossQuestionsReport {
+  const leftKey = normKey(leftThoughtId);
+  const rightKey = normKey(rightThoughtId);
+  const leftThought =
+    doc.thoughts.find((t) => normKey(t.thought_id) === leftKey) ?? null;
+  const rightThought =
+    doc.thoughts.find((t) => normKey(t.thought_id) === rightKey) ?? null;
+
+  const baseEntries = doc.questions.map((q) => {
+    const result: ThoughtEvaluationResult =
+      leftThought && rightThought
+        ? evaluateThoughtPair(q, leftThought, rightThought)
+        : { matched: false };
+    const matchedRow = result.matched ? result.row ?? null : null;
+    const rawPath = matchedRow ? normalizeRepoPath(matchedRow.dialoguePath) : "";
+    return {
+      questionId: q.question_id,
+      questionName: q.question_name,
+      askedBy: normalizeAskedBy(q.asked_by),
+      questionText: q.question_text,
+      result,
+      dialoguePath: rawPath === "" ? null : rawPath,
+    };
+  });
+
+  // Count how many questions resolve this pair to each target `.dialogue`.
+  const pathClaims = new Map<string, { path: string; count: number }>();
+  for (const entry of baseEntries) {
+    if (!entry.dialoguePath) continue;
+    const key = entry.dialoguePath.toLowerCase();
+    const claim = pathClaims.get(key);
+    if (claim) claim.count += 1;
+    else pathClaims.set(key, { path: entry.dialoguePath, count: 1 });
+  }
+  const sharedKeys = new Set(
+    Array.from(pathClaims.entries())
+      .filter(([, claim]) => claim.count > 1)
+      .map(([key]) => key)
+  );
+  const sharedDialoguePaths = Array.from(pathClaims.values())
+    .filter((claim) => claim.count > 1)
+    .map((claim) => claim.path)
+    .sort();
+  const evaluations: ThoughtPairQuestionEvaluation[] = baseEntries.map(
+    (entry) => ({
+      ...entry,
+      isSharedDialogue:
+        entry.dialoguePath !== null &&
+        sharedKeys.has(entry.dialoguePath.toLowerCase()),
+    })
+  );
+
+  return {
+    evaluations,
+    sharedDialoguePaths,
+    sharedDialoguePathCount: sharedDialoguePaths.length,
+    hasSharedDialogue: sharedDialoguePaths.length > 0,
+  };
+}
+
 function recipeMatchesPair(
   row: ThoughtRecipeRow,
   leftThought: ThoughtItem,
@@ -1151,6 +1347,11 @@ export function lintThoughtFormulas(
   const normalizedMissingStart = options?.dialoguePathsMissingStart
     ? new Set(Array.from(options.dialoguePathsMissingStart).map(normalizeRepoPath))
     : null;
+  const knownSpeakerNames = options?.knownSpeakers
+    ? new Set(
+        options.knownSpeakers.map((s) => (typeof s === "string" ? s.trim() : "")).filter(Boolean)
+      )
+    : null;
 
   // Thoughts validation
   const seenThoughtIds = new Set<string>();
@@ -1232,6 +1433,22 @@ export function lintThoughtFormulas(
         });
       }
       seenQuestionIds.add(qKey);
+    }
+
+    // Asked By speaker must come from the canonical cast when the caller
+    // supplies the cast list. Never silently drop the stored name.
+    const askedBySpeaker = normalizeAskedBy(question.asked_by);
+    if (
+      askedBySpeaker !== null &&
+      knownSpeakerNames &&
+      !knownSpeakerNames.has(askedBySpeaker)
+    ) {
+      diagnostics.push({
+        severity: "warning",
+        code: "UNKNOWN_QUESTION_SPEAKER",
+        message: `Question "${question.question_name}" is asked by "${askedBySpeaker}", which is not in characters.foliocast. Re-pick a character or choose "Any / Set in Script".`,
+        questionId: question.question_id,
+      });
     }
 
     const seenPairsByTier = new Map<string, string>();
@@ -1690,12 +1907,22 @@ function emitQuestionTres(
     )} id="2_ref"]`,
   ];
 
+  const askedBySpeaker = normalizeAskedBy(question.asked_by);
   const resourceLines = [
     "[resource]",
     `script = ExtResource("1_script")`,
     `question_id = ${formatGdString(question.question_id)}`,
     `question_name = ${formatGdString(question.question_name)}`,
     `question_text = ${formatGdString(question.question_text)}`,
+    // Opt-in Godot handoff (default off): zero diff vs the current 4-field
+    // question.gd until `emit_question_speaker` is enabled.
+    ...(s.emit_question_speaker && askedBySpeaker !== null
+      ? [
+          `${normalizeSpeakerProperty(s.question_speaker_property)} = ${formatGdString(
+            askedBySpeaker
+          )}`,
+        ]
+      : []),
     `question_reference = ExtResource("2_ref")`,
   ];
 

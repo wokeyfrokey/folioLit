@@ -4,6 +4,44 @@ All notable changes to FolioLit (Master Script Studio) are documented here.
 Versions follow semantic release numbering; GitHub is the source of truth for
 issue threads.
 
+## v3.2.1 — Final Stability Release (2026-12-30)
+
+### Fixed — Thought Connections Canvas Crash (React #185)
+- **Assigning a word to Slot A or Slot B no longer crashes the studio.**
+  Pick/click/drop into a mix card's slot previously triggered an endless React Flow
+  `setNodes` oscillation (`Maximum update depth exceeded`, React #185, thrown inside
+  `<StoreUpdater>`): the RF `select` change landed in local node state while the
+  derived graph rebuilt its `selected` flags from a stale id array, so the sync effect
+  overwrote the store selection and `SelectionListener` reported the previous ids
+  again, forever. Node/edge `select` changes are now applied to
+  `selectedNodeIds` / `selectedEdgeIds` in the same batch as React Flow's local node
+  state (`onNodesChangeWithSelection` / `onEdgesChangeWithSelection` in
+  `ThoughtConnectionsWorkspace.tsx`), and the `SelectionListener` reconciliation uses
+  order-insensitive `sameIdSet`. The derived graph selection and the React Flow store
+  can no longer be one render out of sync.
+
+### Added — Recovery & Guard Rails
+- **`FormulaErrorBoundary` (`src/studio/recipes/FormulaErrorBoundary.tsx`).** Local
+  class error boundary around the Thought Connections workspace that shows the exact
+  error message with a **Recover / Reset View** action (remounts the workspace) instead
+  of white-screening the whole studio shell.
+- **`TIER_STYLE` fallback (`src/studio/recipes/FormulaNodes.tsx`).** Unexpected/stale
+  tier values on a mix card fall back to the Draft badge style rather than
+  dereferencing an undefined style entry.
+
+### Tests
+- **Slot guard-rail unit tests (`tests/thought-formulas.test.ts`).** Partial slots
+  (`slotA`-only, `slotB`-only, blank values) across `deriveTier`, `canonicalizeSlots`,
+  `lintThoughtFormulas`, `emitAllTresFiles`, `evaluateThoughtPair` and the Sugiyama
+  adapter; all four mix pairings (`thought+thought`, `thought+category`,
+  `category+thought` canonicalisation, `category+category`) with draft rows
+  interleaved; `FormulaErrorBoundary` state normalisation.
+- **Live E2E (`tests/e2e/thought-connections-slot.spec.ts`).** TC-01 Slot A first +
+  drag-drop, TC-02 Slot B first + drag-drop, TC-03 Tier-2 live canonical swap
+  (`#Category` into Slot A → `Thought` into Slot B reorders both pills and flips the
+  badge to `T2 · Hybrid`) and `×` clear back to Draft — all asserting zero
+  console/page errors.
+
 ## v3.2.0 — Thought Connections, 1:1 Godot Benchmark & Consolidated Mobile Studio (2026-12-30)
 
 ### Added — Thought Connections Word-Mixing Engine & Godot 4.7 `.tres` Emitter

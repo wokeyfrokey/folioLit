@@ -13,7 +13,7 @@ import { deriveTier, type DerivedTier, type QuestionEntry } from "@core/thought-
 import { computeSugiyamaLayout } from "../whiteboard/layout/sugiyama-layout";
 
 export const FORMULA_GRID = 16;
-export const QUESTION_NODE_SIZE = { width: 280, height: 184 } as const;
+export const QUESTION_NODE_SIZE = { width: 280, height: 336 } as const;
 export const MIX_NODE_SIZE = { width: 320, height: 224 } as const;
 export const BRANCH_NODE_SIZE = { width: 256, height: 56 } as const;
 

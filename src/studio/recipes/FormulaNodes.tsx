@@ -30,6 +30,7 @@ export interface QuestionAnchorNodeData extends Record<string, unknown> {
   question_id: string;
   question_name: string;
   question_text: string;
+  asked_by: string | null;
 }
 
 export interface ThoughtMixNodeData extends Record<string, unknown> {
@@ -131,9 +132,15 @@ export const QuestionAnchorNode = React.memo(function QuestionAnchorNode({
   data,
   selected,
 }: NodeProps) {
-  const { existingQuestionIds, lintByQuestionId, onUpdateQuestion } =
+  const { existingQuestionIds, lintByQuestionId, onUpdateQuestion, castSpeakers } =
     useFormulaActions();
   const d = data as QuestionAnchorNodeData;
+  const askedBy = (d.asked_by ?? "").trim() || null;
+  const missingSpeaker =
+    askedBy !== null && !castSpeakers.some((c) => c.name === askedBy);
+  const speakerColor = askedBy
+    ? castSpeakers.find((c) => c.name === askedBy)?.color
+    : undefined;
   const [idDraft, setIdDraft] = useState<string | null>(null);
   const effectiveId = idDraft ?? d.question_id;
   const trimmedId = effectiveId.trim();
@@ -197,6 +204,63 @@ export const QuestionAnchorNode = React.memo(function QuestionAnchorNode({
       </div>
 
       <div className="space-y-2 p-3 text-xs">
+        {/* ASKED BY: who asks this Question (canonical characters.foliocast) */}
+        <label className="block space-y-0.5">
+          <span
+            className="text-[10px] font-semibold uppercase tracking-wide"
+            style={{ color: "var(--mss-ink-muted)" }}
+          >
+            Asked By
+          </span>
+          <div className="flex items-center gap-1.5">
+            <select
+              data-testid="mss-formula-asked-by"
+              aria-label="Asked by character"
+              value={askedBy ?? ""}
+              onChange={(e) =>
+                onUpdateQuestion({
+                  asked_by: e.target.value === "" ? null : e.target.value,
+                })
+              }
+              onMouseDown={(e) => e.stopPropagation()}
+              onKeyDown={guardInputKeyDown}
+              className="nodrag nopan min-w-0 flex-1 rounded-md border bg-transparent px-2 py-1 text-xs font-semibold outline-none focus:border-[var(--mss-cta)]"
+              style={{
+                borderColor: missingSpeaker ? "#d97706" : "var(--mss-border)",
+              }}
+            >
+              <option value="">Any / Set in Script</option>
+              {castSpeakers.map((s) => (
+                <option key={s.name} value={s.name}>
+                  {s.name}
+                </option>
+              ))}
+              {missingSpeaker && (
+                <option value={askedBy ?? ""}>
+                  {askedBy} (Missing from Cast)
+                </option>
+              )}
+            </select>
+            {speakerColor && (
+              <span
+                aria-hidden="true"
+                data-testid="mss-formula-asked-by-dot"
+                className="h-2.5 w-2.5 shrink-0 rounded-full"
+                style={{ background: speakerColor }}
+              />
+            )}
+          </div>
+          {missingSpeaker && (
+            <span
+              data-testid="mss-formula-asked-by-missing"
+              className="block text-[10px] font-semibold"
+              style={{ color: "#d97706" }}
+            >
+              Missing from Cast — re-pick a character or use Any / Set in Script
+            </span>
+          )}
+        </label>
+
         <label className="block space-y-0.5">
           <span
             className="text-[10px] font-semibold uppercase tracking-wide"
@@ -280,12 +344,12 @@ export const QuestionAnchorNode = React.memo(function QuestionAnchorNode({
             className="text-[10px] font-semibold uppercase tracking-wide"
             style={{ color: "var(--mss-ink-muted)" }}
           >
-            Player Prompt
+            Question Text
           </span>
           <textarea
             rows={2}
             value={d.question_text}
-            aria-label="Question prompt text"
+            aria-label="Question text"
             placeholder="How are you feeling?"
             onChange={(e) => onUpdateQuestion({ question_text: e.target.value })}
             onMouseDown={(e) => e.stopPropagation()}
@@ -293,6 +357,27 @@ export const QuestionAnchorNode = React.memo(function QuestionAnchorNode({
             className="nodrag nowheel nopan w-full resize-none rounded-md border bg-transparent px-2 py-1 text-[11px] leading-snug outline-none focus:border-[var(--mss-cta)]"
             style={{ borderColor: "var(--mss-border)" }}
           />
+          <span
+            className="block text-[10px]"
+            style={{ color: "var(--mss-ink-muted)" }}
+          >
+            What the character asks the player
+          </span>
+          <span
+            data-testid="mss-formula-ref-badge"
+            title="Dedicated QuestionReference — pairings here only apply to this question, so other questions can reuse the same thoughts with different replies."
+            className="mt-1 inline-flex max-w-full items-center gap-1 truncate rounded-md border px-1.5 py-0.5 font-mono text-[9px]"
+            style={{
+              borderColor: "var(--mss-border)",
+              color: "var(--mss-ink-muted)",
+              background: "var(--mss-surface-elevated)",
+            }}
+          >
+            <FileCode2 className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+            <span className="truncate" data-testid="mss-formula-ref-badge-text">
+              Ref: {d.question_id.trim() || "(question_id)"}_ref.tres
+            </span>
+          </span>
         </label>
 
         <div
@@ -363,7 +448,11 @@ export const ThoughtMixNode = React.memo(function ThoughtMixNode({
   } = useFormulaActions();
 
   const d = data as ThoughtMixNodeData;
-  const tierMeta = TIER_STYLE[d.tier];
+  // Defensive fallback: a stale/manual recipe row could carry an unexpected
+  // tier value; never dereference an undefined style entry while rendering.
+  const tierMeta =
+    (TIER_STYLE as Record<string, (typeof TIER_STYLE)[DerivedTier]>)[d.tier] ??
+    TIER_STYLE.draft;
   const diags = lintByRowId.get(d.rowId) ?? [];
   const diagColor = lintSummaryColor(diags);
 

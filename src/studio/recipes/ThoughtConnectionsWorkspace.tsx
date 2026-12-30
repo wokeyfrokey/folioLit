@@ -57,6 +57,7 @@ import {
   renameCategoryTag,
   renameThoughtId,
   reorderWithinTier,
+  suggestBranchFilenameForRow,
   type DerivedTier,
   type ExistingTresMetadata,
   type FormulaExportSettings,
@@ -69,6 +70,7 @@ import {
   type ThoughtRecipeRow,
 } from "@core/thought-formulas";
 import { isEditableTarget } from "../utils/is-editable-target";
+import { FormulaErrorBoundary } from "./FormulaErrorBoundary";
 import { useViewportMode } from "../hooks/useViewportMode";
 import { useStudioOverlay } from "../hooks/useStudioOverlay";
 import { BottomSheet } from "../ui/BottomSheet";
@@ -78,6 +80,7 @@ import {
   FormulaActionsProvider,
   SCRIPT_REF_MIME,
   THOUGHT_SLOT_MIME,
+  type CastSpeakerOption,
   type CatalogHighlight,
   type FormulaActions,
 } from "./FormulaActionsContext";
@@ -96,6 +99,7 @@ import {
   BRANCH_NODE_SIZE,
   FORMULA_GRID,
   MIX_NODE_SIZE,
+  QUESTION_NODE_SIZE,
   computeFormulaSugiyamaLayout,
 } from "./formula-layout-adapter";
 import { DialogueBranchPickerSheet } from "./DialogueBranchPickerSheet";
@@ -131,10 +135,13 @@ interface FormulaClipboard {
   notes: FormulaMapNote[];
 }
 
-function sameIdList(a: readonly string[], b: readonly string[]): boolean {
+/** Order-insensitive id-list equality (selection ids are unique). */
+function sameIdSet(a: readonly string[], b: readonly string[]): boolean {
   if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false;
+  if (a.length <= 1) return a[0] === b[0];
+  const set = new Set(a);
+  for (const id of b) {
+    if (!set.has(id)) return false;
   }
   return true;
 }
@@ -185,6 +192,18 @@ function nudgeForCollision(
     y = snap(y + COLLIDE_STEP);
   }
   return { x, y };
+}
+
+/**
+ * Default top-Y for a mix card with no saved canvas position: vertically
+ * centered against the (taller) Question anchor card. Keeps the first mix
+ * comfortably inside the canvas framing instead of tucked under the TopBar.
+ */
+function defaultMixBaseY(question: QuestionEntry): number {
+  return snap(
+    question.canvas.questionPos.y +
+      Math.max(0, (QUESTION_NODE_SIZE.height - MIX_NODE_SIZE.height) / 2)
+  );
 }
 
 type NodeDataCache = Map<string, { sig: string; data: Record<string, unknown> }>;
@@ -258,6 +277,7 @@ function buildGraphFromQuestion(
       question_id: question.question_id,
       question_name: question.question_name,
       question_text: question.question_text,
+      asked_by: (question.asked_by ?? "").trim() || null,
     } satisfies QuestionAnchorNodeData),
   });
 
@@ -271,7 +291,7 @@ function buildGraphFromQuestion(
     const savedPos = question.canvas.mixPositions[row.id];
     const pos = savedPos ?? {
       x: 448,
-      y: snap(48 + idx * (MIX_NODE_SIZE.height + 32)),
+      y: snap(defaultMixBaseY(question) + idx * (MIX_NODE_SIZE.height + 32)),
     };
     const mNodeId = `m:${row.id}`;
     seenNodeIds.add(mNodeId);
@@ -390,6 +410,8 @@ export interface ThoughtConnectionsWorkspaceProps {
   activeQuestionId: string | null;
   knownDialoguePaths: ReadonlySet<string>;
   dialoguePathsMissingStart?: ReadonlySet<string>;
+  /** Canonical `characters.foliocast` entries for the ASKED BY dropdown + lint. */
+  castSpeakers?: readonly CastSpeakerOption[];
   existingTresMeta?:
     | ReadonlyMap<string, ExistingTresMetadata>
     | Readonly<Record<string, ExistingTresMetadata>>;
@@ -415,7 +437,9 @@ export function ThoughtConnectionsWorkspace(
 ) {
   return (
     <ReactFlowProvider>
-      <ThoughtConnectionsWorkspaceInner {...props} />
+      <FormulaErrorBoundary>
+        <ThoughtConnectionsWorkspaceInner {...props} />
+      </FormulaErrorBoundary>
     </ReactFlowProvider>
   );
 }
@@ -425,6 +449,7 @@ function ThoughtConnectionsWorkspaceInner({
   activeQuestionId,
   knownDialoguePaths,
   dialoguePathsMissingStart,
+  castSpeakers,
   existingTresMeta,
   parseError,
   onResetParseError,
@@ -545,6 +570,7 @@ function ThoughtConnectionsWorkspaceInner({
 
   const nodeDataCacheRef = useRef<NodeDataCache>(new Map());
   const pendingFocusNodeIdRef = useRef<string | null>(null);
+  const pendingRevealMixRef = useRef<string | null>(null);
 
   // Gesture-scoped paint relief (`mss-panning`) covering both drag-pan and wheel-zoom.
   const gestureTimer = useRef<number | null>(null);
@@ -624,12 +650,18 @@ function ThoughtConnectionsWorkspaceInner({
     };
   }, []);
 
+  const speakerNames = useMemo(
+    () => (castSpeakers ? castSpeakers.map((s) => s.name) : undefined),
+    [castSpeakers]
+  );
+
   const diagnostics = useMemo(
     () =>
       lintThoughtFormulas(doc, knownDialoguePaths, {
         dialoguePathsMissingStart,
+        knownSpeakers: speakerNames,
       }),
-    [doc, knownDialoguePaths, dialoguePathsMissingStart]
+    [doc, knownDialoguePaths, dialoguePathsMissingStart, speakerNames]
   );
 
   const { lintByRowId, lintByQuestionId } = useMemo(() => {
@@ -681,6 +713,93 @@ function ThoughtConnectionsWorkspaceInner({
     setEdges(graph.edges);
   }, [graph.edges, setEdges]);
 
+  // Reveal a freshly added mix card: once React Flow has adopted the new node
+  // into its store, frame the graph so the new card is never born off-viewport
+  // or tucked under the TopBar.
+  useEffect(() => {
+    const targetId = pendingRevealMixRef.current;
+    if (!targetId) return;
+    if (!graph.nodes.some((n) => n.id === targetId)) return;
+    let raf = 0;
+    let tries = 0;
+    const tick = () => {
+      const adopted = getNodes().some((n) => n.id === targetId);
+      if (!adopted && tries < 10) {
+        tries += 1;
+        raf = requestAnimationFrame(tick);
+        return;
+      }
+      pendingRevealMixRef.current = null;
+      void fitView({ padding: 0.2, duration: 200 });
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [graph.nodes, getNodes, fitView]);
+
+  /**
+   * Selection single-source-of-truth bridge (fixes React #185).
+   *
+   * `selectedNodeIds` / `selectedEdgeIds` feed the `selected` flags of the
+   * derived graph, and the sync effects push that graph back into React
+   * Flow. React Flow separately reports its own selection through
+   * `onNodesChange` / `onEdgesChange` (`select` changes) and — one commit
+   * later — through `onSelectionChange`. If a select change only lands in
+   * the local `nodes` state, any doc-driven graph rebuild (e.g. picking a
+   * word into Slot A) recomputes the flags from the stale id state and the
+   * sync effect overwrites the store selection; `SelectionListener` then
+   * reports the previous ids, which rebuilds the graph again… an endless
+   * `setNodes` oscillation (`Maximum update depth exceeded` inside
+   * `StoreUpdater`). Applying select changes to the id state in the SAME
+   * batch keeps both sides consistent so selection converges immediately.
+   */
+  const onNodesChangeWithSelection = useCallback(
+    (changes: Parameters<typeof onNodesChange>[0]) => {
+      onNodesChange(changes);
+      if (!changes.some((c) => c.type === "select")) return;
+      setSelectedNodeIds((prev) => {
+        const next = new Set(prev);
+        let changed = false;
+        for (const c of changes) {
+          if (c.type !== "select") continue;
+          if (c.selected) {
+            if (!next.has(c.id)) {
+              next.add(c.id);
+              changed = true;
+            }
+          } else if (next.delete(c.id)) {
+            changed = true;
+          }
+        }
+        return changed ? Array.from(next) : prev;
+      });
+    },
+    [onNodesChange]
+  );
+
+  const onEdgesChangeWithSelection = useCallback(
+    (changes: Parameters<typeof onEdgesChange>[0]) => {
+      onEdgesChange(changes);
+      if (!changes.some((c) => c.type === "select")) return;
+      setSelectedEdgeIds((prev) => {
+        const next = new Set(prev);
+        let changed = false;
+        for (const c of changes) {
+          if (c.type !== "select" || !c.id.startsWith("reply:")) continue;
+          if (c.selected) {
+            if (!next.has(c.id)) {
+              next.add(c.id);
+              changed = true;
+            }
+          } else if (next.delete(c.id)) {
+            changed = true;
+          }
+        }
+        return changed ? Array.from(next) : prev;
+      });
+    },
+    [onEdgesChange]
+  );
+
   // Ref for latest doc & activeQuestion inside callbacks without stale closures.
   const docRef = useRef(doc);
   docRef.current = doc;
@@ -714,6 +833,7 @@ function ThoughtConnectionsWorkspaceInner({
       question_id?: string;
       question_name?: string;
       question_text?: string;
+      asked_by?: string | null;
     }) => {
       const q = activeQRef.current;
       if (!q) return;
@@ -729,6 +849,17 @@ function ThoughtConnectionsWorkspaceInner({
       ) {
         return;
       }
+      // `asked_by` patch: normalize "" / whitespace → null ("Any / Set in Script").
+      const askedByPatch =
+        patch.asked_by !== undefined
+          ? (patch.asked_by ?? "").trim() || null
+          : undefined;
+      const textCoalesceKind =
+        patch.question_name !== undefined
+          ? "name"
+          : patch.question_text !== undefined
+            ? "text"
+            : null;
       updateActiveQuestion(
         (prev) => ({
           ...prev,
@@ -739,11 +870,13 @@ function ThoughtConnectionsWorkspaceInner({
           ...(patch.question_text !== undefined
             ? { question_text: patch.question_text }
             : {}),
+          ...(askedByPatch !== undefined ? { asked_by: askedByPatch } : {}),
         }),
         {
-          coalesceKey: nextId
-            ? undefined
-            : `q-meta:${q.question_id}:${patch.question_name !== undefined ? "name" : "text"}`,
+          coalesceKey:
+            nextId || askedByPatch !== undefined || textCoalesceKind === null
+              ? undefined
+              : `q-meta:${q.question_id}:${textCoalesceKind}`,
         }
       );
       if (nextId && nextId !== q.question_id) {
@@ -902,6 +1035,7 @@ function ThoughtConnectionsWorkspaceInner({
     () => ({
       thoughts: doc.thoughts,
       canonicalTags: doc.canonical_tags,
+      castSpeakers: castSpeakers ?? [],
       existingQuestionIds,
       knownDialoguePaths,
       highlight,
@@ -925,6 +1059,7 @@ function ThoughtConnectionsWorkspaceInner({
     [
       doc.thoughts,
       doc.canonical_tags,
+      castSpeakers,
       existingQuestionIds,
       knownDialoguePaths,
       highlight,
@@ -952,13 +1087,18 @@ function ThoughtConnectionsWorkspaceInner({
 
   const handleAddMix = useCallback(
     (opts?: { slotA?: RecipeSlot | null; position?: { x: number; y: number } }) => {
+      const created: { id: string | null } = { id: null };
       updateActiveQuestion((q) => {
         const id = generateFormulaUuid("mix");
+        created.id = id;
         const occupied = Object.values(q.canvas.mixPositions);
         const pos = opts?.position
           ? { x: snap(opts.position.x), y: snap(opts.position.y) }
           : nudgeForCollision(
-              { x: 448, y: 48 + q.combinations.length * 48 },
+              {
+                x: 448,
+                y: defaultMixBaseY(q) + q.combinations.length * 48,
+              },
               occupied
             );
         const row: ThoughtRecipeRow = {
@@ -977,6 +1117,7 @@ function ThoughtConnectionsWorkspaceInner({
           },
         };
       });
+      if (created.id) pendingRevealMixRef.current = `m:${created.id}`;
     },
     [updateActiveQuestion]
   );
@@ -1010,7 +1151,7 @@ function ThoughtConnectionsWorkspaceInner({
           slotA: row.slotA ? { ...row.slotA } : null,
           slotB: row.slotB ? { ...row.slotB } : null,
         },
-        pos: { ...(q.canvas.mixPositions[row.id] ?? { x: 448, y: 48 }) },
+        pos: { ...(q.canvas.mixPositions[row.id] ?? { x: 448, y: defaultMixBaseY(q) }) },
       }));
     const notes = q.canvas.notes
       .filter((n) => sel.has(`n:${n.id}`))
@@ -1240,8 +1381,11 @@ function ThoughtConnectionsWorkspaceInner({
     ({ nodes: selNodes, edges: selEdges }: OnSelectionChangeParams) => {
       const nIds = selNodes.map((n) => n.id);
       const eIds = selEdges.map((e) => e.id).filter((id) => id.startsWith("reply:"));
-      setSelectedNodeIds((prev) => (sameIdList(prev, nIds) ? prev : nIds));
-      setSelectedEdgeIds((prev) => (sameIdList(prev, eIds) ? prev : eIds));
+      // Order-insensitive comparison: the listener walks `nodeLookup`
+      // insertion order while the id state keeps click order — without this,
+      // an unchanged selection could still look "different" and ping-pong.
+      setSelectedNodeIds((prev) => (sameIdSet(prev, nIds) ? prev : nIds));
+      setSelectedEdgeIds((prev) => (sameIdSet(prev, eIds) ? prev : eIds));
     },
     []
   );
@@ -1702,6 +1846,34 @@ function ThoughtConnectionsWorkspaceInner({
     [getNodes, setCenter]
   );
 
+  /**
+   * Compare-across-questions row click: switch to the target question (the
+   * question-change effect consumes `pendingFocusNodeIdRef` to center + select
+   * the node after the new graph mounts) or focus the node in place when that
+   * question is already active.
+   */
+  const handleFocusQuestionRow = useCallback(
+    (questionId: string, rowId: string | null) => {
+      const targetId = rowId ? `m:${rowId}` : `q:${questionId}`;
+      if (questionId !== activeQRef.current?.question_id) {
+        pendingFocusNodeIdRef.current = targetId;
+        onActiveQuestionIdChange?.(questionId);
+        return;
+      }
+      const node = getNodes().find((n) => n.id === targetId);
+      if (node) {
+        void setCenter(
+          node.position.x + 150,
+          node.position.y + 80,
+          { zoom: 1, duration: 250 }
+        );
+        setSelectedNodeIds([targetId]);
+        setSelectedEdgeIds([]);
+      }
+    },
+    [getNodes, setCenter, onActiveQuestionIdChange]
+  );
+
   // -------------------------------------------------------------------------
   // Render
   // -------------------------------------------------------------------------
@@ -1833,6 +2005,7 @@ function ThoughtConnectionsWorkspaceInner({
             question={activeQuestion}
             thoughts={doc.thoughts}
             canonicalTags={doc.canonical_tags}
+            castSpeakers={castSpeakers ?? []}
             existingQuestionIds={existingQuestionIds}
             knownDialoguePaths={knownDialoguePaths}
             lintByRowId={lintByRowId}
@@ -1861,8 +2034,8 @@ function ThoughtConnectionsWorkspaceInner({
                 edges={edges}
                 nodeTypes={formulaNodeTypes}
                 edgeTypes={formulaEdgeTypes}
-                onNodesChange={onNodesChange}
-                onEdgesChange={onEdgesChange}
+                onNodesChange={onNodesChangeWithSelection}
+                onEdgesChange={onEdgesChangeWithSelection}
                 onConnect={handleConnect}
                 onNodeDragStop={handleNodeDragStop}
                 onSelectionChange={handleSelectionChange}
@@ -2224,6 +2397,13 @@ function ThoughtConnectionsWorkspaceInner({
       ) : (
         <ThoughtSimulatorBar
           question={activeQuestion}
+          doc={doc}
+          onSelectQuestion={(questionId) => {
+            if (questionId && questionId !== activeQRef.current?.question_id) {
+              onActiveQuestionIdChange?.(questionId);
+            }
+          }}
+          onFocusQuestionRow={handleFocusQuestionRow}
           thoughts={doc.thoughts}
           diagnostics={diagnostics}
           knownDialoguePaths={knownDialoguePaths}
@@ -2256,6 +2436,11 @@ function ThoughtConnectionsWorkspaceInner({
             knownDialoguePaths={knownDialoguePaths}
             orphanScanFolder={doc.export_settings.orphanScanFolder}
             referencedPaths={referencedPaths}
+            suggestedBranchName={
+              activeQuestion
+                ? suggestBranchFilenameForRow(activeQuestion, branchPickerRow)
+                : undefined
+            }
             onSelect={(path) => {
               if (path) onAssignMixDialogue(branchPickerRow.id, path);
               else onClearMixDialogue(branchPickerRow.id);

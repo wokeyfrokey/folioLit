@@ -16,6 +16,7 @@ import {
   emitAllTresFiles,
   escapeGdString,
   evaluateThoughtPair,
+  evaluateThoughtPairAcrossQuestions,
   findQuestionsReferencingDialogue,
   isValidFormulaId,
   joinResPath,
@@ -25,13 +26,18 @@ import {
   parseThoughtFormulasWithStatus,
   renameCategoryTag,
   renameDialogueRefInFormulas,
+  renameQuestionSpeaker,
   renameThoughtId,
   reorderWithinTier,
   serializeThoughtFormulas,
   slugifyFormulaId,
+  suggestBranchFilename,
+  suggestBranchFilenameForRow,
   type ExistingTresMetadata,
   type ThoughtFormulasDocument,
+  type ThoughtRecipeRow,
 } from "../src/core/thought-formulas";
+import { FormulaErrorBoundary } from "../src/studio/recipes/FormulaErrorBoundary";
 import {
   ScopeViolationError,
   assertPathInScope,
@@ -1226,5 +1232,633 @@ describe("4th pass audit: 10-case truth table & deep logic invariants", () => {
       DEFAULT_FORMULA_EXPORT_SETTINGS.dataRootDir
     );
     expect(deletes).toEqual([oldRef, oldQ]);
+  });
+});
+
+/* ---------------------------------------------------------------------------
+ * Slot A crash regression: partial (one-slot) rows and all 4 mix pairings
+ * must stay crash-free through tier derivation, canonicalization, linting,
+ * evaluation, .tres emission and layout.
+ * ------------------------------------------------------------------------- */
+describe("partial & mixed slot guard rails (Slot A crash regression)", () => {
+  const row = (
+    id: string,
+    slotA: ThoughtRecipeRow["slotA"],
+    slotB: ThoughtRecipeRow["slotB"],
+    dialoguePath = ""
+  ): ThoughtRecipeRow => ({
+    id,
+    slotA,
+    slotB,
+    reply_summary: `summary ${id}`,
+    dialoguePath,
+  });
+
+  function docWithRows(rows: ThoughtRecipeRow[]): ThoughtFormulasDocument {
+    const doc = makeSampleDoc();
+    doc.questions = [
+      {
+        question_id: "slot_guard_q",
+        question_name: "Slot Guard Question",
+        question_text: "Does a half-filled recipe crash anything?",
+        available_thoughts: ["psp", "tired", "happy"],
+        combinations: rows,
+        canvas: createEmptyQuestionCanvas(),
+      },
+    ];
+    return doc;
+  }
+
+  it("handles slotA alone (slotB null) and slotB alone (slotA null) across all helpers without throwing", () => {
+    const thought = { kind: "thought" as const, value: "psp" };
+    const category = { kind: "category" as const, value: "Feeling" };
+
+    // deriveTier: partial pairs are always "draft", never a crash.
+    expect(deriveTier(thought, null)).toBe("draft");
+    expect(deriveTier(null, thought)).toBe("draft");
+    expect(deriveTier(category, null)).toBe("draft");
+    expect(deriveTier(null, category)).toBe("draft");
+    expect(deriveTier(null, null)).toBe("draft");
+    // Blank-value slots are drafts too (no empty .tres combinations).
+    expect(deriveTier({ kind: "thought", value: "   " }, thought)).toBe("draft");
+
+    // canonicalizeSlots: NEVER swaps when only one slot is filled.
+    expect(canonicalizeSlots(category, null)).toEqual({ slotA: category, slotB: null });
+    expect(canonicalizeSlots(null, thought)).toEqual({ slotA: null, slotB: thought });
+    expect(canonicalizeSlots(null, null)).toEqual({ slotA: null, slotB: null });
+
+    // lint: partial rows produce an INCOMPLETE_RECIPE warning, not an exception.
+    const doc = docWithRows([
+      row("a_only", thought, null),
+      row("b_only", null, category),
+      row("cat_only", category, null),
+    ]);
+    const diags = lintThoughtFormulas(doc, new Set());
+    expect(diags.filter((d) => d.code === "INCOMPLETE_RECIPE")).toHaveLength(3);
+    // No unknown-thought / unknown-tag errors for valid partial refs.
+    expect(diags.some((d) => d.severity === "error")).toBe(false);
+
+    // emitAllTresFiles: drafts are omitted from the ref but never crash emit.
+    const emitted = emitAllTresFiles(doc);
+    const ref = emitted.find((f) => f.repoPath.includes("slot_guard_q_ref.tres"));
+    expect(ref).toBeDefined();
+    expect(ref!.content).toContain("thought_thought_combinations = Array[ExtResource(\"1_tc\")]([])");
+    expect(ref!.content).toContain("thought_category_combinations = Array[ExtResource(\"1_tc\")]([])");
+    expect(ref!.content).toContain("category_category_combinations = Array[ExtResource(\"1_tc\")]([])");
+
+    // evaluateThoughtPair: drafts are ignored, no crash.
+    const question = doc.questions[0]!;
+    const left = doc.thoughts.find((t) => t.thought_id === "psp")!;
+    const right = doc.thoughts.find((t) => t.thought_id === "tired")!;
+    const result = evaluateThoughtPair(question, left, right);
+    expect(result.matched).toBe(false);
+
+    // Sugiyama layout adapter also tolerates drafts (no NaN / overlap).
+    return computeFormulaSugiyamaLayout(question).then((layout) => {
+      expect(Number.isFinite(layout.mixPositions.a_only!.y)).toBe(true);
+      expect(Number.isFinite(layout.mixPositions.b_only!.y)).toBe(true);
+    });
+  });
+
+  it("covers all 4 mix pairings: thought+thought, thought+category, category+thought (canonicalized), category+category", () => {
+    const psp = { kind: "thought" as const, value: "psp" };
+    const tired = { kind: "thought" as const, value: "tired" };
+    const feeling = { kind: "category" as const, value: "Feeling" };
+    const object = { kind: "category" as const, value: "Object" };
+
+    // Tier derivation for each pairing.
+    expect(deriveTier(psp, tired)).toBe("T1");
+    expect(deriveTier(psp, feeling)).toBe("T2");
+    expect(deriveTier(feeling, psp)).toBe("T2");
+    expect(deriveTier(feeling, object)).toBe("T3");
+
+    // T2 canonicalization direction.
+    expect(canonicalizeSlots(psp, feeling)).toEqual({ slotA: psp, slotB: feeling });
+    expect(canonicalizeSlots(feeling, psp)).toEqual({ slotA: psp, slotB: feeling });
+    // Non-T2 pairings are never reordered.
+    expect(canonicalizeSlots(tired, psp)).toEqual({ slotA: tired, slotB: psp });
+    expect(canonicalizeSlots(object, feeling)).toEqual({ slotA: object, slotB: feeling });
+
+    const doc = docWithRows([
+      row("t1", psp, tired, "src/data/dialogue/branches/one.dialogue"),
+      row("t2_forward", tired, feeling, "src/data/dialogue/branches/two.dialogue"),
+      row("t2_swapped", feeling, psp, "src/data/dialogue/branches/three.dialogue"),
+      row("t3", object, feeling, "src/data/dialogue/branches/four.dialogue"),
+      // draft rows interleaved must not disturb the filled ones
+      row("draft_a", psp, null),
+      row("draft_b", null, feeling),
+    ]);
+
+    // Lint: no crash; every filled row is valid, drafts flagged incomplete.
+    const diags = lintThoughtFormulas(doc, new Set());
+    expect(diags.filter((d) => d.code === "INCOMPLETE_RECIPE")).toHaveLength(2);
+
+    // Emit: all 4 filled rows land in their proper tier arrays; drafts omitted.
+    const emitted = emitAllTresFiles(doc);
+    const ref = emitted.find((f) => f.repoPath.includes("slot_guard_q_ref.tres"))!;
+    expect(ref).toBeDefined();
+    // T1 has one sub_resource, T2 has two, T3 has one.
+    const blocks = ref.content.split("[sub_resource ").slice(1);
+    expect(blocks).toHaveLength(4);
+    // The swapped T2 row is emitted canonicalized (thought first, category second).
+    const t2Swapped = blocks.find((b) => b.includes('a = "psp"') && b.includes('b = "feeling"'));
+    expect(t2Swapped).toBeDefined();
+    expect(ref.content).toContain("thought_thought_combinations = Array[ExtResource(\"1_tc\")]([SubResource(");
+    expect(ref.content).toContain("category_category_combinations = Array[ExtResource(\"1_tc\")]([SubResource(");
+
+    // evaluateThoughtPair still matches every filled tier despite drafts present.
+    const question = doc.questions[0]!;
+    const byId = (id: string) => doc.thoughts.find((t) => t.thought_id === id)!;
+    expect(evaluateThoughtPair(question, byId("tired"), byId("psp")).tier).toBe("T1");
+    // (happy=Tired-tagged) pairs with "tired" only via the stored T2 row.
+    const t2Match = evaluateThoughtPair(question, byId("happy"), byId("tired"));
+    expect(t2Match.tier).toBe("T2");
+    expect(t2Match.matchedViaSwappedTier2).toBe(true);
+    // No false positive on a pair with no stored combination.
+    expect(evaluateThoughtPair(question, byId("happy"), byId("mom")).matched).toBe(false);
+  });
+});
+
+describe("FormulaErrorBoundary state normalization", () => {
+  it("normalizes thrown Error and non-Error values for the fallback message", () => {
+    const fromError = FormulaErrorBoundary.getDerivedStateFromError(new Error("boom"));
+    expect(fromError.error?.message).toBe("boom");
+    const fromString = FormulaErrorBoundary.getDerivedStateFromError("plain boom");
+    expect(fromString.error?.message).toBe("plain boom");
+  });
+});
+
+/* ---------------------------------------------------------------------------
+ * Asked By speaker: schema, normalization, rename cascade, lint and opt-in
+ * Godot `.tres` emission (question.gd forward-compatible handoff).
+ * ------------------------------------------------------------------------- */
+describe("Asked By speaker schema, lint, cascade & opt-in .tres emission", () => {
+  function questionDoc(askedBy?: string | null): ThoughtFormulasDocument {
+    const doc = makeSampleDoc();
+    if (askedBy !== undefined) doc.questions[0]!.asked_by = askedBy;
+    return doc;
+  }
+
+  it("parses legacy JSON without asked_by / emit_question_speaker backward-compatibly", () => {
+    const legacy = {
+      schema_version: 1,
+      export_settings: { dataRootDir: "custom/data" },
+      canonical_tags: ["Feeling"],
+      thoughts: [{ thought_id: "psp", thought_name: "Console", tags: ["Feeling"] }],
+      questions: [
+        {
+          question_id: "legacy_q",
+          question_name: "Legacy Question",
+          question_text: "Hi?",
+          combinations: [],
+          canvas: createEmptyQuestionCanvas(),
+        },
+      ],
+    };
+    const parsed = parseThoughtFormulas(JSON.stringify(legacy));
+    expect(parsed.questions[0]!.asked_by).toBeNull();
+    expect(parsed.export_settings.emit_question_speaker).toBe(false);
+    expect(parsed.export_settings.question_speaker_property).toBe("speaker");
+
+    // Invalid / blank property names fall back to "speaker"; valid ones survive.
+    const withBadProp = {
+      ...legacy,
+      export_settings: {
+        dataRootDir: "custom/data",
+        emit_question_speaker: true,
+        question_speaker_property: "9 invalid prop",
+      },
+    };
+    const parsedBad = parseThoughtFormulas(JSON.stringify(withBadProp));
+    expect(parsedBad.export_settings.emit_question_speaker).toBe(true);
+    expect(parsedBad.export_settings.question_speaker_property).toBe("speaker");
+
+    const withBlankProp = {
+      ...legacy,
+      export_settings: {
+        dataRootDir: "custom/data",
+        question_speaker_property: "   ",
+      },
+    };
+    expect(
+      parseThoughtFormulas(JSON.stringify(withBlankProp)).export_settings
+        .question_speaker_property
+    ).toBe("speaker");
+
+    const withValidProp = {
+      ...legacy,
+      export_settings: {
+        dataRootDir: "custom/data",
+        question_speaker_property: "  character_id  ",
+      },
+    };
+    expect(
+      parseThoughtFormulas(JSON.stringify(withValidProp)).export_settings
+        .question_speaker_property
+    ).toBe("character_id");
+  });
+
+  it("normalizes asked_by (blank/whitespace → null, trimmed) and serializes deterministically", () => {
+    const doc = makeSampleDoc();
+    doc.questions[0]!.asked_by = "  Jasmine  ";
+    doc.questions.push({
+      question_id: "blank_q",
+      question_name: "Blank Question",
+      question_text: "",
+      asked_by: "   \t  ",
+      combinations: [],
+      canvas: createEmptyQuestionCanvas(),
+    });
+    const json = serializeThoughtFormulas(doc);
+    const parsed = parseThoughtFormulas(json);
+    expect(parsed.questions[0]!.asked_by).toBe("Jasmine");
+    expect(parsed.questions[1]!.asked_by).toBeNull();
+    // asked_by only serialized when non-null; no whitespace-only junk.
+    expect(json).toContain('"asked_by": "Jasmine"');
+    expect(json).not.toContain('"asked_by": null');
+    expect(json).not.toContain('"asked_by": "   ');
+    // Byte-stable 2-space deterministic round-trip.
+    expect(serializeThoughtFormulas(parsed)).toBe(json);
+    expect(serializeThoughtFormulas(parsed)).toBe(json);
+    // Legacy question (no asked_by key) serializes identically to null/absent.
+    const legacyDoc = makeSampleDoc();
+    expect(legacyDoc.questions[0]!.asked_by).toBeUndefined();
+    expect(serializeThoughtFormulas(legacyDoc)).not.toContain('"asked_by"');
+  });
+
+  it("renameQuestionSpeaker updates exact matches, leaves non-matching questions untouched, and never wipes on blank", () => {
+    const doc = makeSampleDoc();
+    doc.questions[0]!.asked_by = "Jasmine";
+    doc.questions.push(
+      {
+        question_id: "case_mismatch_q",
+        question_name: "Case Mismatch",
+        question_text: "",
+        asked_by: "jasmine",
+        combinations: [],
+        canvas: createEmptyQuestionCanvas(),
+      },
+      {
+        question_id: "dad_q",
+        question_name: "Dad Question",
+        question_text: "",
+        asked_by: "Dad",
+        combinations: [],
+        canvas: createEmptyQuestionCanvas(),
+      },
+      {
+        question_id: "any_q",
+        question_name: "Any Question",
+        question_text: "",
+        asked_by: null,
+        combinations: [],
+        canvas: createEmptyQuestionCanvas(),
+      }
+    );
+
+    const next = renameQuestionSpeaker(doc, "Jasmine", "Jaz");
+    expect(next).not.toBe(doc);
+    expect(next.questions[0]!.asked_by).toBe("Jaz");
+    // Case-sensitive exact match: "jasmine" is not touched, and unrelated
+    // questions keep their object identity (no mutation).
+    expect(next.questions[1]!.asked_by).toBe("jasmine");
+    expect(next.questions[1]).toBe(doc.questions[1]);
+    expect(next.questions[2]).toBe(doc.questions[2]);
+    expect(next.questions[3]).toBe(doc.questions[3]);
+    // Original doc is not mutated in place.
+    expect(doc.questions[0]!.asked_by).toBe("Jasmine");
+
+    // Blank newName never wipes stored speakers.
+    expect(renameQuestionSpeaker(doc, "Jasmine", "   ")).toBe(doc);
+    // No matching speaker → same document object.
+    expect(renameQuestionSpeaker(doc, "Nobody", "X")).toBe(doc);
+    // Trims both sides safely before matching.
+    expect(renameQuestionSpeaker(doc, "  Jasmine ", "  Jaz  ").questions[0]!.asked_by).toBe("Jaz");
+  });
+
+  it("lints UNKNOWN_QUESTION_SPEAKER only when knownSpeakers is provided and asked_by is unknown", () => {
+    const doc = questionDoc("Jasmine");
+    // Valid speaker → clean.
+    const clean = lintThoughtFormulas(doc, new Set(), {
+      knownSpeakers: ["Jasmine", "Dad"],
+    });
+    expect(clean.some((d) => d.code === "UNKNOWN_QUESTION_SPEAKER")).toBe(false);
+
+    // Unknown speaker → warning with questionId; stored name untouched.
+    const warned = lintThoughtFormulas(doc, new Set(), {
+      knownSpeakers: ["Dad"],
+    });
+    const diag = warned.find((d) => d.code === "UNKNOWN_QUESTION_SPEAKER");
+    expect(diag).toBeDefined();
+    expect(diag!.severity).toBe("warning");
+    expect(diag!.questionId).toBe("how_are_you");
+    expect(diag!.message).toContain("Jasmine");
+    expect(doc.questions[0]!.asked_by).toBe("Jasmine");
+
+    // Omitted knownSpeakers → backward-compatible, no speaker diagnostics.
+    expect(
+      lintThoughtFormulas(doc, new Set()).some(
+        (d) => d.code === "UNKNOWN_QUESTION_SPEAKER"
+      )
+    ).toBe(false);
+
+    // null / "Any / Set in Script" never warns, even with an empty cast.
+    const anyDoc = questionDoc(null);
+    expect(
+      lintThoughtFormulas(anyDoc, new Set(), { knownSpeakers: [] }).some(
+        (d) => d.code === "UNKNOWN_QUESTION_SPEAKER"
+      )
+    ).toBe(false);
+  });
+
+  it("emits the opt-in speaker line only when emit_question_speaker is true and asked_by is set", () => {
+    const doc = questionDoc("Jasmine");
+    const emitQuestion = () =>
+      emitAllTresFiles(doc).find((f) =>
+        f.repoPath.endsWith("/questions/how_are_you.tres")
+      )!;
+
+    // Default toggle off → exact 4-field question.gd compatibility, no diff.
+    let q = emitQuestion();
+    expect(q.content).not.toContain("speaker");
+    expect(q.content).toContain('question_id = "how_are_you"');
+    expect(q.content).toContain('question_name = "How Are You"');
+    expect(q.content).toContain('question_text = "How are you feeling?"');
+    expect(q.content).toContain('question_reference = ExtResource("2_ref")');
+
+    // Toggle still on but asked_by null → line omitted (Godot falls back to "").
+    doc.export_settings.emit_question_speaker = true;
+    doc.questions[0]!.asked_by = null;
+    q = emitQuestion();
+    expect(q.content).not.toMatch(/^speaker = /m);
+
+    // Toggle on + asked_by → escaped `speaker = "Jasmine"` before question_reference.
+    doc.questions[0]!.asked_by = "Jasmine";
+    q = emitQuestion();
+    expect(q.content).toContain('speaker = "Jasmine"');
+    expect(q.content.indexOf('speaker = "Jasmine"')).toBeLessThan(
+      q.content.indexOf('question_reference = ExtResource("2_ref")')
+    );
+    expect(q.content.indexOf('speaker = "Jasmine"')).toBeGreaterThan(
+      q.content.indexOf('question_text = "How are you feeling?"')
+    );
+
+    // Escaping: quotes and backslashes go through the GdString escaper.
+    doc.questions[0]!.asked_by = 'Jas "JJ" \\ Dad';
+    q = emitQuestion();
+    expect(q.content).toContain('speaker = "Jas \\"JJ\\" \\\\ Dad"');
+
+    // Custom Godot property name (e.g. character_id).
+    doc.export_settings.question_speaker_property = "character_id";
+    doc.questions[0]!.asked_by = "Jasmine";
+    q = emitQuestion();
+    expect(q.content).toContain('character_id = "Jasmine"');
+    expect(q.content).not.toContain('speaker = "Jasmine"');
+
+    // Invalid property name falls back to "speaker" at emit time.
+    doc.export_settings.question_speaker_property = "9 bad-name";
+    q = emitQuestion();
+    expect(q.content).toContain('speaker = "Jasmine"');
+    expect(q.content).not.toContain("9 bad-name");
+  });
+});
+
+/* ---------------------------------------------------------------------------
+ * Per-Question output proof: the same (Left, Right) pairing resolves
+ * independently per Question (each owns its own QuestionReference recipes).
+ * ------------------------------------------------------------------------- */
+describe("per-question output proof: evaluateThoughtPairAcrossQuestions & scoped branch names", () => {
+  function buildTwoQuestionDoc(): ThoughtFormulasDocument {
+    return {
+      schema_version: 1,
+      export_settings: { ...DEFAULT_FORMULA_EXPORT_SETTINGS },
+      canonical_tags: ["Feeling"],
+      thoughts: [
+        { thought_id: "advise", thought_name: "Advise", tags: ["Feeling"] },
+        { thought_id: "rage", thought_name: "Rage", tags: ["Feeling"] },
+        { thought_id: "calm", thought_name: "Calm", tags: ["Feeling"] },
+      ],
+      questions: [
+        {
+          question_id: "q1",
+          question_name: "Question One",
+          question_text: "What should I do?",
+          asked_by: "Jas",
+          combinations: [
+            {
+              id: "q1_advise_rage",
+              slotA: { kind: "thought", value: "advise" },
+              slotB: { kind: "thought", value: "rage" },
+              reply_summary: "Q1 reply: talk it through.",
+              dialoguePath: "src/data/dialogue/branches/q1_advise_rage.dialogue",
+            },
+          ],
+          canvas: createEmptyQuestionCanvas(),
+        },
+        {
+          question_id: "q2",
+          question_name: "Question Two",
+          question_text: "How do I react?",
+          asked_by: "Parent",
+          combinations: [
+            {
+              id: "q2_advise_rage",
+              slotA: { kind: "thought", value: "advise" },
+              slotB: { kind: "thought", value: "rage" },
+              reply_summary: "Q2 reply: escalate immediately.",
+              dialoguePath: "src/data/dialogue/branches/q2_advise_rage.dialogue",
+            },
+          ],
+          canvas: createEmptyQuestionCanvas(),
+        },
+        {
+          question_id: "q3",
+          question_name: "Question Three",
+          question_text: "Unrelated?",
+          asked_by: null,
+          combinations: [
+            {
+              id: "q3_calm_rage",
+              slotA: { kind: "thought", value: "calm" },
+              slotB: { kind: "thought", value: "rage" },
+              reply_summary: "Q3 reply: different pairing.",
+              dialoguePath: "src/data/dialogue/branches/q3_calm_rage.dialogue",
+            },
+          ],
+          canvas: createEmptyQuestionCanvas(),
+        },
+      ],
+    };
+  }
+
+  it("evaluates the same (Left, Right) pair independently per Question (incl. no-match) and detects shared .dialogue targets", () => {
+    const doc = buildTwoQuestionDoc();
+    const report = evaluateThoughtPairAcrossQuestions(doc, "advise", "rage");
+    expect(report.evaluations.map((e) => e.questionId)).toEqual(["q1", "q2", "q3"]);
+    const [q1, q2, q3] = report.evaluations;
+
+    // q1 resolves to its own reply + branch.
+    expect(q1).toMatchObject({
+      questionName: "Question One",
+      askedBy: "Jas",
+      questionText: "What should I do?",
+    });
+    expect(q1!.result.matched).toBe(true);
+    expect(q1!.result.tier).toBe("T1");
+    expect(q1!.result.row!.id).toBe("q1_advise_rage");
+    expect(q1!.result.row!.reply_summary).toBe("Q1 reply: talk it through.");
+    expect(q1!.result.row!.dialoguePath).toBe(
+      "src/data/dialogue/branches/q1_advise_rage.dialogue"
+    );
+
+    // q2: exact same pairing, completely different reply + target.
+    expect(q2!.result.matched).toBe(true);
+    expect(q2!.result.tier).toBe("T1");
+    expect(q2!.result.row!.id).toBe("q2_advise_rage");
+    expect(q2!.result.row!.reply_summary).toBe("Q2 reply: escalate immediately.");
+    expect(q2!.result.row!.dialoguePath).toBe(
+      "src/data/dialogue/branches/q2_advise_rage.dialogue"
+    );
+    expect(q2!.askedBy).toBe("Parent");
+
+    // q3: pairing misses → null result, independent of the other questions.
+    expect(q3!.result).toEqual({ matched: false });
+    expect(q3!.dialoguePath).toBeNull();
+    expect(q3!.askedBy).toBeNull();
+
+    // Different .dialogue files → no shared badge.
+    expect(report.hasSharedDialogue).toBe(false);
+    expect(report.sharedDialoguePathCount).toBe(0);
+    expect(report.sharedDialoguePaths).toEqual([]);
+    expect(report.evaluations.map((e) => e.isSharedDialogue)).toEqual([
+      false,
+      false,
+      false,
+    ]);
+
+    // Same .dialogue reused by two questions → Shared file detection.
+    doc.questions[1]!.combinations[0]!.dialoguePath =
+      "src/data/dialogue/branches/q1_advise_rage.dialogue";
+    const shared = evaluateThoughtPairAcrossQuestions(doc, "advise", "rage");
+    expect(shared.hasSharedDialogue).toBe(true);
+    expect(shared.sharedDialoguePathCount).toBe(1);
+    expect(shared.sharedDialoguePaths).toEqual([
+      "src/data/dialogue/branches/q1_advise_rage.dialogue",
+    ]);
+    expect(shared.evaluations.map((e) => e.isSharedDialogue)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+
+    // Backslash / dot-slash variants normalize to the same shared path.
+    doc.questions[1]!.combinations[0]!.dialoguePath =
+      ".\\src\\data\\dialogue\\branches\\q1_advise_rage.dialogue";
+    expect(
+      evaluateThoughtPairAcrossQuestions(doc, "advise", "rage").hasSharedDialogue
+    ).toBe(true);
+
+    // Unknown thought ids → every question reports no match, no throw.
+    const unknown = evaluateThoughtPairAcrossQuestions(doc, "ghost", "rage");
+    expect(unknown.evaluations).toHaveLength(3);
+    expect(unknown.evaluations.every((e) => e.result.matched === false)).toBe(true);
+    expect(unknown.hasSharedDialogue).toBe(false);
+
+    // Empty document → empty report.
+    expect(
+      evaluateThoughtPairAcrossQuestions(createEmptyThoughtFormulas(), "a", "b")
+    ).toEqual({
+      evaluations: [],
+      sharedDialoguePaths: [],
+      sharedDialoguePathCount: 0,
+      hasSharedDialogue: false,
+    });
+  });
+
+  it("emits independent question_references/<qN>_ref.tres reply targets for identical pairings across questions", () => {
+    const doc = buildTwoQuestionDoc();
+    const emitted = emitAllTresFiles(doc);
+    const ref1 = emitted.find((f) =>
+      f.repoPath.endsWith("question_references/q1_ref.tres")
+    );
+    const ref2 = emitted.find((f) =>
+      f.repoPath.endsWith("question_references/q2_ref.tres")
+    );
+    const ref3 = emitted.find((f) =>
+      f.repoPath.endsWith("question_references/q3_ref.tres")
+    );
+    expect(ref1).toBeDefined();
+    expect(ref2).toBeDefined();
+    expect(ref3).toBeDefined();
+
+    // Each reference owns exactly ONE T1 sub-resource for the shared pairing.
+    expect((ref1!.content.match(/\[sub_resource /g) ?? []).length).toBe(1);
+    expect((ref2!.content.match(/\[sub_resource /g) ?? []).length).toBe(1);
+
+    // q1 ref points at q1's branch + reply, never q2's.
+    expect(ref1!.content).toContain("q1_advise_rage.dialogue");
+    expect(ref1!.content).not.toContain("q2_advise_rage.dialogue");
+    expect(ref1!.content).toContain("Q1 reply: talk it through.");
+    expect(ref1!.content).not.toContain("Q2 reply: escalate immediately.");
+
+    // q2 ref points at q2's branch + reply, never q1's.
+    expect(ref2!.content).toContain("q2_advise_rage.dialogue");
+    expect(ref2!.content).not.toContain("q1_advise_rage.dialogue");
+    expect(ref2!.content).toContain("Q2 reply: escalate immediately.");
+    expect(ref2!.content).not.toContain("Q1 reply: talk it through.");
+
+    // q3's different pairing never leaks into the advise+rage refs.
+    expect(ref3!.content).not.toContain("q1_advise_rage.dialogue");
+    expect(ref3!.content).not.toContain("q2_advise_rage.dialogue");
+    expect(ref3!.content).toContain("q3_calm_rage.dialogue");
+  });
+
+  it("suggestBranchFilename scopes default branch filenames by question_id and canonicalizes T2 slot order", () => {
+    const doc = buildTwoQuestionDoc();
+    expect(
+      suggestBranchFilenameForRow(
+        doc.questions[0]!,
+        doc.questions[0]!.combinations[0]!
+      )
+    ).toBe("q1_advise_rage.dialogue");
+    expect(
+      suggestBranchFilenameForRow(
+        doc.questions[1]!,
+        doc.questions[1]!.combinations[0]!
+      )
+    ).toBe("q2_advise_rage.dialogue");
+    // The same pairing across two questions never collides on disk.
+    expect(
+      suggestBranchFilenameForRow(
+        doc.questions[0]!,
+        doc.questions[0]!.combinations[0]!
+      )
+    ).not.toBe(
+      suggestBranchFilenameForRow(
+        doc.questions[1]!,
+        doc.questions[1]!.combinations[0]!
+      )
+    );
+    // Slugifies arbitrary question ids / slot values.
+    expect(
+      suggestBranchFilename(
+        "Question 2!!",
+        { kind: "thought", value: "Advise Now" },
+        { kind: "category", value: "Feeling!" }
+      )
+    ).toBe("question_2_advise_now_feeling.dialogue");
+    // T2 canonicalization: category-first and thought-first yield one name.
+    expect(
+      suggestBranchFilename(
+        "q2",
+        { kind: "category", value: "Feeling" },
+        { kind: "thought", value: "advise" }
+      )
+    ).toBe("q2_advise_feeling.dialogue");
+    // Missing slots degrade cleanly to "any".
+    expect(
+      suggestBranchFilename("q1", { kind: "thought", value: "advise" }, null)
+    ).toBe("q1_advise_any.dialogue");
+    expect(suggestBranchFilename("q1", null, null)).toBe("q1_any_any.dialogue");
   });
 });

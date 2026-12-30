@@ -85,11 +85,13 @@ import {
   isValidFormulaId,
   lintThoughtFormulas,
   parseThoughtFormulas,
+  renameQuestionSpeaker,
   slugifyFormulaId,
   type ThoughtFormulasDocument,
 } from "@core/thought-formulas";
 import { useThoughtFormulasHistory } from "./studio/recipes/useThoughtFormulasHistory";
 import { ThoughtConnectionsWorkspace } from "./studio/recipes/ThoughtConnectionsWorkspace";
+import type { CastSpeakerOption } from "./studio/recipes/FormulaActionsContext";
 import { FolioMapCanvas } from "./studio/foliomap/FolioMapCanvas";
 import { isEditableTarget } from "./studio/utils/is-editable-target";
 import type { TeleportTarget } from "./studio/topbar/ChangesPopover";
@@ -697,6 +699,19 @@ function AppInner() {
     },
     []
   );
+  /** Canonical `characters.foliocast` entries for Thought Connections' ASKED BY
+   *  dropdown, the Live Pair Tester prompt pill, and speaker linting. */
+  const castSpeakerOptions = useMemo<readonly CastSpeakerOption[]>(() => {
+    const chars = project?.characterRegistry?.characters ?? [];
+    return chars.map((c) =>
+      c.color ? { name: c.name, color: c.color } : { name: c.name }
+    );
+  }, [project?.characterRegistry]);
+  const castSpeakerNames = useMemo(
+    () => castSpeakerOptions.map((c) => c.name),
+    [castSpeakerOptions]
+  );
+
   const handleCastRename = useCallback(
     (id: string, rawName: string, updateScripts: boolean) => {
       const source = projectRef.current;
@@ -705,11 +720,25 @@ function AppInner() {
       const target = prevRegistry.characters.find((c) => c.id === id);
       const nextRegistry = renameCharacter(prevRegistry, id, rawName);
       if (!target || nextRegistry === null) return;
+      const newName = normalizeCharacterName(rawName);
+      // Cascade the cast rename into `thought_formulas.folioformula` Question
+      // `asked_by` fields (and thereby mark the sidecar dirty in Changes).
+      const nextFormulas = source.thoughtFormulas
+        ? renameQuestionSpeaker(source.thoughtFormulas, target.name, newName)
+        : source.thoughtFormulas;
+      const formulasChanged = nextFormulas !== source.thoughtFormulas;
       if (!updateScripts) {
-        setProject((p) => (p ? { ...p, characterRegistry: nextRegistry } : p));
+        setProject((p) =>
+          p
+            ? {
+                ...p,
+                characterRegistry: nextRegistry,
+                ...(formulasChanged ? { thoughtFormulas: nextFormulas } : {}),
+              }
+            : p
+        );
         return;
       }
-      const newName = normalizeCharacterName(rawName);
       const files = { ...source.files };
       for (const [fileId, file] of Object.entries(files)) {
         const updated = replaceSpeakerInFile(file, target.name, newName);
@@ -721,7 +750,14 @@ function AppInner() {
         files[fileId] = updated;
       }
       setProject((p) =>
-        p ? { ...p, characterRegistry: nextRegistry, files } : p
+        p
+          ? {
+              ...p,
+              characterRegistry: nextRegistry,
+              files,
+              ...(formulasChanged ? { thoughtFormulas: nextFormulas } : {}),
+            }
+          : p
       );
     },
     [recordSnapshot]
@@ -1078,6 +1114,7 @@ function AppInner() {
     if (!doc) return [];
     const diags = lintThoughtFormulas(doc, mapKnownFiles, {
       dialoguePathsMissingStart,
+      knownSpeakers: castSpeakerNames,
     });
     const warningsByQ = new Map<string, number>();
     for (const d of diags) {
@@ -1091,7 +1128,12 @@ function AppInner() {
       recipeCount: q.combinations.length,
       warningCount: warningsByQ.get(q.question_id) ?? 0,
     }));
-  }, [project?.thoughtFormulas, mapKnownFiles, dialoguePathsMissingStart]);
+  }, [
+    project?.thoughtFormulas,
+    mapKnownFiles,
+    dialoguePathsMissingStart,
+    castSpeakerNames,
+  ]);
 
   const getDialogueFormulaRefs = useCallback(
     (repoPath: string) => {
@@ -2700,6 +2742,7 @@ function AppInner() {
                     activeQuestionId={activeQuestionId}
                     knownDialoguePaths={mapKnownFiles}
                     dialoguePathsMissingStart={dialoguePathsMissingStart}
+                    castSpeakers={castSpeakerOptions}
                     existingTresMeta={project.existingTresMeta}
                     parseError={project.thoughtFormulasParseError}
                     onResetParseError={handleResetCorruptFormulas}
