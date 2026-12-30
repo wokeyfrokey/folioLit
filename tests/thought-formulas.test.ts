@@ -1862,3 +1862,477 @@ describe("per-question output proof: evaluateThoughtPairAcrossQuestions & scoped
     expect(suggestBranchFilename("q1", null, null)).toBe("q1_any_any.dialogue");
   });
 });
+
+/* ---------------------------------------------------------------------------
+ * Relationship token deltas: combo-row schema only, opt-in .tres handoff,
+ * linter cross-checks against cast + .dialogue add_tokens() calls.
+ * ------------------------------------------------------------------------- */
+describe("Relationship token deltas, lints & opt-in .tres emission", () => {
+  const TOKEN_CAST = [
+    { name: "Gabriel", token_child_id: "gab" as const },
+    { name: "Jasmine", token_child_id: "jas" as const },
+    { name: "Dad", token_child_id: null },
+  ];
+
+  function tokenRow(
+    id: string,
+    a: string,
+    b: string | null,
+    opts?: { delta?: number | null; path?: string }
+  ): ThoughtRecipeRow {
+    return {
+      id,
+      slotA: { kind: "thought", value: a },
+      slotB: b ? { kind: "thought", value: b } : null,
+      reply_summary: `${a}+${b ?? "draft"}`,
+      dialoguePath: opts?.path ?? "",
+      ...(opts && "delta" in opts ? { token_delta: opts.delta } : {}),
+    };
+  }
+
+  function tokenDoc(opts?: {
+    askedBy?: string | null;
+    rows?: ThoughtRecipeRow[];
+  }): ThoughtFormulasDocument {
+    const doc = makeSampleDoc();
+    const rows = opts?.rows ?? [
+      tokenRow("r1", "psp", "tired", { delta: -3, path: "branches/r1.dialogue" }),
+      tokenRow("r2", "psp", "mom", { delta: 2, path: "branches/r2.dialogue" }),
+      tokenRow("r3", "tired", "mom", { path: "branches/r3.dialogue" }),
+      tokenRow("r_draft", "mom", null),
+    ];
+    doc.questions = [
+      {
+        question_id: "q_tok",
+        question_name: "Token Q",
+        question_text: "How are tokens?",
+        asked_by: opts && "askedBy" in opts ? opts.askedBy : "Gabriel",
+        combinations: rows,
+        canvas: createEmptyQuestionCanvas(),
+      },
+    ];
+    return doc;
+  }
+
+  function lintTokens(
+    doc: ThoughtFormulasDocument,
+    extra?: {
+      dialogueContentsByPath?: Record<string, string>;
+      castEntries?: { name: string; token_child_id?: string | null }[];
+      tokenChildIdBySpeaker?: Record<string, string | null>;
+    }
+  ) {
+    return lintThoughtFormulas(doc, new Set(), {
+      castEntries: extra?.castEntries ?? TOKEN_CAST,
+      ...(extra?.dialogueContentsByPath
+        ? { dialogueContentsByPath: extra.dialogueContentsByPath }
+        : {}),
+      ...(extra?.tokenChildIdBySpeaker
+        ? { tokenChildIdBySpeaker: extra.tokenChildIdBySpeaker }
+        : {}),
+    });
+  }
+
+  it("TK-01: legacy .folioformula without token keys parses backward-compatibly; blank/invalid normalize; 0 and negatives round-trip", () => {
+    const legacyRaw = JSON.stringify({
+      schema_version: 1,
+      export_settings: { dataRootDir: "custom/data" },
+      canonical_tags: [],
+      thoughts: [{ thought_id: "psp", thought_name: "Console", tags: [] }],
+      questions: [
+        {
+          question_id: "legacy_q",
+          question_name: "Legacy",
+          question_text: "",
+          combinations: [
+            {
+              id: "r1",
+              slotA: { kind: "thought", value: "psp" },
+              slotB: null,
+              reply_summary: "x",
+              dialoguePath: "",
+            },
+          ],
+          canvas: createEmptyQuestionCanvas(),
+        },
+      ],
+    });
+    const parsedLegacy = parseThoughtFormulas(legacyRaw);
+    expect(parsedLegacy.export_settings.emit_relationship_tokens).toBe(false);
+    expect(parsedLegacy.export_settings.relationship_token_property).toBe(
+      "token_delta"
+    );
+    // Missing key stays key-less on parsed rows (byte-stable legacy round-trip).
+    expect(
+      Object.prototype.hasOwnProperty.call(
+        parsedLegacy.questions[0]!.combinations[0]!,
+        "token_delta"
+      )
+    ).toBe(false);
+    // No row ever gains a `token_delta` JSON key from legacy input.
+    const legacySerialized = serializeThoughtFormulas(parsedLegacy);
+    expect(legacySerialized).not.toContain('"token_delta":');
+    expect(serializeThoughtFormulas(parseThoughtFormulas(legacySerialized))).toBe(
+      legacySerialized
+    );
+
+    const doc = tokenDoc();
+    doc.questions[0]!.combinations[0]!.token_delta = -3;
+    doc.questions[0]!.combinations[1]!.token_delta = 0;
+    doc.export_settings.emit_relationship_tokens = true;
+    doc.export_settings.relationship_token_property = "  relationship_delta ";
+    const json = serializeThoughtFormulas(doc);
+    expect(json).toContain('"token_delta": -3');
+    expect(json).toContain('"token_delta": 0');
+    // Unscored rows never serialize a null key.
+    expect(json).not.toContain('"token_delta": null');
+    const parsed = parseThoughtFormulas(json);
+    expect(parsed.questions[0]!.combinations[0]!.token_delta).toBe(-3);
+    expect(parsed.questions[0]!.combinations[1]!.token_delta).toBe(0);
+    expect(parsed.questions[0]!.combinations[2]!.token_delta).toBeUndefined();
+    expect(parsed.export_settings.emit_relationship_tokens).toBe(true);
+    expect(parsed.export_settings.relationship_token_property).toBe(
+      "relationship_delta"
+    );
+    expect(serializeThoughtFormulas(parsed)).toBe(json);
+
+    // Explicit blank / non-numeric stored token_delta normalizes to null and
+    // is NOT emitted on serialize; invalid property falls back to token_delta.
+    const raw = JSON.parse(json);
+    raw.questions[0].combinations[0].token_delta = "  ";
+    raw.questions[0].combinations[1].token_delta = "oops";
+    raw.questions[0].combinations[2].token_delta = 2.6;
+    raw.export_settings.relationship_token_property = "9 bad-prop";
+    const reparsed = parseThoughtFormulas(JSON.stringify(raw));
+    expect(reparsed.questions[0]!.combinations[0]!.token_delta).toBeNull();
+    expect(reparsed.questions[0]!.combinations[1]!.token_delta).toBeNull();
+    expect(reparsed.questions[0]!.combinations[2]!.token_delta).toBe(3);
+    expect(reparsed.export_settings.relationship_token_property).toBe(
+      "token_delta"
+    );
+  });
+
+  it("TK-02: .tres emission is zero-diff by default, emits only scored rows when opted in, respects custom property name", () => {
+    const doc = tokenDoc();
+    const qRef = () =>
+      emitAllTresFiles(doc).find((f) =>
+        f.repoPath.endsWith("question_references/q_tok_ref.tres")
+      )!;
+    // Default off: no token property lines anywhere; 4-field combos untouched.
+    const off = qRef().content;
+    expect(off).not.toContain("token_delta");
+    expect(doc.questions[0]!.asked_by).toBe("Gabriel");
+
+    doc.export_settings.emit_relationship_tokens = true;
+    const on = qRef().content;
+    expect(on).toContain("token_delta = -3");
+    expect(on).toContain("token_delta = 2");
+    // Unscored complete row + draft row emit no token line: 2 lines total.
+    expect((on.match(/^token_delta = /gm) ?? []).length).toBe(2);
+    // Token line sits after reply_summary and before reply on the subresource.
+    const tokenIdx = on.indexOf("token_delta = -3");
+    expect(tokenIdx).toBeGreaterThan(on.indexOf("reply_summary"));
+    expect(tokenIdx).toBeLessThan(on.indexOf("reply = ExtResource"));
+
+    // Zero is an explicit neutral score → emitted as 0.
+    doc.questions[0]!.combinations[1]!.token_delta = 0;
+    // 0 is a scored row; unscored rows still emit nothing.
+    const zeroContent = qRef().content;
+    expect(zeroContent).toContain("token_delta = 0");
+    expect((zeroContent.match(/^token_delta = /gm) ?? []).length).toBe(2);
+
+    // Custom Godot property name; invalid name falls back to token_delta.
+    doc.export_settings.relationship_token_property = "relationship_delta";
+    const custom = qRef().content;
+    expect(custom).toContain("relationship_delta = -3");
+    expect(custom).not.toMatch(/^token_delta = /m);
+    doc.export_settings.relationship_token_property = "9 bad-name";
+    expect(qRef().content).toContain("token_delta = -3");
+    expect(qRef().content).not.toContain("9 bad-name");
+  });
+
+  it("TK-03: token lints stay off without token context; UNSCORED_COMBO_TOKEN flags only complete unscored rows and handles 0-row questions", () => {
+    const doc = tokenDoc();
+    // Backward compatibility: no token options → no token diagnostics at all.
+    const plain = lintThoughtFormulas(doc, new Set());
+    for (const code of [
+      "UNSCORED_COMBO_TOKEN",
+      "UNMAPPED_TOKEN_SPEAKER",
+      "MISSING_DIALOGUE_ADD_TOKENS",
+      "CONVERGED_DIALOGUE_TOKEN_CONFLICT",
+    ] as const) {
+      expect(plain.some((d) => d.code === code)).toBe(false);
+    }
+
+    const diags = lintTokens(doc);
+    const unscored = diags.filter((d) => d.code === "UNSCORED_COMBO_TOKEN");
+    expect(unscored).toHaveLength(1);
+    expect(unscored[0]!.severity).toBe("warning");
+    expect(unscored[0]!.questionId).toBe("q_tok");
+    expect(unscored[0]!.rowId).toBe("r3");
+    // Scored rows (incl. negative) never warn.
+    expect(
+      unscored.some((d) => d.rowId === "r1" || d.rowId === "r2")
+    ).toBe(false);
+
+    // Zero-row Question: no crash, no unscored/dialogue token warnings.
+    const emptyDoc = tokenDoc({ rows: [] });
+    const emptyDiags = lintTokens(emptyDoc);
+    expect(
+      emptyDiags.filter((d) =>
+        [
+          "UNSCORED_COMBO_TOKEN",
+          "UNMAPPED_TOKEN_SPEAKER",
+          "MISSING_DIALOGUE_ADD_TOKENS",
+        ].includes(d.code)
+      )
+    ).toEqual([]);
+
+    // Alternative speaker→child lookup works without castEntries shape.
+    const alt = lintThoughtFormulas(
+      tokenDoc({
+        rows: [
+          tokenRow("r1", "psp", "tired", {
+            delta: -3,
+            path: "branches/r1.dialogue",
+          }),
+        ],
+      }),
+      new Set(),
+      {
+        tokenChildIdBySpeaker: { Gabriel: "gab" },
+        dialogueContentsByPath: {
+          "branches/r1.dialogue":
+            'title: start\n---\nDad: hi\n\tdo StoryState.add_tokens("gab", -3)\n=> END\n',
+        },
+      }
+    );
+    expect(
+      alt.some(
+        (d) =>
+          d.code === "UNMAPPED_TOKEN_SPEAKER" ||
+          d.code === "MISSING_DIALOGUE_ADD_TOKENS" ||
+          d.code === "UNSCORED_COMBO_TOKEN"
+      )
+    ).toBe(false);
+  });
+
+  it("TK-04: UNMAPPED_TOKEN_SPEAKER fires for non-zero scored rows whose Question speaker has no cast child id", () => {
+    const unmappedDoc = tokenDoc({ askedBy: "Dad" });
+    const diags = lintTokens(unmappedDoc);
+    const unmapped = diags.filter((d) => d.code === "UNMAPPED_TOKEN_SPEAKER");
+    expect(unmapped.map((d) => d.rowId)).toEqual(["r1", "r2"]);
+    expect(unmapped[0]!.severity).toBe("warning");
+    expect(unmapped[0]!.questionId).toBe("q_tok");
+    // Message stays actionable and never invents a child.
+    expect(unmapped[0]!.message).toContain("gab");
+
+    // Null asked_by ("Any / Set in Script") is unmapped too.
+    const anyDoc = tokenDoc({ askedBy: null });
+    expect(
+      lintTokens(anyDoc).filter((d) => d.code === "UNMAPPED_TOKEN_SPEAKER")
+    ).toHaveLength(2);
+
+    // Delta 0 needs no child (neutral) → no UNMAPPED warning.
+    const neutralDoc = tokenDoc({
+      askedBy: "Dad",
+      rows: [tokenRow("r0", "psp", "tired", { delta: 0 })],
+    });
+    expect(
+      lintTokens(neutralDoc).some((d) => d.code === "UNMAPPED_TOKEN_SPEAKER")
+    ).toBe(false);
+  });
+
+  it("TK-05: MISSING_DIALOGUE_ADD_TOKENS verifies active add_tokens() calls, ignores # comments, handles 0 and provides Copy snippet only for non-zero", () => {
+    const doc = tokenDoc({
+      rows: [
+        tokenRow("r_ok", "psp", "tired", {
+          delta: -3,
+          path: "branches/ok.dialogue",
+        }),
+        tokenRow("r_wrong", "psp", "mom", {
+          delta: 2,
+          path: "branches/wrong.dialogue",
+        }),
+        tokenRow("r_comment", "tired", "mom", {
+          delta: 4,
+          path: "branches/comment.dialogue",
+        }),
+        tokenRow("r_zero", "psp", "tired", {
+          delta: 0,
+          path: "branches/zero.dialogue",
+        }),
+      ],
+    });
+    const dialogues: Record<string, string> = {
+      // Active call without `using StoryState` is valid.
+      "branches/ok.dialogue":
+        'title: start\n---\nDad: Hey\n\tdo StoryState.add_tokens("gab", -3)\n=> END\n',
+      // Commented correct call + active wrong delta → still flagged.
+      "branches/wrong.dialogue":
+        'title: start\n---\nDad: Hey\n\t# do StoryState.add_tokens("gab", 2)\n\tdo StoryState.add_tokens("gab", 1)\n=> END\n',
+      // Only a commented call → flagged.
+      "branches/comment.dialogue":
+        'title: start\n---\nDad: Hey\n# do StoryState.add_tokens("gab", 4)\n=> END\n',
+      // Neutral 0 with no active call → clean.
+      "branches/zero.dialogue":
+        'title: start\n---\nDad: Hey\n=> END\n',
+    };
+    const diags = lintTokens(doc, { dialogueContentsByPath: dialogues });
+    const missing = diags.filter(
+      (d) => d.code === "MISSING_DIALOGUE_ADD_TOKENS"
+    );
+    expect(missing.map((d) => d.rowId).sort()).toEqual(["r_comment", "r_wrong"]);
+    const wrong = missing.find((d) => d.rowId === "r_wrong")!;
+    expect(wrong.copySnippet).toBe('do StoryState.add_tokens("gab", 2)');
+    expect(wrong.placementHint).toBeTruthy();
+    expect(wrong.dialoguePath).toBe("branches/wrong.dialogue");
+    const commented = missing.find((d) => d.rowId === "r_comment")!;
+    expect(commented.copySnippet).toBe('do StoryState.add_tokens("gab", 4)');
+
+    // Neutral 0 + an ACTIVE add_tokens() call → warning without Copy snippet.
+    const zeroConflict = lintTokens(doc, {
+      dialogueContentsByPath: {
+        ...dialogues,
+        "branches/zero.dialogue":
+          'title: start\n---\nDad: Hey\n\tdo StoryState.add_tokens("gab", 1)\n=> END\n',
+      },
+    }).filter((d) => d.code === "MISSING_DIALOGUE_ADD_TOKENS");
+    const zeroDiag = zeroConflict.find((d) => d.rowId === "r_zero")!;
+    expect(zeroDiag).toBeDefined();
+    expect(zeroDiag.copySnippet).toBeUndefined();
+    expect(zeroDiag.placementHint).toBeUndefined();
+    // The other rows' diagnostics remain unaffected.
+    expect(zeroConflict).toHaveLength(3);
+  });
+
+  it("TK-06: CONVERGED_DIALOGUE_TOKEN_CONFLICT flags one warning per shared .dialogue with differing (child, delta) claims", () => {
+    const sharedDoc = tokenDoc({ rows: [] });
+    sharedDoc.questions = [
+      {
+        question_id: "q_gab",
+        question_name: "Gab Q",
+        question_text: "",
+        asked_by: "Gabriel",
+        combinations: [
+          tokenRow("r1", "psp", "tired", {
+            delta: -2,
+            path: "branches/shared.dialogue",
+          }),
+        ],
+        canvas: createEmptyQuestionCanvas(),
+      },
+      {
+        question_id: "q_jas",
+        question_name: "Jas Q",
+        question_text: "",
+        asked_by: "Jasmine",
+        combinations: [
+          tokenRow("r1", "psp", "tired", {
+            delta: 1,
+            path: "branches/shared.dialogue",
+          }),
+          tokenRow("r_unscored", "psp", "mom", {
+            path: "branches/shared.dialogue",
+          }),
+        ],
+        canvas: createEmptyQuestionCanvas(),
+      },
+    ];
+    const diags = lintTokens(sharedDoc);
+    const conflicts = diags.filter(
+      (d) => d.code === "CONVERGED_DIALOGUE_TOKEN_CONFLICT"
+    );
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0]!.severity).toBe("warning");
+    expect(conflicts[0]!.dialoguePath).toBe("branches/shared.dialogue");
+    expect(conflicts[0]!.message).toContain("q_gab");
+    expect(conflicts[0]!.message).toContain("q_jas");
+    expect(conflicts[0]!.message).toContain("gab -2");
+    expect(conflicts[0]!.message).toContain("jas +1");
+    // Unscored shared row never participates in conflict grouping.
+    expect(conflicts[0]!.message).not.toContain("r_unscored");
+
+    // Same (child, delta) tuple across questions → no conflict.
+    const aligned = JSON.parse(JSON.stringify(sharedDoc));
+    aligned.questions[1].combinations[0].token_delta = -2;
+    aligned.questions[1].asked_by = "Gabriel";
+    expect(
+      lintTokens(aligned).some(
+        (d) => d.code === "CONVERGED_DIALOGUE_TOKEN_CONFLICT"
+      )
+    ).toBe(false);
+
+    // Same path claimed by two rows of one question with differing deltas → conflict.
+    const sameQ = tokenDoc({
+      rows: [
+        tokenRow("a", "psp", "tired", {
+          delta: -1,
+          path: "branches/shared.dialogue",
+        }),
+        tokenRow("b", "psp", "mom", {
+          delta: 3,
+          path: "branches/shared.dialogue",
+        }),
+      ],
+    });
+    const sameQConflicts = lintTokens(sameQ).filter(
+      (d) => d.code === "CONVERGED_DIALOGUE_TOKEN_CONFLICT"
+    );
+    expect(sameQConflicts).toHaveLength(1);
+    expect(sameQConflicts[0]!.message).toContain("(q_tok)/a");
+    expect(sameQConflicts[0]!.message).toContain("(q_tok)/b");
+
+    // Explicit 0 vs non-zero on a shared .dialogue is still a conflict:
+    // 0 is an intentional neutral score, not an unscored null row.
+    const zeroVsNon = tokenDoc({ rows: [] });
+    zeroVsNon.questions = [
+      {
+        question_id: "q_zero",
+        question_name: "Zero Q",
+        question_text: "",
+        asked_by: "Gabriel",
+        combinations: [
+          tokenRow("z", "psp", "tired", {
+            delta: 0,
+            path: "branches/zero_shared.dialogue",
+          }),
+        ],
+        canvas: createEmptyQuestionCanvas(),
+      },
+      {
+        question_id: "q_non",
+        question_name: "NonZero Q",
+        question_text: "",
+        asked_by: "Gabriel",
+        combinations: [
+          tokenRow("n", "psp", "mom", {
+            delta: -1,
+            path: "branches/zero_shared.dialogue",
+          }),
+        ],
+        canvas: createEmptyQuestionCanvas(),
+      },
+    ];
+    const zeroVsNonConflicts = lintTokens(zeroVsNon).filter(
+      (d) => d.code === "CONVERGED_DIALOGUE_TOKEN_CONFLICT"
+    );
+    expect(zeroVsNonConflicts).toHaveLength(1);
+    expect(zeroVsNonConflicts[0]!.dialoguePath).toBe(
+      "branches/zero_shared.dialogue"
+    );
+    expect(zeroVsNonConflicts[0]!.message).toContain("(q_zero)/z");
+    expect(zeroVsNonConflicts[0]!.message).toContain("(q_non)/n");
+  });
+
+  it("TK-07: compare-across-questions entries expose both askedBy and speaker aliases", () => {
+    const doc = tokenDoc();
+    doc.thoughts = makeSampleDoc().thoughts;
+    const report = evaluateThoughtPairAcrossQuestions(doc, "psp", "tired");
+    const entry = report.evaluations[0]!;
+    expect(entry.questionId).toBe("q_tok");
+    expect(entry.askedBy).toBe("Gabriel");
+    expect(entry.speaker).toBe("Gabriel");
+    expect(entry.result.matched).toBe(true);
+  });
+});

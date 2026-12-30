@@ -23,7 +23,7 @@ import {
   parseCharacterRegistry,
   serializeCharacterRegistry,
 } from "@core/characters";
-import { parseFolioMap, serializeFolioMap } from "@core/foliomap";
+import { parseFolioMap, serializeFolioMap, type FolioMapNode } from "@core/foliomap";
 import {
   THOUGHT_FORMULAS_PATH,
   computeTresDeletions,
@@ -31,6 +31,43 @@ import {
 } from "@core/thought-formulas";
 import { projectThoughtFormulasPending } from "./push-mutations";
 import type { DialectDriver } from "@core/ports/dialect-driver.port";
+
+/** Safe human-readable descriptor for every `.foliomap` node type. */
+function describeFolioMapNode(
+  node: FolioMapNode
+): { kind: string; label: string } {
+  const data = node.data as unknown as Record<string, unknown>;
+  const str = (value: unknown): string =>
+    typeof value === "string" ? value : "";
+  switch (node.type) {
+    case "note":
+      return { kind: "note", label: str(data.text) };
+    case "dialogueFile":
+    case "dialogueFolder":
+      return { kind: "portal", label: str(data.label) || str(data.path) };
+    case "milestone":
+      return {
+        kind: "milestone",
+        label: `milestone "${
+          str(data.label) || str(data.gate) || "Milestone"
+        }"`,
+      };
+    case "hub":
+      return { kind: "hub", label: `hub "${str(data.label) || "Hub"}"` };
+    case "questionBeat":
+      return {
+        kind: "question beat",
+        label: `question beat "${str(data.questionId)}"`,
+      };
+    case "comboOutcome":
+      return {
+        kind: "combo outcome",
+        label: `combo outcome "${str(data.questionId)}/${str(data.rowId)}"`,
+      };
+    default:
+      return { kind: "node", label: "" };
+  }
+}
 
 export interface WorkspaceChangeEntry {
   /** Stable key for React rendering & selection. */
@@ -596,7 +633,6 @@ export function buildWorkspaceChangesIndex(
         removedCount,
         pendingDelete: liveSerialized === null,
         changes: castChanges,
-        revertDisabled: true,
       });
     }
   }
@@ -612,13 +648,18 @@ export function buildWorkspaceChangesIndex(
     const mapChanges: WorkspaceChangeEntry[] = [];
     let mapAdded = 0;
     let mapRemoved = 0;
-    const brief = (s: string) =>
-      s.length > 40 ? `${s.slice(0, 37)}…` : s.replace(/\s+/g, " ").trim();
+    let mapChangeSeq = 0;
+    const brief = (s: string | null | undefined) => {
+      if (typeof s !== "string") return "";
+      return s.length > 40
+        ? `${s.slice(0, 37)}…`
+        : s.replace(/\s+/g, " ").trim();
+    };
     const push = (kind: string, text: string, removed: string | null, added: string | null) => {
       if (added !== null) mapAdded += 1;
       else mapRemoved += 1;
       mapChanges.push({
-        id: `map:${path}::${kind}`,
+        id: `map:${path}::${kind}-${mapChangeSeq++}`,
         fileId: `map:${path}`,
         repoPath: path,
         sectionTitle: doc.title,
@@ -631,15 +672,17 @@ export function buildWorkspaceChangesIndex(
     };
     for (const node of doc.nodes) {
       const prev = baseNodes.get(node.id);
+      const desc = describeFolioMapNode(node);
       if (!prev) {
-        push("add", `Added ${node.type === "note" ? "note" : "portal"} to map`, null, brief(node.type === "note" ? (node.data as { text: string }).text : (node.data as { label: string }).label));
+        push("add", `Added ${desc.kind} to map`, null, brief(desc.label));
         continue;
       }
+      const prevDesc = describeFolioMapNode(prev);
       const moved =
         prev.position.x !== node.position.x || prev.position.y !== node.position.y;
       const mutated = JSON.stringify(prev.data) !== JSON.stringify(node.data);
       if (mutated) {
-        push("edit", `Edited map node`, brief(prev.type === "note" ? (prev.data as { text: string }).text : (prev.data as { label: string }).label), brief(node.type === "note" ? (node.data as { text: string }).text : (node.data as { label: string }).label));
+        push("edit", `Edited map node`, brief(prevDesc.label), brief(desc.label));
       } else if (moved) {
         mapChanges.push({
           id: `map:${path}::move-${node.id}`,
@@ -656,7 +699,7 @@ export function buildWorkspaceChangesIndex(
     }
     for (const [id, prev] of baseNodes) {
       if (!liveNodeIds.has(id)) {
-        push("remove", `Removed map node`, brief(prev.type === "note" ? (prev.data as { text: string }).text : (prev.data as { label: string }).label), null);
+        push("remove", `Removed map node`, brief(describeFolioMapNode(prev).label), null);
       }
     }
     const baseEdgeIds = new Set(baseDoc.edges.map((e) => e.id));
@@ -683,9 +726,9 @@ export function buildWorkspaceChangesIndex(
         removedCount: mapRemoved,
         pendingDelete: false,
         changes: mapChanges,
-        // Map reverting lives on the map canvas itself (history is per-edit);
-        // same policy as the cast synthetic entry.
-        revertDisabled: true,
+        // Revert restores the synced baseline map (same parity as cast /
+        // thought_formulas); per-map canvas undo history stays separate.
+        revertDisabled: false,
       });
     }
   }

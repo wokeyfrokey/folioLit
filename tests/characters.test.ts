@@ -1,4 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { DEFAULT_FOLDER_ID } from "@core/ast/folder-model";
+import type { NarrativeProjectAST } from "@core/ast/narrative-ast";
+import { driverRegistry } from "@core/registry/driver-registry";
+import { registerGodotNathanHoadDialect } from "@drivers/dialects/godot-nathan-hoad";
+import { buildWorkspacePushPlan, projectCastPending } from "@studio/utils/push-mutations";
+import { buildProjectCast } from "@studio/utils/workspace-pull";
+import { buildWorkspaceChangesIndex } from "@studio/utils/workspace-changes";
+import { applyPublishedBaseline } from "@studio/topbar/publish-baseline";
 import {
   addCharacter,
   characterNameTaken,
@@ -9,23 +17,53 @@ import {
   getCastFilePath,
   getSpeakerOptions,
   isCastFilePath,
+  isValidTokenChildId,
   makeCharacterId,
   mergeSpeakerNames,
   normalizeCharacterName,
+  normalizeTokenChildIdValue,
   parseCharacterRegistry,
   removeCharacter,
   renameCharacter,
   replaceSpeakerInFile,
+  resolveTokenChildId,
   serializeCharacterRegistry,
   updateCharacter,
   type CharacterRegistryFile,
 } from "@core/characters";
 import type { BeatNode } from "@core/ast/narrative-ast";
 
+registerGodotNathanHoadDialect(undefined, true);
+const dialect = driverRegistry.getActiveDialect();
+
 function registry(
   ...characters: Array<{ id: string; name: string; color?: string }>
 ): CharacterRegistryFile {
   return { version: 1, characters };
+}
+
+function makeCastProject(
+  overrides: Partial<NarrativeProjectAST> = {}
+): NarrativeProjectAST {
+  return {
+    projectId: "proj_cast_sync",
+    repoSlug: "studio/game",
+    branch: "main",
+    baseCommitSha: "sha_base",
+    targetDialogueDir: "src/data/dialogue",
+    folders: [
+      {
+        id: DEFAULT_FOLDER_ID,
+        name: "Default",
+        slug: "",
+        isDefault: true,
+        isImmutable: true,
+        order: 0,
+      },
+    ],
+    files: {},
+    ...overrides,
+  };
 }
 
 describe("path helpers", () => {
@@ -367,5 +405,277 @@ describe("speaker traversal & rewrite", () => {
     expect(first.speaker).toBe("Dad");
     expect(first.text).toBe("hello");
     expect(first.uid).toBe("l-Parent-hello");
+  });
+});
+
+describe("characters.foliocast repository sync loop", () => {
+  const CAST_PATH = "src/data/dialogue/characters.foliocast";
+
+  it("creating the first character queues a NEW characters.foliocast for Push in the active dialogue dir", () => {
+    const added = addCharacter(emptyCharacterRegistry(), "Gab");
+    expect(added.ok).toBe(true);
+    if (!added.ok) return;
+    const project = makeCastProject({ characterRegistry: added.registry });
+
+    expect(projectCastPending(project)).toBe(true);
+    const plan = buildWorkspacePushPlan(project, {});
+    expect(plan.castChanged).toBe(true);
+    expect(
+      plan.mutations.find(
+        (m) => m.kind === "upsert" && m.repoPath === CAST_PATH
+      )
+    ).toEqual({
+      kind: "upsert",
+      repoPath: CAST_PATH,
+      content: serializeCharacterRegistry(added.registry),
+    });
+
+    // No baseline yet → shows as an unpublished change with working Revert.
+    const entry = buildWorkspaceChangesIndex(project, dialect).files.find(
+      (f) => f.fileId === "cast"
+    );
+    expect(entry).toBeDefined();
+    expect(entry!.repoPath).toBe(CAST_PATH);
+    expect(entry!.fileName).toBe("characters.foliocast");
+    expect(entry!.pendingDelete).toBe(false);
+    expect(entry!.revertDisabled).toBeFalsy();
+    expect(entry!.changes.map((c) => c.summary)).toEqual(["Added character Gab"]);
+
+    // No dialogue dir set → cast file falls back to the repo root.
+    const rootProject = makeCastProject({
+      targetDialogueDir: "",
+      characterRegistry: added.registry,
+    });
+    expect(
+      buildWorkspacePushPlan(rootProject, {}).mutations.some(
+        (m) => m.kind === "upsert" && m.repoPath === "characters.foliocast"
+      )
+    ).toBe(true);
+  });
+
+  it("pulling a repo with characters.foliocast hydrates the exact cast list and a clean baseline", () => {
+    const source = serializeCharacterRegistry(
+      registry(
+        { id: "gab", name: "Gab" },
+        { id: "jas", name: "Jas", color: "#0D9488" }
+      )
+    );
+    const hydrated = buildProjectCast({ characterRegistry: source });
+    expect(hydrated.characterRegistry).toEqual(parseCharacterRegistry(source));
+    expect(hydrated.characterRegistry!.characters.map((c) => c.name)).toEqual([
+      "Gab",
+      "Jas",
+    ]);
+    expect(hydrated.characterRegistryBaseline).toBe(source);
+
+    // Hydrated project matches its baseline → not dirty, no synthetic entry.
+    const hydratedProject = makeCastProject(hydrated);
+    expect(projectCastPending(hydratedProject)).toBe(false);
+    expect(
+      buildWorkspaceChangesIndex(hydratedProject, dialect).files.some(
+        (f) => f.fileId === "cast"
+      )
+    ).toBe(false);
+
+    // Repos without a cast file emit no cast fields at all.
+    expect(buildProjectCast({ characterRegistry: undefined })).toEqual({});
+  });
+
+  it("renaming, reverting, publishing and deleting characters.foliocast keep dirty state and baseline accurate", () => {
+    const base = registry(
+      { id: "gab", name: "Gab" },
+      { id: "jas", name: "Jas" }
+    );
+    const baseline = serializeCharacterRegistry(base);
+    const renamed = renameCharacter(base, "gab", "Gabriel");
+    expect(renamed).not.toBeNull();
+    if (!renamed) return;
+
+    // Rename → dirty entry lists the rename and offers Revert.
+    const dirtyProject = makeCastProject({
+      characterRegistry: renamed,
+      characterRegistryBaseline: baseline,
+    });
+    const entry = buildWorkspaceChangesIndex(dirtyProject, dialect).files.find(
+      (f) => f.fileId === "cast"
+    );
+    expect(entry).toBeDefined();
+    expect(entry!.changes.map((c) => c.summary)).toContain(
+      "Renamed character Gab → Gabriel"
+    );
+    expect(entry!.revertDisabled).toBeFalsy();
+    expect(projectCastPending(dirtyProject)).toBe(true);
+
+    // Revert restores the baseline registry → clean, entry disappears.
+    const revertedProject = makeCastProject({
+      characterRegistry: parseCharacterRegistry(baseline),
+      characterRegistryBaseline: baseline,
+    });
+    expect(projectCastPending(revertedProject)).toBe(false);
+    expect(
+      buildWorkspaceChangesIndex(revertedProject, dialect).files.some(
+        (f) => f.fileId === "cast"
+      )
+    ).toBe(false);
+
+    // Publishing the rename advances the baseline → clean again.
+    const published = applyPublishedBaseline(dirtyProject, dialect, {
+      newCommitSha: "sha_next",
+      committedPaths: [CAST_PATH],
+      deletedPaths: [],
+    });
+    expect(published.characterRegistry!.characters[0]!.name).toBe("Gabriel");
+    expect(published.characterRegistryBaseline).toBe(
+      serializeCharacterRegistry(renamed)
+    );
+    expect(projectCastPending(published)).toBe(false);
+
+    // Removing every character = pending delete of characters.foliocast;
+    // push plan emits a delete and revert is offered.
+    const deletionProject = makeCastProject({
+      characterRegistry: emptyCharacterRegistry(),
+      characterRegistryBaseline: baseline,
+    });
+    const delEntry = buildWorkspaceChangesIndex(deletionProject, dialect).files.find(
+      (f) => f.fileId === "cast"
+    );
+    expect(delEntry).toBeDefined();
+    expect(delEntry!.pendingDelete).toBe(true);
+    expect(delEntry!.revertDisabled).toBeFalsy();
+    expect(
+      buildWorkspacePushPlan(deletionProject, {}).mutations.some(
+        (m) => m.kind === "delete" && m.repoPath === CAST_PATH
+      )
+    ).toBe(true);
+  });
+});
+
+describe("Cast token_child_id schema, parsing & strict child resolution", () => {
+  it("TOK-CAST-01: normalizes token_child_id values (legacy undefined, blank→null, unknown preserved)", () => {
+    expect(normalizeTokenChildIdValue(undefined)).toBeUndefined();
+    expect(normalizeTokenChildIdValue(null)).toBeNull();
+    expect(normalizeTokenChildIdValue("")).toBeNull();
+    expect(normalizeTokenChildIdValue("   \t ")).toBeNull();
+    expect(normalizeTokenChildIdValue(" gab ")).toBe("gab");
+    expect(normalizeTokenChildIdValue("Jas")).toBe("Jas");
+    expect(normalizeTokenChildIdValue("custom_child")).toBe("custom_child");
+    expect(normalizeTokenChildIdValue(42)).toBeNull();
+    expect(isValidTokenChildId("gab")).toBe(true);
+    expect(isValidTokenChildId("jas")).toBe(true);
+    expect(isValidTokenChildId("Jas")).toBe(false);
+    expect(isValidTokenChildId("gabriel")).toBe(false);
+    expect(isValidTokenChildId(null)).toBe(false);
+  });
+
+  it("TOK-CAST-02: legacy characters.foliocast parses key-less; blank→null; unknown preserved; serialization omits empty values", () => {
+    const legacy = parseCharacterRegistry(
+      JSON.stringify({
+        version: 1,
+        characters: [
+          { id: "gabriel", name: "Gabriel" },
+          { id: "jasmine", name: "Jasmine", color: "#7c3aed" },
+        ],
+      })
+    );
+    expect(legacy.characters[0]!.token_child_id).toBeUndefined();
+    expect(
+      Object.prototype.hasOwnProperty.call(
+        legacy.characters[0]!,
+        "token_child_id"
+      )
+    ).toBe(false);
+    // Serializing legacy entries never invents token_child_id keys.
+    const legacyJson = serializeCharacterRegistry(legacy);
+    expect(legacyJson).not.toContain("token_child_id");
+
+    const parsed = parseCharacterRegistry(
+      JSON.stringify({
+        version: 1,
+        characters: [
+          { id: "gabriel", name: "Gabriel", token_child_id: "  gab  " },
+          { id: "jasmine", name: "Jasmine", token_child_id: "   " },
+          { id: "dad", name: "Dad", token_child_id: null },
+          { id: "odd", name: "Odd", token_child_id: "future_child" },
+        ],
+      })
+    );
+    expect(parsed.characters[0]!.token_child_id).toBe("gab");
+    expect(parsed.characters[1]!.token_child_id).toBeNull();
+    expect(parsed.characters[2]!.token_child_id).toBeNull();
+    // Unknown stored strings are preserved verbatim (never silently dropped).
+    expect(parsed.characters[3]!.token_child_id).toBe("future_child");
+    const json = serializeCharacterRegistry(parsed);
+    expect(json).toContain('"token_child_id": "gab"');
+    expect(json).toContain('"token_child_id": "future_child"');
+    // Null/blank entries are omitted from serialized JSON.
+    expect(json.match(/"token_child_id": null/g)).toBeNull();
+    // Deterministic round-trip.
+    expect(serializeCharacterRegistry(parseCharacterRegistry(json))).toBe(json);
+  });
+
+  it("TOK-CAST-03: addCharacter / updateCharacter accept token_child_id and preserve legacy absence", () => {
+    const added = addCharacter(emptyCharacterRegistry(), "Gabriel", {
+      token_child_id: "gab",
+    });
+    expect(added.ok).toBe(true);
+    if (!added.ok) return;
+    expect(added.character.token_child_id).toBe("gab");
+
+    const plain = addCharacter(emptyCharacterRegistry(), "Narrator");
+    expect(plain.ok).toBe(true);
+    if (!plain.ok) return;
+    expect(
+      Object.prototype.hasOwnProperty.call(plain.character, "token_child_id")
+    ).toBe(false);
+
+    const id = added.character.id;
+    expect(
+      updateCharacter(added.registry, id, { token_child_id: " jas " })
+        .characters[0]!.token_child_id
+    ).toBe("jas");
+    expect(
+      updateCharacter(added.registry, id, { token_child_id: null })
+        .characters[0]!.token_child_id
+    ).toBeNull();
+    expect(
+      updateCharacter(added.registry, id, { token_child_id: "  " })
+        .characters[0]!.token_child_id
+    ).toBeNull();
+    // Unknown string preserved through update + serialize.
+    const unknown = updateCharacter(added.registry, id, {
+      token_child_id: "legacy_x",
+    });
+    expect(unknown.characters[0]!.token_child_id).toBe("legacy_x");
+    expect(serializeCharacterRegistry(unknown)).toContain("legacy_x");
+    // Unrelated patch leaves token_child_id untouched.
+    const colored = updateCharacter(added.registry, id, { color: "#ff0000" });
+    expect(colored.characters[0]!.token_child_id).toBe("gab");
+  });
+
+  it("TOK-CAST-04: resolveTokenChildId follows explicit cast mapping only — never speaker-name guessing", () => {
+    const cast = [
+      { name: "Gabriel", token_child_id: "gab" as string | null },
+      { name: "Jasmine", token_child_id: "jas" },
+      { name: "Dad", token_child_id: null },
+      { name: "Odd", token_child_id: "future_child" },
+      { name: "Legacy" },
+    ];
+    expect(resolveTokenChildId("Gabriel", cast)).toBe("gab");
+    // Case-insensitive + trimmed matching against canonical cast name.
+    expect(resolveTokenChildId("  gabriel ", cast)).toBe("gab");
+    expect(resolveTokenChildId("Jasmine", cast)).toBe("jas");
+    // Names that look like a child id are NOT guessed if unmapped.
+    expect(resolveTokenChildId("Gab", cast)).toBeNull();
+    expect(resolveTokenChildId("Jas", cast)).toBeNull();
+    expect(resolveTokenChildId("Gabriel", [{ name: "Gabriel" }])).toBeNull();
+    expect(resolveTokenChildId("Dad", cast)).toBeNull();
+    expect(resolveTokenChildId("Odd", cast)).toBeNull(); // unknown id invalid
+    expect(resolveTokenChildId("Legacy", cast)).toBeNull();
+    expect(resolveTokenChildId("Stranger", cast)).toBeNull();
+    expect(resolveTokenChildId(null, cast)).toBeNull();
+    expect(resolveTokenChildId("", cast)).toBeNull();
+    expect(resolveTokenChildId("Gabriel", [])).toBeNull();
+    expect(resolveTokenChildId("Gabriel", null)).toBeNull();
+    expect(resolveTokenChildId("Gabriel", undefined)).toBeNull();
   });
 });

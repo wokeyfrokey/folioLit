@@ -63,7 +63,7 @@ describe("story maps in the workspace changes index", () => {
     const entry = index.files.find((f) => f.fileId === `map:${MAP_PATH}`);
     expect(entry).toBeDefined();
     expect(entry!.fileName).toBe("story.foliomap");
-    expect(entry!.revertDisabled).toBe(true);
+    expect(entry!.revertDisabled).toBe(false);
     expect(entry!.addedCount).toBe(3); // 2 nodes + 1 edge
     expect(entry!.removedCount).toBe(0);
     expect(entry!.changes.every((c) => c.repoPath === MAP_PATH)).toBe(true);
@@ -121,6 +121,104 @@ describe("story maps in the workspace changes index", () => {
     expect(entry.removedCount).toBe(2); // 1 node + 1 edge
     expect(entry.changes.map((c) => c.summary)).toContain("Removed map node");
     expect(entry.changes.map((c) => c.summary)).toContain("Unlinked map nodes");
+  });
+
+  it("FM-S09: Week Flow nodes (milestone, hub, questionBeat, comboOutcome) surface accurate labels across add/collapse/remove without crashing", () => {
+    const position = { x: 0, y: 0 };
+    const baseline: FolioMapDocument = {
+      ...createEmptyFolioMap("Week Flow"),
+      nodes: [
+        {
+          id: "b_old",
+          type: "questionBeat",
+          position,
+          data: { questionId: "q_old" },
+        },
+        {
+          id: "b_col",
+          type: "questionBeat",
+          position,
+          data: { questionId: "q_col" },
+        },
+        {
+          id: "c_old",
+          type: "comboOutcome",
+          position,
+          data: { questionId: "q_old", rowId: "r_old" },
+        },
+      ],
+      edges: [],
+    };
+    const live: FolioMapDocument = {
+      ...createEmptyFolioMap("Week Flow"),
+      nodes: [
+        {
+          id: "m1",
+          type: "milestone",
+          position,
+          data: { label: "Gab Done", gate: "gab" },
+        },
+        {
+          id: "h1",
+          type: "hub",
+          position,
+          data: { label: "Not done" },
+        },
+        {
+          id: "b_new",
+          type: "questionBeat",
+          position,
+          data: { questionId: "q_new" },
+        },
+        {
+          id: "c_new",
+          type: "comboOutcome",
+          position,
+          data: { questionId: "q_new", rowId: "r_new" },
+        },
+        {
+          id: "b_col",
+          type: "questionBeat",
+          position,
+          data: { questionId: "q_col", collapsed: true },
+        },
+      ],
+      edges: [],
+    };
+    const index = buildWorkspaceChangesIndex(
+      projectWithMap(live, serializeFolioMap(baseline)),
+      dialect
+    );
+    const entry = index.files.find((f) => f.fileId === `map:${MAP_PATH}`)!;
+    expect(entry).toBeDefined();
+    expect(entry.revertDisabled).toBe(false);
+    const summaries = entry.changes.map((c) => c.summary);
+    expect(summaries).toContain("Added milestone to map");
+    expect(summaries).toContain("Added hub to map");
+    expect(summaries).toContain("Added question beat to map");
+    expect(summaries).toContain("Added combo outcome to map");
+    expect(summaries).toContain("Edited map node");
+    expect(summaries).toContain("Removed map node");
+    // Multiple add/edit rows in one map must have unique React keys.
+    const changeIds = entry.changes.map((c) => c.id);
+    expect(new Set(changeIds).size).toBe(changeIds.length);
+    const addedLines = entry.changes
+      .filter((c) => c.summary.startsWith("Added "))
+      .map((c) => c.addedLine);
+    expect(addedLines).toContain('milestone "Gab Done"');
+    expect(addedLines).toContain('hub "Not done"');
+    expect(addedLines).toContain('question beat "q_new"');
+    expect(addedLines).toContain('combo outcome "q_new/r_new"');
+    const edit = entry.changes.find((c) => c.summary === "Edited map node")!;
+    expect(edit.removedLine).toBe('question beat "q_col"');
+    expect(edit.addedLine).toBe('question beat "q_col"');
+    const removedLines = entry.changes
+      .filter((c) => c.summary === "Removed map node")
+      .map((c) => c.removedLine);
+    expect(removedLines).toContain('question beat "q_old"');
+    expect(removedLines).toContain('combo outcome "q_old/r_old"');
+    expect(entry.addedCount).toBe(5); // 4 adds + 1 edit
+    expect(entry.removedCount).toBe(2);
   });
 
   it("FM-S05: maps never disturb the cast/script entries around them", () => {

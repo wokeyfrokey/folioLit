@@ -35,6 +35,9 @@ import {
   Hand,
   Lasso,
   List,
+  Maximize2,
+  Minimize2,
+  MoreHorizontal,
   MousePointer2,
   PanelRight,
   Play,
@@ -47,6 +50,7 @@ import {
   Workflow,
 } from "lucide-react";
 import { polylinesIntersect, type MapPoint } from "@core/foliomap";
+import { resolveTokenChildId } from "@core/characters";
 import {
   canonicalizeSlots,
   deleteCategoryTag,
@@ -54,6 +58,7 @@ import {
   deriveTier,
   generateFormulaUuid,
   lintThoughtFormulas,
+  normalizeTokenDelta,
   renameCategoryTag,
   renameThoughtId,
   reorderWithinTier,
@@ -229,9 +234,14 @@ function buildGraphFromQuestion(
   selectedNodeIds: ReadonlySet<string>,
   selectedEdgeIds: ReadonlySet<string>,
   spotlightRowId: string | null,
-  nodeDataCache?: NodeDataCache
+  nodeDataCache?: NodeDataCache,
+  castEntries?: readonly { name: string; token_child_id?: string | null }[]
 ): { nodes: Node[]; edges: Edge[] } {
   const qNodeId = `q:${question.question_id}`;
+  const questionTokenChild = resolveTokenChildId(
+    (question.asked_by ?? "").trim() || null,
+    castEntries
+  );
 
   // Group mixes by tier to compute explicit `#N` priority labels inside each tier.
   const tierGroups: Record<DerivedTier, ThoughtRecipeRow[]> = {
@@ -309,6 +319,8 @@ function buildGraphFromQuestion(
         slotB: row.slotB,
         reply_summary: row.reply_summary,
         dialoguePath: row.dialoguePath,
+        token_delta: normalizeTokenDelta(row.token_delta),
+        tokenChild: questionTokenChild,
       } satisfies ThoughtMixNodeData),
     });
 
@@ -412,6 +424,14 @@ export interface ThoughtConnectionsWorkspaceProps {
   dialoguePathsMissingStart?: ReadonlySet<string>;
   /** Canonical `characters.foliocast` entries for the ASKED BY dropdown + lint. */
   castSpeakers?: readonly CastSpeakerOption[];
+  /** Live `.dialogue` text keyed by repo path for the token-sync linter
+   *  (`MISSING_DIALOGUE_ADD_TOKENS`). Optional / read-only. */
+  dialogueContentsByPath?: Readonly<Record<string, string>>;
+  /** Opt-in Focus / Declutter mode (collapses sidebar, Words panel + Live Mix
+   *  Tester and forces the compact toolbar). Controlled by App so the Left
+   *  Sidebar can react too; local fallback when rendered standalone. */
+  focusMode?: boolean;
+  onFocusModeChange?: (next: boolean) => void;
   existingTresMeta?:
     | ReadonlyMap<string, ExistingTresMetadata>
     | Readonly<Record<string, ExistingTresMetadata>>;
@@ -422,6 +442,8 @@ export interface ThoughtConnectionsWorkspaceProps {
     opts?: { coalesceKey?: string }
   ) => void;
   onActiveQuestionIdChange?: (questionId: string) => void;
+  /** Fired when a Question's `question_id` is renamed (cascades into maps). */
+  onQuestionIdRename?: (oldQuestionId: string, newQuestionId: string) => void;
   onCreateQuestion?: (name: string) => void;
   onOpenScript: (repoPath: string) => void;
   onPlayDialogueBranch?: (repoPath: string) => void;
@@ -450,11 +472,15 @@ function ThoughtConnectionsWorkspaceInner({
   knownDialoguePaths,
   dialoguePathsMissingStart,
   castSpeakers,
+  dialogueContentsByPath,
+  focusMode,
+  onFocusModeChange,
   existingTresMeta,
   parseError,
   onResetParseError,
   onChange,
   onActiveQuestionIdChange,
+  onQuestionIdRename,
   onCreateQuestion,
   onOpenScript,
   onPlayDialogueBranch,
@@ -464,7 +490,7 @@ function ThoughtConnectionsWorkspaceInner({
   canRedo,
   externalTresRequest,
 }: ThoughtConnectionsWorkspaceProps) {
-  const { isMobile, isTablet, isTouchDevice } = useViewportMode();
+  const { isMobile, isTablet, isDesktop, isTouchDevice } = useViewportMode();
   const isCompact = isMobile || isTablet;
   const { activeOverlay, openOverlay, closeOverlay, toggleOverlay } =
     useStudioOverlay();
@@ -496,14 +522,112 @@ function ThoughtConnectionsWorkspaceInner({
     return true;
   });
   const [desktopPreviewOpen, setDesktopPreviewOpen] = useState(false);
+  // Mobile linter sheet clipboard snippet feedback (desktop mirror lives in
+  // ThoughtSimulatorBar). Clipboard-only — never mutates `.dialogue`.
+  const [copiedLintKey, setCopiedLintKey] = useState<string | null>(null);
+  const copiedLintTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (copiedLintTimerRef.current !== null) {
+        window.clearTimeout(copiedLintTimerRef.current);
+      }
+    },
+    []
+  );
+  const copyMobileLintSnippet = useCallback((key: string, snippet: string) => {
+    try {
+      void navigator.clipboard?.writeText(snippet).catch(() => {});
+    } catch {
+      /* clipboard unavailable — feedback still confirms the snippet text */
+    }
+    setCopiedLintKey(key);
+    if (copiedLintTimerRef.current !== null) {
+      window.clearTimeout(copiedLintTimerRef.current);
+    }
+    copiedLintTimerRef.current = window.setTimeout(() => {
+      setCopiedLintKey(null);
+      copiedLintTimerRef.current = null;
+    }, 1600);
+  }, []);
 
-  const catalogOpen = isCompact ? activeOverlay === "words" : desktopCatalogOpen;
-  const benchmarkOpen = isCompact
-    ? activeOverlay === "simulator"
-    : desktopBenchmarkOpen;
-  const previewOpen = isCompact ? activeOverlay === "tres" : desktopPreviewOpen;
+  // Focus / Declutter mode: controlled by App (so the Left Sidebar collapses
+  // too); a local fallback keeps the workspace usable standalone.
+  const [localFocusMode, setLocalFocusMode] = useState(false);
+  const isFocusMode = focusMode ?? localFocusMode;
+  const setFocusMode = useCallback(
+    (next: boolean) => {
+      if (onFocusModeChange) onFocusModeChange(next);
+      else setLocalFocusMode(next);
+    },
+    [onFocusModeChange]
+  );
+  const toggleFocusMode = useCallback(
+    () => setFocusMode(!isFocusMode),
+    [setFocusMode, isFocusMode]
+  );
+
+  // Compact toolbar preference (persisted): compact keeps the primary tools
+  // visible and tucks secondary power tools behind the "⋯ Tools" expander.
+  const [toolbarCompactPref, setToolbarCompactPref] = useState<boolean>(() => {
+    try {
+      if (window.localStorage.getItem("foliolit.formulaToolbarCompact") === "0") {
+        return false;
+      }
+    } catch {
+      /* ignore storage errors */
+    }
+    return true;
+  });
+  const toolbarCompact = toolbarCompactPref || isFocusMode;
+  const toggleToolbarCompact = useCallback(() => {
+    setToolbarCompactPref((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(
+          "foliolit.formulaToolbarCompact",
+          next ? "1" : "0"
+        );
+      } catch {
+        /* ignore storage errors */
+      }
+      return next;
+    });
+  }, []);
+
+  // Focus mode collapses the three auxiliary surfaces WITHOUT discarding
+  // their underlying open state, so toggling Focus off restores them as-is.
+  const catalogOpen = isFocusMode
+    ? false
+    : isCompact
+      ? activeOverlay === "words"
+      : desktopCatalogOpen;
+  const benchmarkOpen = isFocusMode
+    ? false
+    : isCompact
+      ? activeOverlay === "simulator"
+      : desktopBenchmarkOpen;
+  const previewOpen = isFocusMode
+    ? false
+    : isCompact
+      ? activeOverlay === "tres"
+      : desktopPreviewOpen;
 
   const toggleCatalog = useCallback(() => {
+    if (isFocusMode) {
+      // Explicit Words toggle while focused exits Focus and opens the panel.
+      setFocusMode(false);
+      if (isCompact) {
+        openOverlay("words");
+      } else {
+        setDesktopCatalogOpen(true);
+        try {
+          window.localStorage.setItem("foliolit.formulaCatalogOpen", "1");
+        } catch {
+          /* ignore storage errors */
+        }
+      }
+      return;
+    }
     if (isCompact) {
       toggleOverlay("words");
       return;
@@ -517,10 +641,11 @@ function ThoughtConnectionsWorkspaceInner({
       }
       return next;
     });
-  }, [isCompact, toggleOverlay]);
+  }, [isFocusMode, setFocusMode, isCompact, toggleOverlay, openOverlay]);
 
   const setBenchmarkOpen = useCallback(
     (next: boolean | ((prev: boolean) => boolean)) => {
+      if (isFocusMode) setFocusMode(false);
       if (isCompact) {
         const current = activeOverlay === "simulator";
         const resolved = typeof next === "function" ? next(current) : next;
@@ -530,11 +655,19 @@ function ThoughtConnectionsWorkspaceInner({
       }
       setDesktopBenchmarkOpen(next);
     },
-    [isCompact, activeOverlay, openOverlay, closeOverlay]
+    [
+      isFocusMode,
+      setFocusMode,
+      isCompact,
+      activeOverlay,
+      openOverlay,
+      closeOverlay,
+    ]
   );
 
   const setPreviewOpen = useCallback(
     (next: boolean) => {
+      if (isFocusMode && next) setFocusMode(false);
       if (isCompact) {
         if (next) openOverlay("tres");
         else closeOverlay("tres");
@@ -542,7 +675,7 @@ function ThoughtConnectionsWorkspaceInner({
       }
       setDesktopPreviewOpen(next);
     },
-    [isCompact, openOverlay, closeOverlay]
+    [isFocusMode, setFocusMode, isCompact, openOverlay, closeOverlay]
   );
 
   useEffect(() => {
@@ -550,6 +683,44 @@ function ThoughtConnectionsWorkspaceInner({
       setPreviewOpen(true);
     }
   }, [externalTresRequest, setPreviewOpen]);
+
+  // Focus mode dismisses any open compact overlay sheet.
+  useEffect(() => {
+    if (isFocusMode && isCompact) closeOverlay();
+  }, [isFocusMode, isCompact, closeOverlay]);
+
+  // Shift+F toggles Focus / Declutter mode (guarded inside text editors and
+  // when a sidebar confirmation dialog owns the keyboard).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      if (e.key.toLowerCase() !== "f") return;
+      if (isEditableTarget(e.target)) return;
+      if (document.querySelector('[data-testid="mss-sidebar-confirm"]')) return;
+      e.preventDefault();
+      toggleFocusMode();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [toggleFocusMode]);
+
+  // Gentle re-frame whenever the canvas area resizes (Focus toggle or the
+  // desktop Words & Categories panel) so nodes never stay tucked under a
+  // panel edge / clipped portal after a layout change.
+  const prevFocusForFitRef = useRef(isFocusMode);
+  const prevDesktopCatalogForFitRef = useRef(catalogOpen);
+  useEffect(() => {
+    const focusChanged = prevFocusForFitRef.current !== isFocusMode;
+    const catalogChanged =
+      isDesktop && prevDesktopCatalogForFitRef.current !== catalogOpen;
+    prevFocusForFitRef.current = isFocusMode;
+    prevDesktopCatalogForFitRef.current = catalogOpen;
+    if (!focusChanged && !catalogChanged) return;
+    const raf = requestAnimationFrame(() => {
+      void fitView({ padding: 0.2, duration: 200 });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [isFocusMode, catalogOpen, isDesktop, fitView]);
 
   const [highlight, setHighlight] = useState<CatalogHighlight | null>(null);
   const [spotlightRowId, setSpotlightRowId] = useState<string | null>(null);
@@ -654,14 +825,41 @@ function ThoughtConnectionsWorkspaceInner({
     () => (castSpeakers ? castSpeakers.map((s) => s.name) : undefined),
     [castSpeakers]
   );
+  const tokenCastEntries = useMemo(
+    () =>
+      castSpeakers
+        ? castSpeakers.map((s) => ({
+            name: s.name,
+            token_child_id: s.tokenChildId ?? null,
+          }))
+        : undefined,
+    [castSpeakers]
+  );
+  const activeQuestionTokenChild = useMemo(
+    () =>
+      resolveTokenChildId(
+        (activeQuestion?.asked_by ?? "").trim() || null,
+        tokenCastEntries
+      ),
+    [activeQuestion?.asked_by, tokenCastEntries]
+  );
 
   const diagnostics = useMemo(
     () =>
       lintThoughtFormulas(doc, knownDialoguePaths, {
         dialoguePathsMissingStart,
         knownSpeakers: speakerNames,
+        castEntries: tokenCastEntries,
+        dialogueContentsByPath,
       }),
-    [doc, knownDialoguePaths, dialoguePathsMissingStart, speakerNames]
+    [
+      doc,
+      knownDialoguePaths,
+      dialoguePathsMissingStart,
+      speakerNames,
+      tokenCastEntries,
+      dialogueContentsByPath,
+    ]
   );
 
   const { lintByRowId, lintByQuestionId } = useMemo(() => {
@@ -692,7 +890,8 @@ function ThoughtConnectionsWorkspaceInner({
       selectedNodeSet,
       selectedEdgeSet,
       spotlightRowId,
-      nodeDataCacheRef.current
+      nodeDataCacheRef.current,
+      tokenCastEntries
     );
   }, [
     activeQuestion,
@@ -700,6 +899,7 @@ function ThoughtConnectionsWorkspaceInner({
     selectedNodeSet,
     selectedEdgeSet,
     spotlightRowId,
+    tokenCastEntries,
   ]);
 
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>(graph.nodes);
@@ -880,10 +1080,11 @@ function ThoughtConnectionsWorkspaceInner({
         }
       );
       if (nextId && nextId !== q.question_id) {
+        onQuestionIdRename?.(q.question_id, nextId);
         onActiveQuestionIdChange?.(nextId);
       }
     },
-    [updateActiveQuestion, onActiveQuestionIdChange]
+    [updateActiveQuestion, onActiveQuestionIdChange, onQuestionIdRename]
   );
 
   const onUpdateMixSlot = useCallback(
@@ -913,6 +1114,25 @@ function ThoughtConnectionsWorkspaceInner({
         }),
         { coalesceKey: `mix-summary:${rowId}` }
       );
+    },
+    [updateActiveQuestion]
+  );
+
+  const onUpdateMixToken = useCallback(
+    (rowId: string, value: number | null) => {
+      const normalized = normalizeTokenDelta(value);
+      updateActiveQuestion((q) => {
+        let changed = false;
+        const combinations = q.combinations.map((r) => {
+          if (r.id !== rowId) return r;
+          // No-op guard: clearing then blurring (or retyping the same score)
+          // must not clone the question / record a redundant undo snapshot.
+          if (normalizeTokenDelta(r.token_delta) === normalized) return r;
+          changed = true;
+          return { ...r, token_delta: normalized };
+        });
+        return changed ? { ...q, combinations } : q;
+      });
     },
     [updateActiveQuestion]
   );
@@ -1048,6 +1268,7 @@ function ThoughtConnectionsWorkspaceInner({
       onUpdateQuestion,
       onUpdateMixSlot,
       onUpdateMixSummary,
+      onUpdateMixToken,
       onReorderMix,
       onAssignMixDialogue,
       onClearMixDialogue,
@@ -1072,6 +1293,7 @@ function ThoughtConnectionsWorkspaceInner({
       onUpdateQuestion,
       onUpdateMixSlot,
       onUpdateMixSummary,
+      onUpdateMixToken,
       onReorderMix,
       onAssignMixDialogue,
       onClearMixDialogue,
@@ -2014,6 +2236,8 @@ function ThoughtConnectionsWorkspaceInner({
             onAddMix={() => handleAddMix()}
             onUpdateMixSlot={onUpdateMixSlot}
             onUpdateMixSummary={onUpdateMixSummary}
+            onUpdateMixToken={onUpdateMixToken}
+            tokenChild={activeQuestionTokenChild}
             onReorderMix={onReorderMix}
             onDeleteMix={handleDeleteMix}
             onOpenBranchPicker={onOpenBranchPicker}
@@ -2143,6 +2367,7 @@ function ThoughtConnectionsWorkspaceInner({
           {(!isMobile || activeQuestion) && (
           <div
             data-testid="mss-formula-toolbar"
+            data-compact={toolbarCompact ? "true" : "false"}
             className={`absolute left-1/2 top-3 z-30 flex -translate-x-1/2 flex-nowrap items-center gap-0.5 overflow-x-auto rounded-xl border px-1.5 py-1 shadow-lg ${
               isMobile ? "max-w-[calc(100%-1rem)]" : "max-w-[calc(100%-1.5rem)]"
             }`}
@@ -2151,6 +2376,26 @@ function ThoughtConnectionsWorkspaceInner({
               borderColor: "var(--mss-border)",
             }}
           >
+            {!isMobile && (
+              <>
+                <ToolBtn
+                  label="Focus Mode (Shift+F)"
+                  icon={
+                    isFocusMode ? (
+                      <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    )
+                  }
+                  text="Focus"
+                  active={isFocusMode}
+                  onClick={toggleFocusMode}
+                  testId="mss-focus-toggle"
+                />
+                <Divider />
+              </>
+            )}
+            {/* Primary tools: always visible */}
             <ToolBtn
               label="+ Mix Card"
               icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
@@ -2158,14 +2403,6 @@ function ThoughtConnectionsWorkspaceInner({
               disabled={!activeQuestion}
               testId="mss-formula-add-mix"
             />
-            <ToolBtn
-              label="Note"
-              icon={<StickyNote className="h-3.5 w-3.5" aria-hidden="true" />}
-              onClick={handleAddNote}
-              disabled={!activeQuestion}
-              testId="mss-formula-add-note"
-            />
-            <Divider />
             <ToolBtn
               label="Select (V)"
               icon={<MousePointer2 className="h-3.5 w-3.5" aria-hidden="true" />}
@@ -2178,46 +2415,7 @@ function ThoughtConnectionsWorkspaceInner({
               active={toolMode === "pan"}
               onClick={() => setToolMode("pan")}
             />
-            <ToolBtn
-              label="Box Select (B)"
-              icon={<BoxSelect className="h-3.5 w-3.5" aria-hidden="true" />}
-              active={toolMode === "box"}
-              onClick={() => setToolMode("box")}
-            />
-            <ToolBtn
-              label="Lasso (L)"
-              icon={<Lasso className="h-3.5 w-3.5" aria-hidden="true" />}
-              active={toolMode === "lasso"}
-              onClick={() => setToolMode("lasso")}
-            />
-            <ToolBtn
-              label="Cut Reply Wire (X)"
-              icon={<Scissors className="h-3.5 w-3.5" aria-hidden="true" />}
-              active={toolMode === "cut"}
-              onClick={() => setToolMode("cut")}
-              danger={toolMode === "cut"}
-              testId="mss-formula-cut-tool"
-            />
             <Divider />
-            <ToolBtn
-              label="Copy (Ctrl+C)"
-              icon={<Copy className="h-3.5 w-3.5" aria-hidden="true" />}
-              onClick={handleCopy}
-              disabled={!hasSelection}
-            />
-            <ToolBtn
-              label="Paste (Ctrl+V)"
-              icon={<ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />}
-              onClick={handlePaste}
-              disabled={!hasClipboard}
-            />
-            <ToolBtn
-              label="Delete Selected"
-              icon={<Trash2 className="h-3.5 w-3.5" aria-hidden="true" />}
-              onClick={handleDeleteSelection}
-              disabled={!hasSelection}
-              danger
-            />
             <ToolBtn
               label="Sugiyama Auto-Arrange"
               icon={<Workflow className="h-3.5 w-3.5" aria-hidden="true" />}
@@ -2258,11 +2456,85 @@ function ThoughtConnectionsWorkspaceInner({
                   disabled={!activeQuestion}
                   testId="mss-formula-benchmark-toggle"
                 />
+              </>
+            )}
+            {/* Secondary power tools: inline when expanded, tucked behind
+                the "⋯ Tools" expander in compact mode / Focus mode */}
+            {!toolbarCompact && (
+              <>
+                <Divider />
                 <ToolBtn
-                  label=".tres Preview & Settings"
-                  icon={<FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />}
-                  onClick={() => setPreviewOpen(true)}
-                  testId="mss-formula-tres-preview-btn"
+                  label="Note"
+                  icon={<StickyNote className="h-3.5 w-3.5" aria-hidden="true" />}
+                  onClick={handleAddNote}
+                  disabled={!activeQuestion}
+                  testId="mss-formula-add-note"
+                />
+                <ToolBtn
+                  label="Box Select (B)"
+                  icon={<BoxSelect className="h-3.5 w-3.5" aria-hidden="true" />}
+                  active={toolMode === "box"}
+                  onClick={() => setToolMode("box")}
+                />
+                <ToolBtn
+                  label="Lasso (L)"
+                  icon={<Lasso className="h-3.5 w-3.5" aria-hidden="true" />}
+                  active={toolMode === "lasso"}
+                  onClick={() => setToolMode("lasso")}
+                />
+                <ToolBtn
+                  label="Cut Reply Wire (X)"
+                  icon={<Scissors className="h-3.5 w-3.5" aria-hidden="true" />}
+                  active={toolMode === "cut"}
+                  onClick={() => setToolMode("cut")}
+                  danger={toolMode === "cut"}
+                  testId="mss-formula-cut-tool"
+                />
+                <Divider />
+                <ToolBtn
+                  label="Copy (Ctrl+C)"
+                  icon={<Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+                  onClick={handleCopy}
+                  disabled={!hasSelection}
+                />
+                <ToolBtn
+                  label="Paste (Ctrl+V)"
+                  icon={<ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />}
+                  onClick={handlePaste}
+                  disabled={!hasClipboard}
+                />
+                <ToolBtn
+                  label="Delete Selected"
+                  icon={<Trash2 className="h-3.5 w-3.5" aria-hidden="true" />}
+                  onClick={handleDeleteSelection}
+                  disabled={!hasSelection}
+                  danger
+                />
+                {!isMobile && (
+                  <>
+                    <Divider />
+                    <ToolBtn
+                      label=".tres Preview & Settings"
+                      icon={<FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />}
+                      onClick={() => setPreviewOpen(true)}
+                      testId="mss-formula-tres-preview-btn"
+                    />
+                  </>
+                )}
+              </>
+            )}
+            {!isFocusMode && (
+              <>
+                <Divider />
+                <ToolBtn
+                  label={toolbarCompact ? "More tools" : "Compact toolbar"}
+                  icon={
+                    <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                  }
+                  text={toolbarCompact ? "Tools" : "Compact"}
+                  active={!toolbarCompact}
+                  onClick={toggleToolbarCompact}
+                  testId="mss-formula-tools-toggle"
                 />
               </>
             )}
@@ -2348,35 +2620,80 @@ function ThoughtConnectionsWorkspaceInner({
                   </p>
                 ) : (
                   <div className="max-h-[55dvh] space-y-1.5 overflow-y-auto">
-                    {diagnostics.map((d, i) => (
-                      <button
-                        key={`${d.code}-${d.questionId ?? ""}-${d.rowId ?? ""}-${i}`}
-                        type="button"
-                        onClick={() => {
-                          handleFocusIssue(d);
-                          setMobileView("graph");
-                          closeOverlay("linter");
-                        }}
-                        className="flex min-h-[44px] w-full flex-col items-start justify-center rounded-xl border px-3 py-2 text-left text-xs"
-                        style={{
-                          borderColor:
-                            d.severity === "error" ? "#e11d48" : "#d97706",
-                          background:
-                            d.severity === "error"
-                              ? "var(--mss-pill-neg-bg)"
-                              : "var(--mss-pill-condition-bg)",
-                          color:
-                            d.severity === "error"
-                              ? "var(--mss-pill-neg-ink)"
-                              : "var(--mss-pill-condition-ink)",
-                        }}
-                      >
-                        <span className="font-mono text-[10px] font-bold uppercase">
-                          {d.code}
-                        </span>
-                        <span>{d.message}</span>
-                      </button>
-                    ))}
+                    {diagnostics.map((d, i) => {
+                      const key = `${d.code}-${d.questionId ?? ""}-${d.rowId ?? ""}-${i}`;
+                      return (
+                        <div key={key} className="space-y-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleFocusIssue(d);
+                              setMobileView("graph");
+                              closeOverlay("linter");
+                            }}
+                            className="flex min-h-[44px] w-full flex-col items-start justify-center rounded-xl border px-3 py-2 text-left text-xs"
+                            style={{
+                              borderColor:
+                                d.severity === "error" ? "#e11d48" : "#d97706",
+                              background:
+                                d.severity === "error"
+                                  ? "var(--mss-pill-neg-bg)"
+                                  : "var(--mss-pill-condition-bg)",
+                              color:
+                                d.severity === "error"
+                                  ? "var(--mss-pill-neg-ink)"
+                                  : "var(--mss-pill-condition-ink)",
+                            }}
+                          >
+                            <span className="font-mono text-[10px] font-bold uppercase">
+                              {d.code}
+                            </span>
+                            <span>{d.message}</span>
+                          </button>
+                          {d.copySnippet && (
+                            <div
+                              className="flex flex-wrap items-center gap-1.5 rounded-xl border px-3 py-1.5"
+                              style={{
+                                borderColor: "var(--mss-border)",
+                                background: "var(--mss-surface-elevated)",
+                              }}
+                            >
+                              <code
+                                data-testid="mss-lint-snippet"
+                                className="min-w-0 flex-1 truncate font-mono text-[10px]"
+                                style={{ color: "var(--mss-ink)" }}
+                                title={d.copySnippet}
+                              >
+                                {d.copySnippet}
+                              </code>
+                              <button
+                                type="button"
+                                data-testid="mss-lint-copy-snippet"
+                                onClick={() =>
+                                  copyMobileLintSnippet(key, d.copySnippet!)
+                                }
+                                className="mss-pill inline-flex shrink-0 items-center gap-1 border px-2 py-0.5 text-[10px] font-semibold"
+                                style={{
+                                  borderColor: "var(--mss-cta)",
+                                  color: "var(--mss-cta)",
+                                }}
+                              >
+                                <Copy className="h-3 w-3" aria-hidden="true" />
+                                {copiedLintKey === key ? "Copied" : "Copy snippet"}
+                              </button>
+                              {d.placementHint && (
+                                <span
+                                  className="w-full text-[10px]"
+                                  style={{ color: "var(--mss-ink-muted)" }}
+                                >
+                                  {d.placementHint}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -2398,6 +2715,8 @@ function ThoughtConnectionsWorkspaceInner({
         <ThoughtSimulatorBar
           question={activeQuestion}
           doc={doc}
+          collapsed={isFocusMode}
+          castEntries={tokenCastEntries}
           onSelectQuestion={(questionId) => {
             if (questionId && questionId !== activeQRef.current?.question_id) {
               onActiveQuestionIdChange?.(questionId);
@@ -2472,6 +2791,7 @@ function ToolBtn({
   danger,
   onClick,
   testId,
+  text,
 }: {
   label: string;
   icon: React.ReactNode;
@@ -2480,6 +2800,8 @@ function ToolBtn({
   danger?: boolean;
   onClick: () => void;
   testId?: string;
+  /** Optional short visible caption (hidden on phone widths). */
+  text?: string;
 }) {
   return (
     <button
@@ -2490,7 +2812,9 @@ function ToolBtn({
       aria-pressed={active}
       disabled={disabled}
       onClick={onClick}
-      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-35 hover:opacity-85"
+      className={`flex h-7 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-35 hover:opacity-85 ${
+        text ? "gap-1 px-1.5" : "w-7"
+      }`}
       style={
         active
           ? {
@@ -2503,6 +2827,9 @@ function ToolBtn({
       }
     >
       {icon}
+      {text && (
+        <span className="hidden text-[10px] font-semibold sm:inline">{text}</span>
+      )}
     </button>
   );
 }

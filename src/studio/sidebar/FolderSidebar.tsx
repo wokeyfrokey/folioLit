@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { FileText } from "lucide-react";
 import {
   DEFAULT_FOLDER_ID,
   DIALOGUE_EXTENSION,
@@ -11,6 +12,7 @@ import type { ProjectSchema } from "@core/ast/schema-contract";
 import {
   characterNameTaken,
   emptyCharacterRegistry,
+  getCastFilePath,
   normalizeCharacterName,
   type CharacterRegistryFile,
 } from "@core/characters";
@@ -46,6 +48,8 @@ export interface FolderSidebarProps {
    */
   onCastRename: (id: string, newName: string, updateScripts: boolean) => void;
   onCastDelete: (id: string) => void;
+  /** Update a cast entry's StoryState token child mapping (`"gab"`/`"jas"`/null). */
+  onCastUpdate: (id: string, patch: { token_child_id?: string | null }) => void;
   /** Dialogue lines across all scripts currently using this speaker name. */
   castUsage: (name: string) => number;
   /**
@@ -117,6 +121,7 @@ export function FolderSidebar({
   onCastAdd,
   onCastRename,
   onCastDelete,
+  onCastUpdate,
   castUsage,
   folioMaps,
   activeMapPath,
@@ -201,6 +206,7 @@ export function FolderSidebar({
 
   /* ---- Characters (workspace cast `characters.foliocast`) ---- */
   const castFile = characterRegistry ?? emptyCharacterRegistry();
+  const castRepoPath = getCastFilePath(project.targetDialogueDir);
   const submitCastAdd = () => {
     const name = normalizeCharacterName(castDraft);
     if (name === "") {
@@ -839,6 +845,14 @@ export function FolderSidebar({
           </span>
           Characters
           <span
+            data-testid="mss-cast-repo-indicator"
+            title={`Stored in repo: ${castRepoPath} — pushed with your branch for teammates`}
+            aria-label={`Stored in repo: ${castRepoPath}`}
+            className="inline-flex items-center opacity-60"
+          >
+            <FileText className="h-3 w-3" aria-hidden="true" />
+          </span>
+          <span
             className="ml-auto rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none"
             style={{
               background: "color-mix(in srgb, var(--mss-ink-muted) 14%, transparent)",
@@ -850,6 +864,17 @@ export function FolderSidebar({
         )}
         {(castOpen || isMobile) && (
           <div className="px-3 pb-2">
+            <p
+              data-testid="mss-cast-repo-caption"
+              title={`Stored in repo: ${castRepoPath} — pushed with your branch for teammates`}
+              className="mb-1.5 flex items-center gap-1 truncate text-[10px]"
+              style={{ color: "var(--mss-ink-muted)" }}
+            >
+              <FileText className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                Repo file: <code className="font-mono">{castRepoPath}</code>
+              </span>
+            </p>
             <div className="flex gap-1.5">
               <input
                 type="text"
@@ -946,6 +971,37 @@ export function FolderSidebar({
                             {usages}×
                           </span>
                         )}
+                        <select
+                          data-testid="mss-cast-child-select"
+                          aria-label={`StoryState child for ${c.name}`}
+                          title="StoryState Child ID (relationship token track)"
+                          value={c.token_child_id ?? ""}
+                          onChange={(e) => {
+                            const next = e.target.value;
+                            onCastUpdate(c.id, {
+                              token_child_id: next === "" ? null : next,
+                            });
+                          }}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          className="shrink-0 rounded border bg-transparent px-1 py-0.5 text-[10px] outline-none focus:border-[var(--mss-cta)]"
+                          style={{
+                            borderColor: "var(--mss-border)",
+                            color: c.token_child_id
+                              ? "var(--mss-ink)"
+                              : "var(--mss-ink-muted)",
+                          }}
+                        >
+                          <option value="">None</option>
+                          <option value="gab">Gab</option>
+                          <option value="jas">Jas</option>
+                          {c.token_child_id &&
+                            c.token_child_id !== "gab" &&
+                            c.token_child_id !== "jas" && (
+                              <option value={c.token_child_id}>
+                                {c.token_child_id} (unknown)
+                              </option>
+                            )}
+                        </select>
                         <span className="mss-hover-only-actions ml-auto flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/cast:opacity-100 group-focus-within/cast:opacity-100">
                           <button
                             type="button"

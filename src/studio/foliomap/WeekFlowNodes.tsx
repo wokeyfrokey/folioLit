@@ -1,0 +1,498 @@
+/**
+ * Week Flow Map node cards (planning-only `.foliomap` projections):
+ *
+ *  - `MilestoneNode`  — structural anchor + cyclic-safe gate rollup badge
+ *  - `HubNode`        — condition/loop hub (outgoing edges are loop-backs)
+ *  - `QuestionBeatNode` — live projection of a `thought_formulas` Question
+ *  - `ComboOutcomeNode` — live projection of one scored combo row
+ *
+ * All node data is plain projection data computed by FolioMapCanvas; handler
+ * identities arrive through FolioMapActions context (never through RF `data`)
+ * so the memoized cards never invalidate on parent re-renders.
+ */
+import React from "react";
+import { type NodeProps } from "@xyflow/react";
+import { Position } from "@xyflow/react";
+import { MapSocketHandle } from "./MapSocketHandle";
+import { useFolioMapActions } from "./MapActionsContext";
+
+export type WeekFlowChild = "gab" | "jas" | null;
+
+export interface MilestoneNodeData extends Record<string, unknown> {
+  label: string;
+  gate?: "gab" | "jas" | "week";
+  gabMin?: number;
+  gabMax?: number;
+  jasMin?: number;
+  jasMax?: number;
+  incomplete?: boolean;
+  issueCount?: number;
+}
+
+export interface HubNodeData extends Record<string, unknown> {
+  label: string;
+}
+
+export interface QuestionBeatNodeData extends Record<string, unknown> {
+  nodeId: string;
+  questionId: string;
+  exists: boolean;
+  questionName: string;
+  /** e.g. `"Gab 1"` — deterministic per-map track label. */
+  trackLabel: string | null;
+  child: WeekFlowChild;
+  speaker: string | null;
+  collapsed: boolean;
+  rowCount: number;
+  min: number | null;
+  max: number | null;
+  unscoredCount: number;
+}
+
+export interface ComboOutcomeNodeData extends Record<string, unknown> {
+  questionId: string;
+  rowId: string;
+  questionExists: boolean;
+  rowExists: boolean;
+  label: string;
+  tier: string;
+  tokenDelta: number | null;
+  child: WeekFlowChild;
+  dialoguePath: string;
+  unscored: boolean;
+}
+
+function fmtSigned(n: number): string {
+  return n > 0 ? `+${n}` : `${n}`;
+}
+
+function childLabel(child: WeekFlowChild): string {
+  return child === "gab" ? "Gab" : child === "jas" ? "Jas" : "No child ID";
+}
+
+function childColor(child: WeekFlowChild): string {
+  return child === "gab" ? "#059669" : child === "jas" ? "#0284c7" : "#d97706";
+}
+
+export function describeComboToken(
+  delta: number | null | undefined,
+  child: WeekFlowChild
+): { label: string; kind: "pos" | "neg" | "zero" | "unscored" } {
+  if (delta === null || delta === undefined || !Number.isFinite(delta)) {
+    return { label: "Unscored", kind: "unscored" };
+  }
+  if (delta === 0) return { label: "0", kind: "zero" };
+  return {
+    label: `${child === "gab" ? "Gab" : child === "jas" ? "Jas" : "No child"} ${fmtSigned(delta)}`,
+    kind: delta > 0 ? "pos" : "neg",
+  };
+}
+
+function tokenStyle(kind: "pos" | "neg" | "zero" | "unscored") {
+  if (kind === "pos") {
+    return {
+      background: "var(--mss-pill-pos-bg, #ecfdf5)",
+      color: "var(--mss-pill-pos-ink, #047857)",
+    };
+  }
+  if (kind === "neg") {
+    return {
+      background: "var(--mss-pill-neg-bg, #fff1f2)",
+      color: "var(--mss-pill-neg-ink, #be123c)",
+    };
+  }
+  if (kind === "zero") {
+    return {
+      background: "var(--mss-surface-elevated, rgba(127,127,127,0.12))",
+      color: "var(--mss-ink-muted)",
+    };
+  }
+  return {
+    background: "transparent",
+    color: "var(--mss-ink-muted)",
+    border: "1px dashed var(--mss-border)",
+  };
+}
+
+function MissingBadge({ text }: { text: string }) {
+  return (
+    <span
+      data-testid="mss-map-missing-badge"
+      className="shrink-0 rounded px-1 py-0.5 text-[9px] font-bold"
+      style={{
+        background: "color-mix(in srgb, var(--mss-warning, #d97706) 18%, transparent)",
+        color: "var(--mss-warning, #d97706)",
+      }}
+    >
+      {text}
+    </span>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Milestone (structural anchor + gate rollup)
+// ---------------------------------------------------------------------------
+
+export const MilestoneNode = React.memo(function MilestoneNode({
+  data,
+  selected,
+}: NodeProps) {
+  const d = data as unknown as MilestoneNodeData;
+  const gate = d.gate;
+  const isGate = gate === "gab" || gate === "jas" || gate === "week";
+  const tilde = d.incomplete ? "~" : "";
+  let rollupLine = "";
+  if (isGate) {
+    if (gate === "week") {
+      rollupLine = `Gab ${tilde}${fmtSigned(d.gabMin ?? 0)} to ${fmtSigned(
+        d.gabMax ?? 0
+      )} · Jas ${tilde}${fmtSigned(d.jasMin ?? 0)} to ${fmtSigned(
+        d.jasMax ?? 0
+      )}`;
+    } else if (gate === "gab") {
+      rollupLine = `Gab ${tilde}${fmtSigned(d.gabMin ?? 0)} to ${fmtSigned(
+        d.gabMax ?? 0
+      )}`;
+    } else {
+      rollupLine = `Jas ${tilde}${fmtSigned(d.jasMin ?? 0)} to ${fmtSigned(
+        d.jasMax ?? 0
+      )}`;
+    }
+  }
+  const accent =
+    gate === "gab"
+      ? "#059669"
+      : gate === "jas"
+        ? "#0284c7"
+        : gate === "week"
+          ? "var(--mss-cta)"
+          : "var(--mss-ink-muted)";
+  return (
+    <div
+      data-testid="mss-map-milestone-node"
+      data-gate={gate ?? ""}
+      data-incomplete={d.incomplete ? "true" : "false"}
+      className="w-[220px] rounded-xl border px-3 py-2 text-xs shadow-sm"
+      style={{
+        borderColor: selected ? "var(--mss-cta)" : isGate ? accent : "var(--mss-border)",
+        borderLeftWidth: 4,
+        borderLeftColor: accent,
+        boxShadow: selected
+          ? "0 0 0 2px color-mix(in srgb, var(--mss-cta) 28%, transparent)"
+          : undefined,
+        background: "var(--mss-card-bg)",
+        color: "var(--mss-ink)",
+      }}
+      title={d.label}
+    >
+      <MapSocketHandle id="left" type="target" position={Position.Left} />
+      <div className="flex items-center gap-1.5">
+        <span aria-hidden className="shrink-0">
+          🏁
+        </span>
+        <span className="min-w-0 flex-1 truncate font-bold">{d.label}</span>
+        {isGate && d.incomplete && (
+          <span
+            data-testid="mss-map-gate-incomplete"
+            title={`Incomplete gate: ${d.issueCount ?? 0} issue${
+              (d.issueCount ?? 0) === 1 ? "" : "s"
+            } upstream (unscored rows / missing question / unmapped speaker)`}
+            className="shrink-0 rounded px-1 py-0.5 text-[9px] font-bold"
+            style={{
+              background: "color-mix(in srgb, var(--mss-warning, #d97706) 18%, transparent)",
+              color: "var(--mss-warning, #d97706)",
+            }}
+          >
+            chk
+          </span>
+        )}
+      </div>
+      {isGate && (
+        <div
+          data-testid="mss-map-gate-rollup"
+          data-gate={gate}
+          data-incomplete={d.incomplete ? "true" : "false"}
+          className="mt-1 truncate rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold"
+          style={{
+            background: "var(--mss-surface-elevated, rgba(127,127,127,0.10))",
+            color: accent,
+          }}
+        >
+          {rollupLine}
+        </div>
+      )}
+      <MapSocketHandle id="right" type="source" position={Position.Right} />
+    </div>
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Hub (condition / loop-back anchor)
+// ---------------------------------------------------------------------------
+
+export const HubNode = React.memo(function HubNode({ data, selected }: NodeProps) {
+  const d = data as unknown as HubNodeData;
+  return (
+    <div
+      data-testid="mss-map-hub-node"
+      className="w-[180px] rounded-full border px-3 py-2 text-xs shadow-sm"
+      style={{
+        borderColor: selected ? "var(--mss-cta)" : "var(--mss-border)",
+        borderStyle: "dashed",
+        boxShadow: selected
+          ? "0 0 0 2px color-mix(in srgb, var(--mss-cta) 28%, transparent)"
+          : undefined,
+        background: "var(--mss-card-bg)",
+        color: "var(--mss-ink)",
+      }}
+      title={`${d.label} — outgoing edges are loop-backs`}
+    >
+      <MapSocketHandle id="left" type="target" position={Position.Left} />
+      <div className="flex items-center gap-1.5">
+        <span aria-hidden className="shrink-0">
+          🔀
+        </span>
+        <span className="min-w-0 flex-1 truncate font-semibold">{d.label}</span>
+      </div>
+      <MapSocketHandle id="right" type="source" position={Position.Right} />
+    </div>
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Question beat (live question projection)
+// ---------------------------------------------------------------------------
+
+export const QuestionBeatNode = React.memo(function QuestionBeatNode({
+  id,
+  data,
+  selected,
+}: NodeProps) {
+  const { onOpenQuestion, onToggleBeatCollapse, isCutMode } =
+    useFolioMapActions();
+  const d = data as unknown as QuestionBeatNodeData;
+  const nodeId = d.nodeId || id;
+  const rangeText =
+    d.min === null || d.max === null
+      ? "unscored"
+      : `${d.unscoredCount > 0 ? "~" : ""}${fmtSigned(d.min)} to ${fmtSigned(
+          d.max
+        )}`;
+  const summary = `${d.trackLabel ?? "Unmapped"}: ${d.questionName} · ${
+    d.rowCount
+  } combo${d.rowCount === 1 ? "" : "s"} (${rangeText})`;
+  const open = () => {
+    if (d.exists && !isCutMode) onOpenQuestion(d.questionId);
+  };
+  return (
+    <div
+      data-testid="mss-map-question-beat"
+      data-question-id={d.questionId}
+      data-collapsed={d.collapsed ? "true" : "false"}
+      data-child={d.child ?? "none"}
+      className="w-[260px] rounded-xl border px-3 py-2 text-xs shadow-sm"
+      style={{
+        borderColor: d.exists
+          ? selected
+            ? "var(--mss-cta)"
+            : childColor(d.child)
+          : "var(--mss-warning, #d97706)",
+        boxShadow: selected
+          ? "0 0 0 2px color-mix(in srgb, var(--mss-cta) 28%, transparent)"
+          : undefined,
+        background: "var(--mss-card-bg)",
+        color: "var(--mss-ink)",
+        opacity: d.exists ? 1 : 0.8,
+      }}
+      title={d.exists ? summary : `Missing question: ${d.questionId}`}
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        open();
+      }}
+    >
+      <MapSocketHandle id="left" type="target" position={Position.Left} />
+      <MapSocketHandle id="right" type="source" position={Position.Right} />
+      <div className="flex items-center gap-1.5">
+        <span aria-hidden className="shrink-0">
+          ❓
+        </span>
+        <span
+          className="min-w-0 flex-1 truncate text-[10px] font-bold uppercase tracking-wide"
+          style={{ color: childColor(d.child) }}
+        >
+          {d.trackLabel ?? d.questionId}
+        </span>
+        {!d.exists && <MissingBadge text="missing question" />}
+        {d.exists && (
+          <>
+            <button
+              type="button"
+              data-testid="mss-map-beat-collapse"
+              aria-label={d.collapsed ? "Expand combo outcomes" : "Collapse combo outcomes"}
+              aria-expanded={!d.collapsed}
+              title={d.collapsed ? "Expand combo outcomes" : "Collapse combo outcomes"}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleBeatCollapse(nodeId);
+              }}
+              className="nodrag nopan mss-pill shrink-0 border px-1.5 py-0.5 text-[10px] font-semibold"
+              style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink-muted)" }}
+            >
+              {d.collapsed ? "▸" : "▾"}
+            </button>
+            <button
+              type="button"
+              data-testid="mss-map-beat-open"
+              aria-label={`Open question ${d.questionName}`}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                open();
+              }}
+              className="nodrag nopan mss-pill shrink-0 border px-2 py-0.5 text-[10px] font-semibold transition-opacity"
+              style={{
+                borderColor: "var(--mss-cta)",
+                background: "var(--accent-soft)",
+                color: "var(--mss-cta)",
+              }}
+            >
+              Open ↗
+            </button>
+          </>
+        )}
+      </div>
+      <div
+        data-testid="mss-map-beat-summary"
+        className="mt-1 truncate font-semibold"
+      >
+        {summary}
+      </div>
+      {d.exists && (
+        <div className="mt-1 flex items-center gap-1.5">
+          <span
+            data-testid="mss-map-beat-child"
+            className="mss-pill shrink-0 border px-1.5 py-0.5 text-[10px] font-semibold"
+            style={{
+              borderColor: childColor(d.child),
+              color: childColor(d.child),
+            }}
+          >
+            {childLabel(d.child)}
+          </span>
+          <span
+            className="min-w-0 flex-1 truncate text-[10px]"
+            style={{ color: "var(--mss-ink-muted)" }}
+          >
+            {d.speaker ? `Asked by ${d.speaker}` : "No speaker set"}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Combo outcome (live combo-row projection)
+// ---------------------------------------------------------------------------
+
+export const ComboOutcomeNode = React.memo(function ComboOutcomeNode({
+  data,
+  selected,
+}: NodeProps) {
+  const { onOpenQuestion, onOpenScript, isCutMode } = useFolioMapActions();
+  const d = data as unknown as ComboOutcomeNodeData;
+  const badge = describeComboToken(d.tokenDelta, d.child);
+  const open = () => {
+    if (isCutMode) return;
+    if (!d.questionExists) return;
+    if (d.rowExists && d.dialoguePath) onOpenScript(d.dialoguePath);
+    else onOpenQuestion(d.questionId);
+  };
+  return (
+    <div
+      data-testid="mss-map-combo-outcome"
+      data-question-id={d.questionId}
+      data-row-id={d.rowId}
+      className="w-[260px] rounded-xl border px-3 py-1.5 text-xs shadow-sm"
+      style={{
+        borderColor:
+          d.questionExists && d.rowExists
+            ? selected
+              ? "var(--mss-cta)"
+              : "var(--mss-border)"
+            : "var(--mss-warning, #d97706)",
+        boxShadow: selected
+          ? "0 0 0 2px color-mix(in srgb, var(--mss-cta) 28%, transparent)"
+          : undefined,
+        background: "var(--mss-card-bg)",
+        color: "var(--mss-ink)",
+        opacity: d.questionExists && d.rowExists ? 1 : 0.8,
+      }}
+      title={
+        d.rowExists && d.questionExists
+          ? `${d.label}${d.dialoguePath ? ` → ${d.dialoguePath}` : " (no dialogue path yet)"}`
+          : !d.questionExists
+            ? `Missing question: ${d.questionId}`
+            : `Missing combo row: ${d.rowId}`
+      }
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        open();
+      }}
+    >
+      <MapSocketHandle id="left" type="target" position={Position.Left} />
+      <MapSocketHandle id="right" type="source" position={Position.Right} />
+      <div className="flex items-center gap-1.5">
+        <span className="min-w-0 flex-1 truncate font-medium">
+          {d.rowExists ? d.label : `${d.rowId} (removed)`}
+        </span>
+        {!d.questionExists ? (
+          <MissingBadge text="missing question" />
+        ) : !d.rowExists ? (
+          <MissingBadge text="missing row" />
+        ) : (
+          <>
+            {/^T[123]$/.test(d.tier) && (
+              <span
+                className="shrink-0 rounded px-1 py-0.5 text-[9px] font-bold"
+                style={{
+                  background: "var(--mss-surface-elevated, rgba(127,127,127,0.12))",
+                  color: "var(--mss-ink-muted)",
+                }}
+              >
+                {d.tier}
+              </span>
+            )}
+            <span
+              data-testid="mss-map-combo-token"
+              data-token-kind={badge.kind}
+              className="mss-pill shrink-0 px-1.5 py-0.5 text-[10px] font-bold"
+              style={tokenStyle(badge.kind)}
+            >
+              {badge.label}
+            </span>
+            <button
+              type="button"
+              data-testid="mss-map-combo-open"
+              aria-label={`Open ${d.label}`}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                open();
+              }}
+              className="nodrag nopan mss-pill shrink-0 border px-2 py-0.5 text-[10px] font-semibold"
+              style={{
+                borderColor: "var(--mss-cta)",
+                background: "var(--accent-soft)",
+                color: "var(--mss-cta)",
+              }}
+            >
+              Open ↗
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+});

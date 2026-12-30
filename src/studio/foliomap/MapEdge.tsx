@@ -15,6 +15,25 @@ import { useFolioMapActions } from "./MapActionsContext";
 export interface MapEdgeData extends Record<string, unknown> {
   parallelOffset?: number;
   edgeLabel?: string;
+  /** Loop-back edge (hub "Not done" → earlier beat): routed below the tracks. */
+  isLoopBack?: boolean;
+}
+
+/** Routes a loop-back edge down into the bottom return channel so it never
+ *  cuts across combo outcome cards between its source and target. */
+function buildLoopBackPath(
+  sourceX: number,
+  sourceY: number,
+  targetX: number,
+  targetY: number
+): { path: string; labelX: number; labelY: number } {
+  const sy = sourceY + 24;
+  const ty = targetY + 24;
+  const drop = Math.max(sy, ty) + 96;
+  const path = `M ${sourceX},${sy} C ${sourceX},${drop} ${targetX},${drop} ${targetX},${ty}`;
+  const labelX = (sourceX + targetX) / 2;
+  const labelY = (sy + ty + 6 * drop) / 8;
+  return { path, labelX, labelY };
 }
 
 function handleDir(pos: Position): number {
@@ -96,8 +115,10 @@ export const MapEdge = React.memo(function MapEdge({
   const dirSign = source < target ? 1 : -1;
   const effectiveOffset = rawOffset * dirSign;
 
-  const geom =
-    effectiveOffset === 0
+  const loopBack = edgeData.isLoopBack === true;
+  const geom = loopBack
+    ? buildLoopBackPath(sourceX, sourceY, targetX, targetY)
+    : effectiveOffset === 0
       ? (() => {
           const [path, labelX, labelY] = getBezierPath({
             sourceX,
@@ -132,8 +153,10 @@ export const MapEdge = React.memo(function MapEdge({
       ? "#e11d48"
       : selected || hovered
         ? "var(--mss-cta)"
-        : "var(--mss-ink-muted)";
-  const strokeWidth = selected || hovered ? 2.25 : 1.6;
+        : loopBack
+          ? "var(--mss-warning, #d97706)"
+          : "var(--mss-ink-muted)";
+  const strokeWidth = selected || hovered ? 2.25 : loopBack ? 1.8 : 1.6;
 
   return (
     <>
@@ -154,11 +177,13 @@ export const MapEdge = React.memo(function MapEdge({
           d={geom.path}
           fill="none"
           data-edge-id={id}
+          data-loop-back={loopBack ? "true" : undefined}
           className="mss-map-edge-path react-flow__edge-path"
           style={{
             stroke,
             strokeWidth,
-            strokeDasharray: isCutMode && hovered ? "6 4" : undefined,
+            strokeDasharray:
+              isCutMode && hovered ? "6 4" : loopBack ? "7 5" : undefined,
             transition: "stroke 120ms ease, stroke-width 120ms ease",
           }}
         />

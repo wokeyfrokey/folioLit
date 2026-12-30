@@ -14,9 +14,11 @@ import {
   countSpeakerUsage,
   emptyCharacterRegistry,
   normalizeCharacterName,
+  parseCharacterRegistry,
   removeCharacter,
   renameCharacter,
   replaceSpeakerInFile,
+  updateCharacter,
   type CharacterConstant,
 } from "@core/characters";
 import type {
@@ -75,6 +77,8 @@ import { projectCastPending, projectFolioMapsPending, projectThoughtFormulasPend
 import { formatGitHubSyncError } from "./studio/utils/github-error-copy";
 import {
   createEmptyFolioMap,
+  parseFolioMap,
+  renameQuestionRefInFolioMap,
   serializeFolioMap,
   type FolioMapDocument,
 } from "@core/foliomap";
@@ -290,6 +294,11 @@ function AppInner() {
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1024 : true
   );
+  /** Opt-in Focus / Declutter mode (Thought Connections): collapses the Left
+   *  Sidebar, Right Words & Categories panel and Bottom Live Mix Tester in one
+   *  click. Underlying open states are left untouched, so toggling Focus off
+   *  restores exactly the writer's previous panel layout. */
+  const [focusMode, setFocusMode] = useState(false);
   const [sheetSectionTitle, setSheetSectionTitle] = useState<string | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [desktopSimulatorOpen, setDesktopSimulatorOpen] = useState(false);
@@ -319,9 +328,21 @@ function AppInner() {
     }
   }, [isMobile, viewMode]);
 
-  const sidebarOpen = isCompact ? activeOverlay === "sidebar" : desktopSidebarOpen;
+  const sidebarOpen = focusMode
+    ? false
+    : isCompact
+      ? activeOverlay === "sidebar"
+      : desktopSidebarOpen;
   const setSidebarOpen = useCallback(
     (next: boolean | ((prev: boolean) => boolean)) => {
+      if (focusMode) {
+        // Any explicit sidebar interaction (TopBar Folders toggle, map focus
+        // jump, …) exits Focus mode and opens the sidebar.
+        setFocusMode(false);
+        if (isCompact) openOverlay("sidebar");
+        else setDesktopSidebarOpen(true);
+        return;
+      }
       if (isCompact) {
         const current = activeOverlay === "sidebar";
         const resolved = typeof next === "function" ? next(current) : next;
@@ -331,8 +352,21 @@ function AppInner() {
       }
       setDesktopSidebarOpen(next);
     },
-    [isCompact, activeOverlay, openOverlay, closeOverlay]
+    [focusMode, isCompact, activeOverlay, openOverlay, closeOverlay]
   );
+
+  // Focus mode belongs to the Thoughts workspace: leaving it restores the
+  // previous panel layout; on compact viewports it dismisses open sheets.
+  useEffect(() => {
+    if (focusMode && viewMode !== "formulas") {
+      setFocusMode(false);
+      return;
+    }
+    if (focusMode && isCompact) {
+      closeOverlay();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusMode, viewMode]);
 
   const simulatorOpen = isCompact
     ? activeOverlay === "simulator" && viewMode !== "formulas"
@@ -699,17 +733,38 @@ function AppInner() {
     },
     []
   );
+  const handleCastUpdate = useCallback(
+    (id: string, patch: { token_child_id?: string | null }) => {
+      const source = projectRef.current;
+      if (!source) return;
+      const prev = source.characterRegistry ?? emptyCharacterRegistry();
+      const next = updateCharacter(prev, id, patch);
+      setProject((p) => (p ? { ...p, characterRegistry: next } : p));
+    },
+    []
+  );
   /** Canonical `characters.foliocast` entries for Thought Connections' ASKED BY
    *  dropdown, the Live Pair Tester prompt pill, and speaker linting. */
   const castSpeakerOptions = useMemo<readonly CastSpeakerOption[]>(() => {
     const chars = project?.characterRegistry?.characters ?? [];
-    return chars.map((c) =>
-      c.color ? { name: c.name, color: c.color } : { name: c.name }
-    );
+    return chars.map((c) => {
+      const opt: CastSpeakerOption = { name: c.name };
+      if (c.color) opt.color = c.color;
+      opt.tokenChildId = c.token_child_id ?? null;
+      return opt;
+    });
   }, [project?.characterRegistry]);
   const castSpeakerNames = useMemo(
     () => castSpeakerOptions.map((c) => c.name),
     [castSpeakerOptions]
+  );
+  const castTokenEntries = useMemo(
+    () =>
+      (project?.characterRegistry?.characters ?? []).map((c) => ({
+        name: c.name,
+        token_child_id: c.token_child_id ?? null,
+      })),
+    [project?.characterRegistry]
   );
 
   const handleCastRename = useCallback(
@@ -837,6 +892,33 @@ function AppInner() {
         if (!p) return p;
         return { ...p, folioMaps: { ...(p.folioMaps ?? {}), [path]: next } };
       });
+    },
+    [recordMapSnapshot]
+  );
+
+  /** Question-id rename cascade: rewrite Week Flow references in every map. */
+  const handleQuestionIdRename = useCallback(
+    (oldQuestionId: string, newQuestionId: string) => {
+      const source = projectRef.current;
+      if (!source?.folioMaps || oldQuestionId === newQuestionId) return;
+      let touched = false;
+      const nextMaps: Record<string, FolioMapDocument> = {};
+      for (const [path, mapDoc] of Object.entries(source.folioMaps)) {
+        const next = renameQuestionRefInFolioMap(
+          mapDoc,
+          oldQuestionId,
+          newQuestionId
+        );
+        if (next !== mapDoc) {
+          touched = true;
+          recordMapSnapshot(path, mapDoc);
+          nextMaps[path] = next;
+        } else {
+          nextMaps[path] = mapDoc;
+        }
+      }
+      if (!touched) return;
+      setProject((p) => (p ? { ...p, folioMaps: nextMaps } : p));
     },
     [recordMapSnapshot]
   );
@@ -1109,12 +1191,38 @@ function AppInner() {
     return missing;
   }, [project?.files]);
 
+  /**
+   * Live local drafts: every visual edit re-emits the `.dialogue` view here, so
+   * Split mode and the `.dialogue` drawer always show the newest uncommitted
+   * text without touching GitHub.
+   */
+  const draftTexts = useMemo(() => {
+    if (!project) return {};
+    return collectDraftTexts(project, driverRegistry.getActiveDialect());
+  }, [project]);
+  /** Live `.dialogue` text keyed by normalized repo path (token-sync linter). */
+  const dialogueContentsByPath = useMemo(() => {
+    const map: Record<string, string> = {};
+    if (!project) return map;
+    for (const f of Object.values(project.files)) {
+      if (f.pendingDelete) continue;
+      const text = draftTexts[f.fileId] ?? f.baselineText;
+      if (typeof text === "string") {
+        const key = f.repoPath.replace(/\\/g, "/");
+        map[key] = text;
+      }
+    }
+    return map;
+  }, [project, draftTexts]);
+
   const thoughtFormulasQuestions = useMemo(() => {
     const doc = project?.thoughtFormulas;
     if (!doc) return [];
     const diags = lintThoughtFormulas(doc, mapKnownFiles, {
       dialoguePathsMissingStart,
       knownSpeakers: castSpeakerNames,
+      castEntries: castTokenEntries,
+      dialogueContentsByPath,
     });
     const warningsByQ = new Map<string, number>();
     for (const d of diags) {
@@ -1133,6 +1241,8 @@ function AppInner() {
     mapKnownFiles,
     dialoguePathsMissingStart,
     castSpeakerNames,
+    castTokenEntries,
+    dialogueContentsByPath,
   ]);
 
   const getDialogueFormulaRefs = useCallback(
@@ -1622,15 +1732,6 @@ function AppInner() {
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [project, publishOpen, featuresOpen, viewMode, handleActiveUndo, handleActiveRedo]);
 
-  /**
-   * Live local drafts: every visual edit re-emits the `.dialogue` view here, so
-   * Split mode and the `.dialogue` drawer always show the newest uncommitted
-   * text without touching GitHub.
-   */
-  const draftTexts = useMemo(() => {
-    if (!project) return {};
-    return collectDraftTexts(project, driverRegistry.getActiveDialect());
-  }, [project]);
   // Perf note: the whole-workspace passes below (CST diff index + dialect
   // lint) are O(all files). They MUST read the live project: warning chips and
   // change highlights feed the exact boxes the layout engine measures — any
@@ -1707,6 +1808,56 @@ function AppInner() {
               : undefined,
           };
         });
+        return;
+      }
+      // Workspace cast (`characters.foliocast`) parity revert: restore the
+      // synced registry from `characterRegistryBaseline`; a never-published
+      // cast file reverts to "no registry" (empty registries are not tracked).
+      if (fileId === "cast") {
+        const baseline = source?.characterRegistryBaseline;
+        if (baseline === undefined) {
+          if (!source?.characterRegistry) return;
+          setProject((p) => (p ? { ...p, characterRegistry: undefined } : p));
+          return;
+        }
+        const restored = parseCharacterRegistry(baseline);
+        setProject((p) => (p ? { ...p, characterRegistry: restored } : p));
+        return;
+      }
+      // Story map (`*.foliomap`) revert parity: restore the synced baseline
+      // map; a never-published map is removed (equivalent to discarding it).
+      if (fileId.startsWith("map:")) {
+        const mapPath = fileId.slice("map:".length);
+        const baseline = source?.folioMapsBaseline?.[mapPath];
+        clearMapHistory(mapPath);
+        if (baseline === undefined) {
+          if (!source?.folioMaps?.[mapPath]) return;
+          const survivors = Object.keys(source.folioMaps)
+            .filter((p) => p !== mapPath)
+            .sort();
+          setProject((prev) => {
+            if (!prev?.folioMaps?.[mapPath]) return prev;
+            const rest = { ...prev.folioMaps };
+            delete rest[mapPath];
+            return { ...prev, folioMaps: rest };
+          });
+          setActiveMapPathRaw((cur) =>
+            cur === null || cur === mapPath ? (survivors[0] ?? null) : cur
+          );
+          if (survivors.length === 0) {
+            setViewMode((prev) => (prev === "map" ? "diagram" : prev));
+          }
+          return;
+        }
+        const restored = parseFolioMap(baseline, mapPath);
+        setProject((prev) =>
+          prev
+            ? {
+                ...prev,
+                folioMaps: { ...(prev.folioMaps ?? {}), [mapPath]: restored },
+              }
+            : prev
+        );
         return;
       }
       const target = source?.files[fileId];
@@ -2416,6 +2567,7 @@ function AppInner() {
                   }}
                   onCastRename={handleCastRename}
                   onCastDelete={handleCastDelete}
+                  onCastUpdate={handleCastUpdate}
                   castUsage={handleCastUsage}
                   folioMaps={folioMapList.map((path) => ({
                     path,
@@ -2726,6 +2878,12 @@ function AppInner() {
                       doc={project.folioMaps[activeMapPath]}
                       knownFiles={mapKnownFiles}
                       knownFolders={mapKnownFolders}
+                      formulas={project.thoughtFormulas}
+                      castEntries={castTokenEntries}
+                      onOpenQuestion={(qId) => {
+                        setActiveQuestionId(qId);
+                        setViewMode("formulas");
+                      }}
                       onChange={handleMapChange}
                       onOpenScript={openScriptFromMap}
                       onFocusFolder={focusFolderFromMap}
@@ -2743,11 +2901,15 @@ function AppInner() {
                     knownDialoguePaths={mapKnownFiles}
                     dialoguePathsMissingStart={dialoguePathsMissingStart}
                     castSpeakers={castSpeakerOptions}
+                    dialogueContentsByPath={dialogueContentsByPath}
+                    focusMode={focusMode}
+                    onFocusModeChange={setFocusMode}
                     existingTresMeta={project.existingTresMeta}
                     parseError={project.thoughtFormulasParseError}
                     onResetParseError={handleResetCorruptFormulas}
                     onChange={handleFormulasChange}
                     onActiveQuestionIdChange={setActiveQuestionId}
+                    onQuestionIdRename={handleQuestionIdRename}
                     onCreateQuestion={handleCreateQuestion}
                     onOpenScript={openScriptFromMap}
                     onPlayDialogueBranch={handlePlayDialogueBranch}

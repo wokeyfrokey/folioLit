@@ -5,7 +5,7 @@
  * - Col 2: `DialogueBranchNode`
  * - Floating sidecar: `FormulaNoteNode`
  */
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Position, type NodeProps } from "@xyflow/react";
 import {
   AlertTriangle,
@@ -42,6 +42,8 @@ export interface ThoughtMixNodeData extends Record<string, unknown> {
   slotB: RecipeSlot | null;
   reply_summary: string;
   dialoguePath: string;
+  token_delta: number | null;
+  tokenChild: "gab" | "jas" | null;
 }
 
 export interface DialogueBranchNodeData extends Record<string, unknown> {
@@ -426,6 +428,145 @@ export const QuestionAnchorNode = React.memo(function QuestionAnchorNode({
 // Col 1: Thought Mix Card
 // ---------------------------------------------------------------------------
 
+/**
+ * Compact signed relationship-token input for one combo row. `null` (blank) =
+ * unscored; `0` = explicitly neutral; signed integer = delta inherited by the
+ * Question speaker's mapped StoryState child. Color-coded by sign.
+ */
+function TokenDeltaControl({
+  value,
+  child,
+  onChange,
+}: {
+  value: number | null;
+  child: "gab" | "jas" | null;
+  onChange: (next: number | null) => void;
+}) {
+  const toDraft = (v: number | null) =>
+    v === null || v === undefined ? "" : v > 0 ? `+${v}` : String(v);
+  const [draft, setDraft] = useState(() => toDraft(value));
+  useEffect(() => {
+    setDraft(toDraft(value));
+  }, [value]);
+
+  const sign =
+    value === null || value === undefined
+      ? "unscored"
+      : value > 0
+        ? "pos"
+        : value < 0
+          ? "neg"
+          : "zero";
+  const fg =
+    sign === "pos"
+      ? "#059669"
+      : sign === "neg"
+        ? "#e11d48"
+        : "var(--mss-ink-muted)";
+  const borderColor =
+    sign === "pos"
+      ? "#059669"
+      : sign === "neg"
+        ? "#e11d48"
+        : "var(--mss-border)";
+  const childLabel = child === "gab" ? "Gab" : child === "jas" ? "Jas" : null;
+  const showNoChild = sign !== "unscored" && sign !== "zero" && childLabel === null;
+
+  return (
+    <div
+      className="flex items-center gap-1.5"
+      data-testid="mss-formula-token-row"
+      data-token-sign={sign}
+    >
+      <span
+        className="shrink-0 text-[10px] font-semibold uppercase tracking-wide"
+        style={{ color: "var(--mss-ink-muted)" }}
+      >
+        Token
+      </span>
+      <input
+        type="text"
+        inputMode="numeric"
+        data-testid="mss-formula-token-input"
+        aria-label="Relationship token delta"
+        placeholder="—"
+        value={draft}
+        onChange={(e) => {
+          const raw = e.target.value;
+          setDraft(raw);
+          const clean = raw.trim();
+          if (clean === "") {
+            onChange(null);
+            return;
+          }
+          if (/^[+-]?\d+$/.test(clean)) {
+            const parsed = parseInt(clean, 10);
+            onChange(Object.is(parsed, -0) ? 0 : parsed);
+          }
+        }}
+        onBlur={() => {
+          const clean = draft.trim();
+          if (clean === "") {
+            onChange(null);
+          } else if (!/^[+-]?\d+$/.test(clean)) {
+            setDraft(toDraft(value));
+          } else {
+            setDraft(toDraft(parseInt(clean, 10)));
+          }
+        }}
+        onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={guardInputKeyDown}
+        className="nodrag nopan w-14 rounded-md border bg-transparent px-1.5 py-0.5 text-center text-[11px] font-semibold outline-none"
+        style={{
+          borderColor,
+          borderStyle: sign === "unscored" ? "dashed" : "solid",
+          color: sign === "unscored" ? "var(--mss-ink)" : fg,
+          background:
+            sign === "pos"
+              ? "color-mix(in srgb, #059669 10%, transparent)"
+              : sign === "neg"
+                ? "color-mix(in srgb, #e11d48 10%, transparent)"
+                : "transparent",
+        }}
+      />
+      {childLabel ? (
+        <span
+          data-testid="mss-formula-token-child"
+          className="mss-pill shrink-0 border px-1.5 py-0.5 text-[10px] font-semibold"
+          style={{
+            borderColor: "var(--mss-border)",
+            color: child === "gab" ? "#059669" : "#0284c7",
+          }}
+          title={`Token delta applies to ${childLabel} (from the Cast mapping)`}
+        >
+          {childLabel}
+        </span>
+      ) : showNoChild ? (
+        <span
+          data-testid="mss-formula-token-no-child"
+          className="mss-pill shrink-0 border px-1.5 py-0.5 text-[10px] font-semibold"
+          style={{
+            borderColor: "var(--mss-warning, #d97706)",
+            color: "var(--mss-warning, #d97706)",
+            background: "color-mix(in srgb, #d97706 12%, transparent)",
+          }}
+          title="Score won't apply yet — assign a Cast speaker mapped to 'gab' or 'jas'."
+        >
+          No child ID
+        </span>
+      ) : sign === "unscored" ? (
+        <span
+          data-testid="mss-formula-token-unscored"
+          className="text-[10px]"
+          style={{ color: "var(--mss-ink-muted)" }}
+        >
+          Unscored
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 export const ThoughtMixNode = React.memo(function ThoughtMixNode({
   data,
   selected,
@@ -440,6 +581,7 @@ export const ThoughtMixNode = React.memo(function ThoughtMixNode({
     sidebarDragActive,
     onUpdateMixSlot,
     onUpdateMixSummary,
+    onUpdateMixToken,
     onReorderMix,
     onAssignMixDialogue,
     onClearMixDialogue,
@@ -626,6 +768,12 @@ export const ThoughtMixNode = React.memo(function ThoughtMixNode({
             testId="mss-formula-slot-b"
           />
         </div>
+
+        <TokenDeltaControl
+          value={d.token_delta ?? null}
+          child={d.tokenChild ?? null}
+          onChange={(next) => onUpdateMixToken(d.rowId, next)}
+        />
 
         <input
           type="text"

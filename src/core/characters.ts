@@ -27,6 +27,59 @@ export interface CharacterConstant {
   portrait?: string;
   /** Optional writer bio / voice note — never emitted into scripts. */
   notes?: string;
+  /**
+   * Optional Godot `StoryState` token child this speaker feeds
+   * (`"gab"` / `"jas"`). `null`/omitted = not a token child (e.g. "Parent").
+   * Unrecognized stored strings are preserved verbatim so validation can warn
+   * instead of silently dropping writer data.
+   */
+  token_child_id?: string | null;
+}
+
+/** The only child ids the Godot `StoryState.add_tokens()` API understands. */
+export type TokenChildId = "gab" | "jas";
+
+/** True when `value` is one of the recognized StoryState token child ids. */
+export function isValidTokenChildId(value: unknown): value is TokenChildId {
+  return value === "gab" || value === "jas";
+}
+
+/**
+ * Normalizes a raw `token_child_id` value: trims strings, turns blank strings
+ * into `null`, and leaves `undefined` untouched (legacy files without the key).
+ */
+export function normalizeTokenChildIdValue(
+  raw: unknown
+): string | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed === "" ? null : trimmed;
+}
+
+/**
+ * Resolves which StoryState token child a Question's speaker feeds, strictly
+ * via the cast entry's explicit `token_child_id` mapping — never by guessing
+ * from the speaker's name. Unknown / unmapped / blank values resolve to null.
+ */
+export function resolveTokenChildId(
+  speaker: string | null | undefined,
+  castEntries:
+    | readonly Pick<CharacterConstant, "name" | "token_child_id">[]
+    | null
+    | undefined
+): TokenChildId | null {
+  if (typeof speaker !== "string" || !castEntries) return null;
+  const target = normalizeCharacterName(speaker).toLowerCase();
+  if (target === "") return null;
+  for (const entry of castEntries) {
+    if (normalizeCharacterName(entry.name).toLowerCase() !== target) continue;
+    return isValidTokenChildId(entry.token_child_id)
+      ? entry.token_child_id
+      : null;
+  }
+  return null;
 }
 
 export interface CharacterRegistryFile {
@@ -123,6 +176,11 @@ export function parseCharacterRegistry(
     if (typeof c.notes === "string" && c.notes !== "") {
       character.notes = c.notes;
     }
+    // token_child_id: normalize blank/whitespace → null; preserve unknown
+    // strings verbatim (validation warns instead of dropping writer data);
+    // legacy files without the key stay undefined.
+    const tokenChild = normalizeTokenChildIdValue(c.token_child_id);
+    if (tokenChild !== undefined) character.token_child_id = tokenChild;
     seenNames.add(key);
     seenIds.add(id);
     characters.push(character);
@@ -143,6 +201,9 @@ export function serializeCharacterRegistry(file: CharacterRegistryFile): string 
     if (c.color !== undefined) out.color = c.color;
     if (c.portrait !== undefined) out.portrait = c.portrait;
     if (c.notes !== undefined) out.notes = c.notes;
+    if (typeof c.token_child_id === "string" && c.token_child_id.trim() !== "") {
+      out.token_child_id = c.token_child_id.trim();
+    }
     return out;
   });
   return `${JSON.stringify(
@@ -171,7 +232,12 @@ export function characterNameTaken(
 export function addCharacter(
   file: CharacterRegistryFile,
   rawName: string,
-  options?: { color?: string; portrait?: string; notes?: string }
+  options?: {
+    color?: string;
+    portrait?: string;
+    notes?: string;
+    token_child_id?: string | null;
+  }
 ): AddCharacterResult {
   const name = normalizeCharacterName(rawName);
   if (name === "") return { ok: false, reason: "empty" };
@@ -183,6 +249,8 @@ export function addCharacter(
   if (options?.color !== undefined) character.color = options.color;
   if (options?.portrait !== undefined) character.portrait = options.portrait;
   if (options?.notes !== undefined) character.notes = options.notes;
+  const tokenChild = normalizeTokenChildIdValue(options?.token_child_id);
+  if (tokenChild !== undefined) character.token_child_id = tokenChild;
   return {
     ok: true,
     character,
@@ -221,7 +289,9 @@ export function removeCharacter(
 export function updateCharacter(
   file: CharacterRegistryFile,
   id: string,
-  patch: Partial<Pick<CharacterConstant, "color" | "portrait" | "notes">>
+  patch: Partial<
+    Pick<CharacterConstant, "color" | "portrait" | "notes" | "token_child_id">
+  >
 ): CharacterRegistryFile {
   return {
     ...file,
@@ -231,6 +301,9 @@ export function updateCharacter(
       if (patch.color !== undefined) next.color = patch.color;
       if (patch.portrait !== undefined) next.portrait = patch.portrait;
       if (patch.notes !== undefined) next.notes = patch.notes;
+      if (patch.token_child_id !== undefined) {
+        next.token_child_id = normalizeTokenChildIdValue(patch.token_child_id);
+      }
       return next;
     }),
   };

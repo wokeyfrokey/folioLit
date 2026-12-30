@@ -1,11 +1,12 @@
 /**
  * Bottom collapsible Live Mix Tester & Linter bar for Thought Connections.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
+  Copy,
   ExternalLink,
   FlaskConical,
   GitCompare,
@@ -13,15 +14,19 @@ import {
   Play,
   ShieldAlert,
 } from "lucide-react";
+import { resolveTokenChildId } from "@core/characters";
 import {
   evaluateThoughtPair,
   evaluateThoughtPairAcrossQuestions,
+  normalizeTokenDelta,
   type FormulaLintDiagnostic,
   type QuestionEntry,
   type RecipeSlot,
   type ThoughtFormulasDocument,
   type ThoughtItem,
+  type ThoughtRecipeRow,
 } from "@core/thought-formulas";
+import { useViewportMode } from "../hooks/useViewportMode";
 import { SlotPillPicker } from "./SlotPillPicker";
 
 export interface ThoughtSimulatorBarProps {
@@ -29,10 +34,16 @@ export interface ThoughtSimulatorBarProps {
   /** Optional full document: powers the inline Question switcher + the
    *  Compare-across-questions table (`evaluateThoughtPairAcrossQuestions`). */
   doc?: ThoughtFormulasDocument;
+  /** Cast entries (with `token_child_id`) used to resolve token badges. */
+  castEntries?: readonly { name: string; token_child_id?: string | null }[];
   onSelectQuestion?: (questionId: string) => void;
   /** Compare-row click: switch to that question and focus its winning recipe
    *  row (or the question anchor when unmatched). */
   onFocusQuestionRow?: (questionId: string, rowId: string | null) => void;
+  /** Forced collapsed (Focus / Declutter mode): renders just the header strip
+   *  without touching the local open preference, so toggling Focus off
+   *  restores the writer's previous drawer state. */
+  collapsed?: boolean;
   thoughts: readonly ThoughtItem[];
   diagnostics: readonly FormulaLintDiagnostic[];
   knownDialoguePaths: ReadonlySet<string>;
@@ -53,11 +64,61 @@ function shortBranchName(repoPath: string): string {
   return parts[parts.length - 1] || repoPath;
 }
 
+interface TokenBadge {
+  label: string;
+  kind: "pos" | "neg" | "zero" | "unscored";
+}
+
+/** Crisp token badge text: `Gab -3`, `Jas +1`, `0`, or `Unscored`. */
+function describeTokenBadge(
+  row: ThoughtRecipeRow | null | undefined,
+  speaker: string | null | undefined,
+  castEntries?: readonly { name: string; token_child_id?: string | null }[]
+): TokenBadge {
+  const delta = normalizeTokenDelta(row?.token_delta);
+  if (delta === null) return { label: "Unscored", kind: "unscored" };
+  if (delta === 0) return { label: "0", kind: "zero" };
+  const child = resolveTokenChildId(speaker ?? null, castEntries);
+  const childLabel = child === "gab" ? "Gab" : child === "jas" ? "Jas" : "No child";
+  return {
+    label: `${childLabel} ${delta > 0 ? `+${delta}` : delta}`,
+    kind: delta > 0 ? "pos" : "neg",
+  };
+}
+
+function tokenBadgeStyle(kind: TokenBadge["kind"]) {
+  if (kind === "pos") {
+    return {
+      background: "var(--mss-pill-pos-bg)",
+      color: "var(--mss-pill-pos-ink)",
+    };
+  }
+  if (kind === "neg") {
+    return {
+      background: "var(--mss-pill-neg-bg)",
+      color: "var(--mss-pill-neg-ink)",
+    };
+  }
+  if (kind === "zero") {
+    return {
+      background: "var(--mss-surface-elevated)",
+      color: "var(--mss-ink-muted)",
+    };
+  }
+  return {
+    background: "transparent",
+    color: "var(--mss-ink-muted)",
+    border: "1px dashed var(--mss-border)",
+  };
+}
+
 export function ThoughtSimulatorBar({
   question,
   doc,
+  castEntries,
   onSelectQuestion,
   onFocusQuestionRow,
+  collapsed = false,
   thoughts,
   diagnostics,
   knownDialoguePaths,
@@ -67,7 +128,11 @@ export function ThoughtSimulatorBar({
   onFocusRow,
   onOpenBenchmark,
 }: ThoughtSimulatorBarProps) {
-  const [open, setOpen] = useState(true);
+  const { isMediumDesktop } = useViewportMode();
+  // Smart default: on compact-desktop / landscape-tablet widths (1024–1366px)
+  // start collapsed so the canvas keeps full vertical height.
+  const [open, setOpen] = useState<boolean>(() => !isMediumDesktop);
+  const bodyOpen = open && !collapsed;
   const [tab, setTab] = useState<"tester" | "linter">("tester");
   // Sticky pairing: these live in component state and are NEVER cleared when
   // the active Question changes, so writers can flip questions and watch the
@@ -75,6 +140,31 @@ export function ThoughtSimulatorBar({
   const [leftSlot, setLeftSlot] = useState<RecipeSlot | null>(null);
   const [rightSlot, setRightSlot] = useState<RecipeSlot | null>(null);
   const [compareOpen, setCompareOpen] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+    },
+    []
+  );
+  const copyLintSnippet = (key: string, snippet: string) => {
+    try {
+      void navigator.clipboard?.writeText(snippet).catch(() => {});
+    } catch {
+      /* clipboard unavailable — feedback still confirms the snippet text */
+    }
+    setCopiedKey(key);
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+    }
+    copiedTimerRef.current = window.setTimeout(() => {
+      setCopiedKey(null);
+      copiedTimerRef.current = null;
+    }, 1600);
+  };
 
   const questionOptions = useMemo<readonly QuestionEntry[]>(
     () => doc?.questions ?? (question ? [question] : []),
@@ -232,22 +322,25 @@ export function ThoughtSimulatorBar({
           )}
         </div>
 
-        <button
-          type="button"
-          aria-label={open ? "Collapse bottom bar" : "Expand bottom bar"}
-          onClick={() => setOpen((v) => !v)}
-          className="rounded p-1 hover:opacity-75"
-          style={{ color: "var(--mss-ink-muted)" }}
-        >
-          {open ? (
-            <ChevronDown className="h-4 w-4" aria-hidden="true" />
-          ) : (
-            <ChevronUp className="h-4 w-4" aria-hidden="true" />
-          )}
-        </button>
+        {!collapsed && (
+          <button
+            type="button"
+            data-testid="mss-sim-collapse-toggle"
+            aria-label={open ? "Collapse bottom bar" : "Expand bottom bar"}
+            onClick={() => setOpen((v) => !v)}
+            className="rounded p-1 hover:opacity-75"
+            style={{ color: "var(--mss-ink-muted)" }}
+          >
+            {bodyOpen ? (
+              <ChevronDown className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <ChevronUp className="h-4 w-4" aria-hidden="true" />
+            )}
+          </button>
+        )}
       </div>
 
-      {open && tab === "tester" && (
+      {bodyOpen && tab === "tester" && (
         <div
           className="space-y-1.5 border-t px-3 py-2 text-xs"
           style={{ borderColor: "var(--mss-border)" }}
@@ -401,6 +494,24 @@ export function ThoughtSimulatorBar({
                     {evalResult.witness.rightValue}]
                   </code>
                 )}
+                {(() => {
+                  const badge = describeTokenBadge(
+                    evalResult.row,
+                    question?.asked_by,
+                    castEntries
+                  );
+                  return (
+                    <span
+                      data-testid="mss-sim-token-badge"
+                      data-token-kind={badge.kind}
+                      className="mss-pill px-2 py-0.5 text-[10px] font-bold"
+                      style={tokenBadgeStyle(badge.kind)}
+                      title="Relationship token delta for this combo (inherits the Question speaker's StoryState child)"
+                    >
+                      {badge.label}
+                    </span>
+                  );
+                })()}
                 <span
                   className="text-[10px] font-semibold uppercase tracking-wide"
                   style={{ color: "var(--mss-ink-muted)" }}
@@ -554,6 +665,9 @@ export function ThoughtSimulatorBar({
                           Result Tier
                         </th>
                         <th className="px-2 py-1 text-[9px] font-bold uppercase tracking-wide">
+                          Token
+                        </th>
+                        <th className="px-2 py-1 text-[9px] font-bold uppercase tracking-wide">
                           Player Reply Preview
                         </th>
                         <th className="px-2 py-1 text-[9px] font-bold uppercase tracking-wide">
@@ -568,6 +682,11 @@ export function ThoughtSimulatorBar({
                         const path = row ? row.dialoguePath.trim() : "";
                         const matched = Boolean(row);
                         const speaker = e.askedBy || "Any / Set in Script";
+                        const tokenBadge = describeTokenBadge(
+                          row,
+                          e.askedBy,
+                          castEntries
+                        );
                         return (
                           <tr
                             key={e.questionId}
@@ -626,6 +745,27 @@ export function ThoughtSimulatorBar({
                                   }}
                                 >
                                   No Match (null)
+                                </span>
+                              )}
+                            </td>
+                            <td
+                              className="whitespace-nowrap px-2 py-1"
+                              data-testid="mss-sim-compare-token"
+                            >
+                              {matched ? (
+                                <span
+                                  className="mss-pill px-1.5 py-0.5 text-[10px] font-bold"
+                                  data-token-kind={tokenBadge.kind}
+                                  style={tokenBadgeStyle(tokenBadge.kind)}
+                                >
+                                  {tokenBadge.label}
+                                </span>
+                              ) : (
+                                <span
+                                  className="text-[10px]"
+                                  style={{ color: "var(--mss-ink-muted)" }}
+                                >
+                                  —
                                 </span>
                               )}
                             </td>
@@ -722,7 +862,7 @@ export function ThoughtSimulatorBar({
         </div>
       )}
 
-      {open && tab === "linter" && (
+      {bodyOpen && tab === "linter" && (
         <div
           className="max-h-40 overflow-y-auto border-t px-3 py-2 text-[11px] space-y-2"
           style={{ borderColor: "var(--mss-border)" }}
@@ -755,27 +895,72 @@ export function ThoughtSimulatorBar({
                     >
                       {label} ({items.length})
                     </div>
-                    {items.map((diag, i) => (
-                      <button
-                        key={`${diag.code}-${diag.questionId ?? ""}-${diag.rowId ?? ""}-${i}`}
-                        type="button"
-                        onClick={() => onFocusIssue(diag)}
-                        className="flex w-full items-start gap-2 rounded-lg px-2 py-1 text-left hover:opacity-85"
-                        style={{ background: bg, color }}
-                      >
-                        <AlertTriangle
-                          className="mt-0.5 h-3 w-3 shrink-0"
-                          style={{ color }}
-                          aria-hidden="true"
-                        />
-                        <span className="min-w-0 flex-1">
-                          <span className="font-mono text-[10px] font-bold">
-                            {diag.code}
-                          </span>{" "}
-                          {diag.message}
-                        </span>
-                      </button>
-                    ))}
+                    {items.map((diag, i) => {
+                      const key = `${diag.code}-${diag.questionId ?? ""}-${diag.rowId ?? ""}-${i}`;
+                      return (
+                        <div key={key} className="space-y-1">
+                          <button
+                            type="button"
+                            onClick={() => onFocusIssue(diag)}
+                            className="flex w-full items-start gap-2 rounded-lg px-2 py-1 text-left hover:opacity-85"
+                            style={{ background: bg, color }}
+                          >
+                            <AlertTriangle
+                              className="mt-0.5 h-3 w-3 shrink-0"
+                              style={{ color }}
+                              aria-hidden="true"
+                            />
+                            <span className="min-w-0 flex-1">
+                              <span className="font-mono text-[10px] font-bold">
+                                {diag.code}
+                              </span>{" "}
+                              {diag.message}
+                            </span>
+                          </button>
+                          {diag.copySnippet && (
+                            <div
+                              className="flex flex-wrap items-center gap-1.5 rounded-lg border px-2 py-1"
+                              style={{
+                                borderColor: "var(--mss-border)",
+                                background: "var(--mss-surface-elevated)",
+                              }}
+                            >
+                              <code
+                                data-testid="mss-lint-snippet"
+                                className="min-w-0 flex-1 truncate font-mono text-[10px]"
+                                style={{ color: "var(--mss-ink)" }}
+                                title={diag.copySnippet}
+                              >
+                                {diag.copySnippet}
+                              </code>
+                              <button
+                                type="button"
+                                data-testid="mss-lint-copy-snippet"
+                                onClick={() =>
+                                  copyLintSnippet(key, diag.copySnippet!)
+                                }
+                                className="mss-pill inline-flex shrink-0 items-center gap-1 border px-2 py-0.5 text-[10px] font-semibold"
+                                style={{
+                                  borderColor: "var(--mss-cta)",
+                                  color: "var(--mss-cta)",
+                                }}
+                              >
+                                <Copy className="h-3 w-3" aria-hidden="true" />
+                                {copiedKey === key ? "Copied" : "Copy snippet"}
+                              </button>
+                              {diag.placementHint && (
+                                <span
+                                  className="w-full text-[10px]"
+                                  style={{ color: "var(--mss-ink-muted)" }}
+                                >
+                                  {diag.placementHint}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )
               )}

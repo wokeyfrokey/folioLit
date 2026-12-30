@@ -11,7 +11,7 @@
  *   - Priority `↑ / ↓` steppers (`44×44px`) & delete button
  *   - Linked `.dialogue` pill + `+ Link .dialogue` / `Change` + `Open ↗` teleport
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowDown,
@@ -55,6 +55,9 @@ export interface ThoughtMobileStackViewProps {
   onAddMix: () => void;
   onUpdateMixSlot: (rowId: string, which: "slotA" | "slotB", value: RecipeSlot | null) => void;
   onUpdateMixSummary: (rowId: string, summary: string) => void;
+  onUpdateMixToken?: (rowId: string, value: number | null) => void;
+  /** Resolved StoryState token child for the active Question's speaker. */
+  tokenChild?: "gab" | "jas" | null;
   onReorderMix: (rowId: string, direction: "up" | "down") => void;
   onDeleteMix: (rowId: string) => void;
   onOpenBranchPicker: (rowId: string) => void;
@@ -103,6 +106,93 @@ function shortFileName(repoPath: string): string {
   return parts[parts.length - 1] || repoPath;
 }
 
+/** Compact signed token delta editor for the mobile recipe card. */
+function MobileTokenInput({
+  value,
+  child,
+  onChange,
+}: {
+  value: number | null;
+  child: "gab" | "jas" | null;
+  onChange?: (next: number | null) => void;
+}) {
+  const toDraft = (v: number | null) =>
+    v === null || v === undefined ? "" : v > 0 ? `+${v}` : String(v);
+  const [draft, setDraft] = useState(() => toDraft(value));
+  useEffect(() => {
+    setDraft(toDraft(value));
+  }, [value]);
+  const sign =
+    value === null || value === undefined
+      ? "unscored"
+      : value > 0
+        ? "pos"
+        : value < 0
+          ? "neg"
+          : "zero";
+  const fg = sign === "pos" ? "#059669" : sign === "neg" ? "#e11d48" : "var(--mss-ink-muted)";
+  const childLabel = child === "gab" ? "Gab" : child === "jas" ? "Jas" : null;
+  return (
+    <div className="flex items-center gap-2" data-testid="mss-mobile-token-row">
+      <span
+        className="text-[10px] font-semibold uppercase tracking-wide"
+        style={{ color: "var(--mss-ink-muted)" }}
+      >
+        Token
+      </span>
+      <input
+        type="text"
+        inputMode="numeric"
+        data-testid="mss-formula-token-input"
+        aria-label="Relationship token delta"
+        placeholder="—"
+        value={draft}
+        onChange={(e) => {
+          const raw = e.target.value;
+          setDraft(raw);
+          if (!onChange) return;
+          const clean = raw.trim();
+          if (clean === "") onChange(null);
+          else if (/^[+-]?\d+$/.test(clean)) onChange(parseInt(clean, 10));
+        }}
+        onBlur={() => {
+          if (!onChange) return;
+          const clean = draft.trim();
+          if (clean === "") onChange(null);
+          else if (!/^[+-]?\d+$/.test(clean)) setDraft(toDraft(value));
+        }}
+        className="min-h-[40px] w-20 rounded-lg border bg-transparent px-2 text-center text-sm font-semibold outline-none"
+        style={{
+          borderColor: sign === "neg" ? "#e11d48" : sign === "pos" ? "#059669" : "var(--mss-border)",
+          borderStyle: sign === "unscored" ? "dashed" : "solid",
+          color: sign === "unscored" ? "var(--mss-ink)" : fg,
+        }}
+      />
+      {sign === "unscored" ? (
+        <span className="text-[11px]" style={{ color: "var(--mss-ink-muted)" }}>
+          Unscored
+        </span>
+      ) : childLabel ? (
+        <span
+          data-testid="mss-formula-token-child"
+          className="mss-pill border px-2 py-0.5 text-[11px] font-semibold"
+          style={{ borderColor: "var(--mss-border)", color: child === "gab" ? "#059669" : "#0284c7" }}
+        >
+          {childLabel}
+        </span>
+      ) : sign !== "zero" ? (
+        <span
+          data-testid="mss-formula-token-no-child"
+          className="mss-pill border px-2 py-0.5 text-[11px] font-semibold"
+          style={{ borderColor: "#d97706", color: "#d97706" }}
+        >
+          No child ID
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 export function ThoughtMobileStackView({
   question,
   thoughts,
@@ -116,6 +206,8 @@ export function ThoughtMobileStackView({
   onAddMix,
   onUpdateMixSlot,
   onUpdateMixSummary,
+  onUpdateMixToken,
+  tokenChild = null,
   onReorderMix,
   onDeleteMix,
   onOpenBranchPicker,
@@ -525,6 +617,16 @@ export function ThoughtMobileStackView({
                       onChange={(e) => onUpdateMixSummary(row.id, e.target.value)}
                       className="min-h-[42px] w-full rounded-lg border bg-transparent px-2.5 py-1.5 text-sm outline-none focus:border-[var(--mss-cta)]"
                       style={{ borderColor: "var(--mss-border)" }}
+                    />
+
+                    <MobileTokenInput
+                      value={typeof row.token_delta === "number" ? row.token_delta : null}
+                      child={tokenChild}
+                      onChange={
+                        onUpdateMixToken
+                          ? (next) => onUpdateMixToken(row.id, next)
+                          : undefined
+                      }
                     />
 
                     {/* Dialogue branch row */}

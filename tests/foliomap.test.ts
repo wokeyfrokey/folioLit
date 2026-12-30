@@ -5,16 +5,27 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  computeWeekFlowArrangement,
+  computeWeekFlowGates,
   createEmptyFolioMap,
   dropRefsInFolioMap,
   findMissingFolioMapRefs,
   isFolioMapPath,
   nextFolioMapId,
   parseFolioMap,
+  projectWeekFlowQuestion,
+  renameQuestionRefInFolioMap,
   renameRefInFolioMap,
   serializeFolioMap,
   type FolioMapDocument,
+  type FolioMapNode,
 } from "@core/foliomap";
+import {
+  DEFAULT_FORMULA_EXPORT_SETTINGS,
+  createEmptyQuestionCanvas,
+  type QuestionEntry,
+  type ThoughtFormulasDocument,
+} from "@core/thought-formulas";
 import { parseDialogueFile } from "@drivers/dialects/godot-nathan-hoad/cst-parser";
 import { emitDialogueFile } from "@drivers/dialects/godot-nathan-hoad/cst-emitter";
 
@@ -225,8 +236,9 @@ describe("foliomap core", () => {
     expect(isFolioMapPath("A\\B\\MAP.FOLIOMAP")).toBe(true);
     expect(isFolioMapPath("intro.dialogue")).toBe(false);
     const empty = createEmptyFolioMap();
+    expect(empty.mode).toBe("week_flow");
     expect(serializeFolioMap(empty)).toBe(
-      '{\n  "version": 1,\n  "title": "Story Map",\n  "nodes": [],\n  "edges": []\n}\n'
+      '{\n  "version": 1,\n  "title": "Story Map",\n  "mode": "week_flow",\n  "nodes": [],\n  "edges": []\n}\n'
     );
   });
 
@@ -252,5 +264,378 @@ Jas: hello there
     const json = serializeFolioMap(DOC);
     expect(parseFolioMap(json).nodes).toHaveLength(3);
     expect(emitDialogueFile(parseDialogueFile(input))).toBe(source);
+  });
+});
+
+function wfQuestion(
+  questionId: string,
+  askedBy: string | null,
+  rows: Array<{ id: string; a: string; b: string | null; delta?: number | null; path?: string }>
+): QuestionEntry {
+  return {
+    question_id: questionId,
+    question_name: questionId.toUpperCase(),
+    question_text: "",
+    asked_by: askedBy,
+    combinations: rows.map((r) => ({
+      id: r.id,
+      slotA: { kind: "thought", value: r.a },
+      slotB: r.b ? { kind: "thought", value: r.b } : null,
+      reply_summary: `${r.a}+${r.b}`,
+      dialoguePath: r.path ?? "",
+      ...(r.delta !== undefined ? { token_delta: r.delta } : {}),
+    })),
+    canvas: createEmptyQuestionCanvas(),
+  };
+}
+
+function wfDoc(questions: QuestionEntry[]): ThoughtFormulasDocument {
+  return {
+    schema_version: 1,
+    export_settings: { ...DEFAULT_FORMULA_EXPORT_SETTINGS },
+    canonical_tags: [],
+    thoughts: [
+      { thought_id: "psp", thought_name: "Console", tags: [] },
+      { thought_id: "tired", thought_name: "Tired", tags: [] },
+      { thought_id: "mom", thought_name: "Mom", tags: [] },
+    ],
+    questions,
+  };
+}
+
+const CAST = [
+  { name: "Gabriel", token_child_id: "gab" as const },
+  { name: "Jasmine", token_child_id: "jas" as const },
+  { name: "Dad", token_child_id: null },
+];
+
+function wfNode(
+  id: string,
+  type: FolioMapNode["type"],
+  data: FolioMapNode["data"],
+  x = 0
+): FolioMapNode {
+  return { id, type, position: { x, y: 0 }, data };
+}
+
+describe("Week Flow Map schema, live projections & gate math", () => {
+  it("WF-01: legacy .foliomap without mode parses as legacy (mode undefined) and serializes byte-stably", () => {
+    const legacyJson =
+      '{\n  "version": 1,\n  "title": "Legacy",\n  "nodes": [\n    {\n      "id": "node_note_1",\n      "type": "note",\n      "position": {\n        "x": 10,\n        "y": 20\n      },\n      "data": {\n        "text": "hi"\n      }\n    }\n  ],\n  "edges": []\n}\n';
+    const parsed = parseFolioMap(legacyJson, "legacy.foliomap");
+    expect(parsed.mode).toBeUndefined();
+    expect(parsed.title).toBe("Legacy");
+    expect(serializeFolioMap(parsed)).toBe(legacyJson);
+
+    // Agnostic mode is written only in memory — serialization omits `mode`
+    // so switching back to agnostic keeps pre-Week-Flow JSON stable.
+    const agnostic = parseFolioMap(legacyJson);
+    agnostic.mode = "agnostic";
+    expect(serializeFolioMap(agnostic)).toBe(legacyJson);
+    // Explicit legacy agnostic mode also round-trips without being dropped.
+    const explicit = parseFolioMap(
+      JSON.stringify({
+        version: 1,
+        title: "Explicit",
+        mode: "agnostic",
+        nodes: [],
+        edges: [],
+      })
+    );
+    expect(explicit.mode).toBe("agnostic");
+    expect(serializeFolioMap(explicit)).not.toContain('"mode"');
+  });
+
+  it("WF-08: corrupt/empty .foliomap parse recovery stays legacy agnostic while new maps default to week_flow", () => {
+    for (const raw of ["", "   ", "{not-json", "[]", "null"]) {
+      const fallback = parseFolioMap(raw, "Recovered");
+      expect(fallback.mode).toBeUndefined();
+      expect(fallback.title).toBe("Recovered");
+      expect(fallback.nodes).toEqual([]);
+      expect(fallback.edges).toEqual([]);
+      expect(serializeFolioMap(fallback)).toBe(
+        '{\n  "version": 1,\n  "title": "Recovered",\n  "nodes": [],\n  "edges": []\n}\n'
+      );
+    }
+    // A brand-new map created for + New Map still defaults to Week Flow.
+    expect(createEmptyFolioMap("Fresh").mode).toBe("week_flow");
+  });
+
+  it("WF-02: Week Flow node types + loop-back edges round-trip deterministically and tolerate junk", () => {
+    const doc: FolioMapDocument = {
+      version: 1,
+      title: "Week 1 Flow",
+      mode: "week_flow",
+      nodes: [
+        wfNode("n_gate", "milestone", { label: "Gab Done", gate: "gab" }),
+        wfNode("n_start", "milestone", { label: "Week Start" }),
+        wfNode("n_hub", "hub", { label: "Not done" }),
+        wfNode("n_beat", "questionBeat", { questionId: "q1", collapsed: true }),
+        wfNode("n_combo", "comboOutcome", { questionId: "q1", rowId: "mix_1" }),
+      ],
+      edges: [
+        {
+          id: "edge_1",
+          source: "n_beat",
+          target: "n_gate",
+          isLoopBack: true,
+          role: "loop_back",
+          label: "retry",
+        },
+      ],
+    };
+    const parsed = parseFolioMap(serializeFolioMap(doc));
+    expect(parsed).toEqual(doc);
+    expect(serializeFolioMap(parsed)).toBe(serializeFolioMap(doc));
+
+    // Blank questionBeat ids / missing rowIds are dropped; siblings survive;
+    // unknown gate strings degrade to a plain milestone label.
+    const junky = parseFolioMap(
+      JSON.stringify({
+        version: 1,
+        title: "Junk",
+        mode: "week_flow",
+        nodes: [
+          { id: "a", type: "questionBeat", position: { x: 0, y: 0 }, data: { questionId: "  " } },
+          { id: "b", type: "comboOutcome", position: { x: 0, y: 0 }, data: { questionId: "q1" } },
+          { id: "c", type: "milestone", position: { x: 0, y: 0 }, data: { label: "Odd", gate: "bogus" } },
+          { id: "d", type: "hub", position: { x: 0, y: 0 }, data: {} },
+          { id: "e", type: "questionBeat", position: { x: 0, y: 0 }, data: { questionId: " q2 " } },
+        ],
+        edges: [],
+      })
+    );
+    expect(junky.nodes.map((n) => n.id)).toEqual(["c", "d", "e"]);
+    expect((junky.nodes[0]!.data as { gate?: string }).gate).toBeUndefined();
+    expect(junky.nodes[1]!.data).toEqual({ label: "Hub" });
+    expect(junky.nodes[2]!.data).toEqual({ questionId: "q2" });
+  });
+
+  it("WF-03: live question projection resolves child strictly via cast mapping and computes min/max + incomplete flags", () => {
+    const formulas = wfDoc([
+      wfQuestion("q_gab", "Gabriel", [
+        { id: "r1", a: "psp", b: "tired", delta: -2 },
+        { id: "r2", a: "psp", b: "mom", delta: 1 },
+        { id: "r3", a: "tired", b: "mom" }, // unscored
+        { id: "r_draft", a: "mom", b: null, delta: 5 }, // draft ignored
+      ]),
+      wfQuestion("q_mapped", "Dad", [
+        { id: "r1", a: "psp", b: "tired", delta: 4 },
+      ]),
+      wfQuestion("q_none", null, [
+        { id: "r1", a: "psp", b: "tired", delta: 3 },
+      ]),
+    ]);
+
+    const gab = projectWeekFlowQuestion(formulas, "q_gab", CAST);
+    expect(gab.exists).toBe(true);
+    expect(gab.child).toBe("gab");
+    expect(gab.rows.map((r) => r.rowId)).toEqual(["r1", "r2", "r3"]);
+    expect(gab.unscoredRowIds).toEqual(["r3"]);
+    expect(gab.range).toEqual({ min: -2, max: 1 });
+    expect(gab.incomplete).toBe(true);
+
+    // Internal cast name is never guessed — unmapped returns null child.
+    expect(projectWeekFlowQuestion(formulas, "q_mapped", CAST).child).toBeNull();
+    expect(projectWeekFlowQuestion(formulas, "q_none", CAST).child).toBeNull();
+    // No cast supplied at all → still null (strictly explicit).
+    expect(projectWeekFlowQuestion(formulas, "q_gab", []).child).toBeNull();
+
+    // Missing question degrades gracefully.
+    const missing = projectWeekFlowQuestion(formulas, "does_not_exist", CAST);
+    expect(missing.exists).toBe(false);
+    expect(missing.questionName).toBe("Missing Question");
+    expect(missing.rows).toEqual([]);
+    expect(missing.range).toBeNull();
+    expect(missing.incomplete).toBe(true);
+
+    // Live projection picks up an edited delta without mutating the document.
+    const updated = wfDoc([
+      wfQuestion("q_gab", "Gabriel", [
+        { id: "r1", a: "psp", b: "tired", delta: -4 },
+        { id: "r2", a: "psp", b: "mom", delta: 2 },
+      ]),
+    ]);
+    expect(projectWeekFlowQuestion(updated, "q_gab", CAST).range).toEqual({
+      min: -4,
+      max: 2,
+    });
+  });
+
+  it("WF-04: cyclic gate math terminates, excludes loop-back/hub edges, sums per-beat ranges and separates gab/jas", () => {
+    const formulas = wfDoc([
+      // per-beat range: min -2, max +1
+      wfQuestion("q1", "Gabriel", [
+        { id: "r1", a: "psp", b: "tired", delta: -2 },
+        { id: "r2", a: "psp", b: "mom", delta: 1 },
+      ]),
+      // per-beat range: min +1, max +3
+      wfQuestion("q2", "Gabriel", [
+        { id: "r1", a: "psp", b: "tired", delta: 1 },
+        { id: "r2", a: "psp", b: "mom", delta: 3 },
+      ]),
+      wfQuestion("q_jas", "Jasmine", [
+        { id: "r1", a: "psp", b: "tired", delta: -1 },
+      ]),
+    ]);
+    const map: FolioMapDocument = {
+      version: 1,
+      title: "Week",
+      mode: "week_flow",
+      nodes: [
+        wfNode("start", "milestone", { label: "Week Start" }),
+        wfNode("g1", "questionBeat", { questionId: "q1" }),
+        wfNode("g2", "questionBeat", { questionId: "q2" }),
+        wfNode("j1", "questionBeat", { questionId: "q_jas" }),
+        wfNode("gabDone", "milestone", { label: "Gab Done", gate: "gab" }),
+        wfNode("jasDone", "milestone", { label: "Jas Done", gate: "jas" }),
+        wfNode("weekDone", "milestone", { label: "Week Done", gate: "week" }),
+        wfNode("notDone", "hub", { label: "Not done" }),
+      ],
+      edges: [
+        { id: "e1", source: "start", target: "g1" },
+        { id: "e2", source: "g1", target: "g2" },
+        { id: "e3", source: "g2", target: "gabDone" },
+        // loop: Gab Done → Not done → Gab 1 (hub outgoing edges are loop-backs)
+        { id: "e4", source: "gabDone", target: "notDone" },
+        { id: "e5", source: "notDone", target: "g1" },
+        { id: "e6", source: "start", target: "j1" },
+        { id: "e7", source: "j1", target: "jasDone" },
+        { id: "e8", source: "gabDone", target: "weekDone" },
+        { id: "e9", source: "jasDone", target: "weekDone" },
+        // Explicit loop-back tag must also be ignored by reachability.
+        { id: "e10", source: "g1", target: "gabDone", isLoopBack: true, role: "loop_back" },
+      ],
+    };
+    const rollups = computeWeekFlowGates(map, formulas, CAST);
+    const gabDone = rollups.gabDone!;
+    expect(gabDone.gate).toBe("gab");
+    expect(gabDone.beatIds.sort()).toEqual(["g1", "g2"]);
+    expect(gabDone.gab.min).toBe(-2 + 1); // (-2) + (+1)
+    expect(gabDone.gab.max).toBe(1 + 3); // (+1) + (+3)
+    expect(gabDone.gab.beatIds.sort()).toEqual(["g1", "g2"]);
+    expect(gabDone.jas.min).toBe(0);
+    expect(gabDone.jas.max).toBe(0);
+    expect(gabDone.incomplete).toBe(false);
+
+    // Explicit loop-back g1→gabDone does not add g1 twice, and Week Done
+    // keeps separate Gab and Jas rollups (diamond paths dedupe beats).
+    const weekDone = rollups.weekDone!;
+    expect(weekDone.gate).toBe("week");
+    expect(weekDone.gab.min).toBe(-1);
+    expect(weekDone.gab.max).toBe(4);
+    expect(weekDone.jas.min).toBe(-1);
+    expect(weekDone.jas.max).toBe(-1);
+    expect(weekDone.beatIds.filter((b) => b === "g1")).toHaveLength(1);
+    expect(weekDone.incomplete).toBe(false);
+    // Plain structural anchors never produce rollups.
+    expect(rollups.start).toBeUndefined();
+  });
+
+  it("WF-05: gate math flags incomplete gates for unscored rows, unmapped speakers and missing questions without dropping scored rows", () => {
+    const formulas = wfDoc([
+      wfQuestion("q_partial", "Gabriel", [
+        { id: "r1", a: "psp", b: "tired", delta: 2 },
+        { id: "r2", a: "psp", b: "mom" }, // unscored
+      ]),
+      wfQuestion("q_unmapped", "Dad", [
+        { id: "r1", a: "psp", b: "tired", delta: 5 },
+      ]),
+      wfQuestion("q_allnull", "Gabriel", [
+        { id: "r1", a: "psp", b: "tired" },
+      ]),
+    ]);
+    const map: FolioMapDocument = {
+      version: 1,
+      title: "Incomplete",
+      mode: "week_flow",
+      nodes: [
+        wfNode("p", "questionBeat", { questionId: "q_partial" }),
+        wfNode("u", "questionBeat", { questionId: "q_unmapped" }),
+        wfNode("z", "questionBeat", { questionId: "q_allnull" }),
+        wfNode("m", "questionBeat", { questionId: "q_missing" }),
+        wfNode("gate", "milestone", { label: "Gab Done", gate: "gab" }),
+      ],
+      edges: [
+        { id: "e1", source: "p", target: "gate" },
+        { id: "e2", source: "u", target: "gate" },
+        { id: "e3", source: "z", target: "gate" },
+        { id: "e4", source: "m", target: "gate" },
+      ],
+    };
+    const gate = computeWeekFlowGates(map, formulas, CAST).gate!;
+    expect(gate.incomplete).toBe(true);
+    // Scored row 2 is still summed; null row excluded; unmapped excluded.
+    expect(gate.gab.min).toBe(2);
+    expect(gate.gab.max).toBe(2);
+    expect(gate.gab.beatIds).toEqual(["p"]);
+    const reasons = gate.issues.map((i) => i.reason).sort();
+    expect(reasons).toContain("unscored_row");
+    expect(reasons).toContain("unmapped_speaker");
+    expect(reasons).toContain("missing_question");
+    // Incomplete gates still terminate deterministically when recomputed.
+    expect(computeWeekFlowGates(map, formulas, CAST).gate!.issues).toHaveLength(
+      gate.issues.length
+    );
+  });
+
+  it("WF-06: track-aware arrangement is deterministic and keeps combo outcomes right of their beat in lane bands", () => {
+    const formulas = wfDoc([
+      wfQuestion("q1", "Gabriel", [{ id: "r1", a: "psp", b: "tired", delta: 1 }]),
+      wfQuestion("q2", "Jasmine", [{ id: "r1", a: "psp", b: "tired", delta: -1 }]),
+    ]);
+    const map: FolioMapDocument = {
+      version: 1,
+      title: "Layout",
+      mode: "week_flow",
+      nodes: [
+        wfNode("start", "milestone", { label: "Week Start" }),
+        wfNode("b1", "questionBeat", { questionId: "q1" }),
+        wfNode("c1", "comboOutcome", { questionId: "q1", rowId: "r1" }),
+        wfNode("b2", "questionBeat", { questionId: "q2" }),
+        wfNode("done", "milestone", { label: "Week Done", gate: "week" }),
+      ],
+      edges: [
+        { id: "e1", source: "start", target: "b1" },
+        { id: "e2", source: "b1", target: "c1" },
+        { id: "e3", source: "b1", target: "b2" },
+        { id: "e4", source: "b2", target: "done" },
+      ],
+    };
+    const a = computeWeekFlowArrangement(map, formulas, CAST);
+    const b = computeWeekFlowArrangement(map, formulas, CAST);
+    expect(a).toEqual(b);
+    expect(a.c1!.x).toBeGreaterThan(a.b1!.x);
+    expect(a.b2!.y).toBeGreaterThan(a.b1!.y);
+    expect(a.start!.y).toBeLessThan(a.b1!.y);
+    // Every node receives a position.
+    for (const n of map.nodes) expect(a[n.id]).toBeDefined();
+  });
+
+  it("WF-07: question-id rename cascade rewrites beats + combo outcomes only", () => {
+    const doc: FolioMapDocument = {
+      version: 1,
+      title: "Rename",
+      mode: "week_flow",
+      nodes: [
+        wfNode("b1", "questionBeat", { questionId: "old_q" }),
+        wfNode("c1", "comboOutcome", { questionId: "old_q", rowId: "r1" }),
+        wfNode("n1", "note", { text: "keep" }),
+        wfNode("h1", "hub", { label: "Not done" }),
+      ],
+      edges: [],
+    };
+    const next = renameQuestionRefInFolioMap(doc, "old_q", "new_q");
+    expect(next).not.toBe(doc);
+    expect((next.nodes[0]!.data as { questionId: string }).questionId).toBe("new_q");
+    expect((next.nodes[1]!.data as { questionId: string }).questionId).toBe("new_q");
+    expect(next.nodes[2]).toBe(doc.nodes[2]);
+    expect(next.nodes[3]).toBe(doc.nodes[3]);
+    // No matches / blank input → same document object.
+    expect(renameQuestionRefInFolioMap(doc, "nope", "new_q")).toBe(doc);
+    expect(renameQuestionRefInFolioMap(doc, "old_q", "   ")).toBe(doc);
+    expect(renameQuestionRefInFolioMap(doc, "old_q", "old_q")).toBe(doc);
+    // Deleting a question is intentionally NOT rewritten by the rename helper.
+    expect(next.nodes.length).toBe(4);
   });
 });

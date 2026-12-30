@@ -22,6 +22,8 @@ export interface CastSpeakerOption {
   name: string;
   /** Optional accent hex from the cast registry (rendered as a dot). */
   color?: string;
+  /** Optional StoryState token child mapping (`"gab"` / `"jas"` / null). */
+  tokenChildId?: string | null;
 }
 
 export interface FormulaActions {
@@ -46,6 +48,8 @@ export interface FormulaActions {
   }) => void;
   onUpdateMixSlot: (rowId: string, which: "slotA" | "slotB", value: RecipeSlot | null) => void;
   onUpdateMixSummary: (rowId: string, summary: string) => void;
+  /** Persist a combo row's signed relationship token delta (`null` = unscored). */
+  onUpdateMixToken: (rowId: string, value: number | null) => void;
   onReorderMix: (rowId: string, direction: "up" | "down") => void;
   onAssignMixDialogue: (rowId: string, dialoguePath: string) => void;
   onClearMixDialogue: (rowId: string) => void;
@@ -71,6 +75,7 @@ const NOOP: FormulaActions = {
   onUpdateQuestion: () => {},
   onUpdateMixSlot: () => {},
   onUpdateMixSummary: () => {},
+  onUpdateMixToken: () => {},
   onReorderMix: () => {},
   onAssignMixDialogue: () => {},
   onClearMixDialogue: () => {},

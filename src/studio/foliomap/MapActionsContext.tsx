@@ -18,6 +18,10 @@ export interface FolioMapActions {
   onCutEdge: (edgeId: string) => void;
   /** Open the inline edge label editor for an edge. */
   onEditEdgeLabel: (edgeId: string, currentLabel: string) => void;
+  /** Week Flow: teleport from a `questionBeat` / `comboOutcome` into Thought Connections. */
+  onOpenQuestion: (questionId: string) => void;
+  /** Week Flow: collapse/expand a `questionBeat`'s combo outcome cards. */
+  onToggleBeatCollapse: (nodeId: string) => void;
   /** True while the dedicated Cut Connection tool is active. */
   isCutMode: boolean;
 }
@@ -28,6 +32,8 @@ const NOOP: FolioMapActions = {
   onFocusFolder: () => {},
   onCutEdge: () => {},
   onEditEdgeLabel: () => {},
+  onOpenQuestion: () => {},
+  onToggleBeatCollapse: () => {},
   isCutMode: false,
 };
 

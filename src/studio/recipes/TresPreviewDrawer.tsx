@@ -40,7 +40,11 @@ function downloadText(filename: string, content: string, mime = "text/plain;char
 const SETTING_FIELDS: Array<{
   key: Exclude<
     keyof FormulaExportSettings,
-    "emitAvailableThoughts" | "emit_question_speaker" | "question_speaker_property"
+    | "emitAvailableThoughts"
+    | "emit_question_speaker"
+    | "question_speaker_property"
+    | "emit_relationship_tokens"
+    | "relationship_token_property"
   >;
   label: string;
 }> = [
@@ -492,6 +496,70 @@ export function TresPreviewDrawer({
                   >
                     GDScript identifier; blank or invalid falls back to{" "}
                     <code>speaker</code>. Reflected live in the `.tres` preview.
+                  </span>
+                </label>
+              )}
+            </div>
+            <div
+              className="rounded-xl border p-3 space-y-2"
+              style={{ borderColor: "var(--mss-border)" }}
+              data-testid="mss-tres-tokens-section"
+            >
+              <label className="flex items-start gap-2">
+                <input
+                  type="checkbox"
+                  data-testid="mss-tres-emit-tokens"
+                  checked={Boolean(doc.export_settings.emit_relationship_tokens)}
+                  onChange={(e) =>
+                    onUpdateExportSettings({
+                      emit_relationship_tokens: e.target.checked,
+                    })
+                  }
+                  className="mt-0.5 h-4 w-4 accent-[var(--mss-cta)]"
+                />
+                <span>
+                  <span className="block font-semibold">
+                    Emit token_delta on ThoughtCombination `.tres`
+                  </span>
+                  <span style={{ color: "var(--mss-ink-muted)" }}>
+                    Sidecar-only by default. Keep off until
+                    thought_combinations.gd adds{" "}
+                    <code>@export var token_delta: int = 0</code> in Godot.
+                    Until then every score stays in
+                    thought_formulas.folioformula for writers.
+                  </span>
+                </span>
+              </label>
+              {doc.export_settings.emit_relationship_tokens && (
+                <label className="block space-y-1">
+                  <span
+                    className="text-[11px] font-semibold"
+                    style={{ color: "var(--mss-ink-muted)" }}
+                  >
+                    Godot property name
+                  </span>
+                  <input
+                    type="text"
+                    data-testid="mss-tres-token-property"
+                    value={
+                      doc.export_settings.relationship_token_property ??
+                      "token_delta"
+                    }
+                    onChange={(e) =>
+                      onUpdateExportSettings({
+                        relationship_token_property: e.target.value,
+                      })
+                    }
+                    className="w-48 max-w-full rounded-lg border bg-transparent px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-[var(--mss-cta)]"
+                    style={{ borderColor: "var(--mss-border)" }}
+                  />
+                  <span
+                    className="block text-[10px]"
+                    style={{ color: "var(--mss-ink-muted)" }}
+                  >
+                    GDScript identifier; blank or invalid falls back to{" "}
+                    <code>token_delta</code>. Reflected live in the `.tres`
+                    preview.
                   </span>
                 </label>
               )}

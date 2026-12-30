@@ -365,6 +365,22 @@ test.describe("Mobile Phone UX (iPhone 14 — 390×844, touch)", () => {
       () => document.documentElement.scrollWidth <= window.innerWidth
     );
     expect(graphOverflow).toBe(true);
+    // Compact floating toolbar fits inside the 390px phone viewport with no
+    // clipping or horizontal scrolling; secondary tools stay tucked.
+    const mobileToolbarFit = await page
+      .getByTestId("mss-formula-toolbar")
+      .evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return {
+          left: r.left,
+          right: r.right,
+          overflow: el.scrollWidth - el.clientWidth,
+        };
+      });
+    expect(mobileToolbarFit.left).toBeGreaterThanOrEqual(0);
+    expect(mobileToolbarFit.right).toBeLessThanOrEqual(391);
+    expect(mobileToolbarFit.overflow).toBeLessThanOrEqual(1);
+    await expect(page.getByTestId("mss-formula-add-note")).toHaveCount(0);
     await page.getByTestId("mss-formula-mobile-view-stack").click();
     await expect(page.getByTestId("mss-mobile-recipe-stack")).toBeVisible();
 
@@ -440,6 +456,51 @@ test.describe("Tablet Studio UX (iPad — 834×1194, touch)", () => {
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test("RT-09: tablet 834px keeps the compact toolbar unclipped with zero horizontal overflow and expands secondary tools behind ⋯ Tools", async ({
+    page,
+  }) => {
+    const { consoleErrors, pageErrors } = trackErrors(page);
+    await enterSandbox(page);
+
+    await page.getByTestId("mss-workspace-thoughts").click();
+    await page.getByTestId("mss-formula-empty-create").click();
+    await expect(page.getByTestId("mss-formula-question-node")).toBeVisible();
+
+    // Zero horizontal overflow on the tablet viewport.
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth
+    );
+    expect(overflow).toBe(true);
+
+    // Compact toolbar default: primary tools visible, secondary tucked.
+    const toolbar = page.getByTestId("mss-formula-toolbar");
+    await expect(toolbar).toHaveAttribute("data-compact", "true");
+    await expect(page.getByTestId("mss-formula-add-mix")).toBeVisible();
+    await expect(page.getByTestId("mss-formula-words-toggle")).toBeVisible();
+    await expect(page.getByTestId("mss-formula-add-note")).toHaveCount(0);
+
+    const fit = await toolbar.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return {
+        left: r.left,
+        right: r.right,
+        overflow: el.scrollWidth - el.clientWidth,
+      };
+    });
+    expect(fit.left).toBeGreaterThanOrEqual(0);
+    expect(fit.right).toBeLessThanOrEqual(834);
+    expect(fit.overflow).toBeLessThanOrEqual(1);
+
+    // ⋯ Tools expands the secondary group; + Note then adds a sticky note.
+    await page.getByTestId("mss-formula-tools-toggle").click();
+    await expect(page.getByTestId("mss-formula-add-note")).toBeVisible();
+    await page.getByTestId("mss-formula-add-note").click();
+    await expect(page.getByTestId("mss-formula-note-node")).toBeVisible();
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });
 
 test.describe("Desktop Studio UX (1440×900) & Gesture Paint Relief", () => {
@@ -506,6 +567,159 @@ test.describe("Desktop Studio UX (1440×900) & Gesture Paint Relief", () => {
     await expect(page.getByTestId("mss-folder-sidebar")).toBeVisible();
     await expect(page.getByTestId("mss-thought-catalog")).toBeVisible();
     await expect(page.getByTestId("mss-formula-question-node")).toBeVisible();
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("RT-07: Focus / Declutter mode collapses sidebar + Words + Live Mix Tester, restores them on toggle-off, and drives the compact toolbar", async ({
+    page,
+  }) => {
+    const { consoleErrors, pageErrors } = trackErrors(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await enterSandbox(page);
+
+    await page.getByTestId("mss-workspace-thoughts").click();
+    await page.getByTestId("mss-formula-empty-create").click();
+    await expect(page.getByTestId("mss-formula-question-node")).toBeVisible();
+
+    // Baseline: sidebar + Words panel + Live Mix Tester body are all open.
+    await expect(page.getByTestId("mss-folder-sidebar")).toBeVisible();
+    await expect(page.getByTestId("mss-thought-catalog")).toBeVisible();
+    await expect(page.getByTestId("mss-sim-question-select")).toBeVisible();
+
+    // Compact toolbar by default: secondary tools tucked behind ⋯ Tools.
+    const focusBtn = page.getByTestId("mss-focus-toggle");
+    const toolsBtn = page.getByTestId("mss-formula-tools-toggle");
+    const toolbar = page.getByTestId("mss-formula-toolbar");
+    await expect(toolbar).toHaveAttribute("data-compact", "true");
+    await expect(page.getByTestId("mss-formula-add-note")).toHaveCount(0);
+    await expect(page.getByTestId("mss-formula-tres-preview-btn")).toHaveCount(0);
+
+    // ⋯ Tools expands all secondary tools and persists the preference.
+    await toolsBtn.click();
+    await expect(toolbar).toHaveAttribute("data-compact", "false");
+    await expect(page.getByTestId("mss-formula-add-note")).toBeVisible();
+    await expect(page.getByTestId("mss-formula-tres-preview-btn")).toBeVisible();
+    expect(
+      await page.evaluate(() =>
+        window.localStorage.getItem("foliolit.formulaToolbarCompact")
+      )
+    ).toBe("0");
+    await toolsBtn.click();
+    await expect(toolbar).toHaveAttribute("data-compact", "true");
+    await expect(page.getByTestId("mss-formula-add-note")).toHaveCount(0);
+
+    // ── Enter Focus mode via the toolbar button ─────────────────────────────
+    await focusBtn.click();
+    await expect(focusBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("mss-folder-sidebar")).toHaveCount(0);
+    await expect(page.getByTestId("mss-thought-catalog")).toHaveCount(0);
+    await expect(page.getByTestId("mss-formula-simulator-bar")).toBeVisible();
+    await expect(page.getByTestId("mss-sim-question-select")).toHaveCount(0);
+    // Toolbar is forced compact and the Tools expander is hidden in Focus.
+    await expect(toolbar).toHaveAttribute("data-compact", "true");
+    await expect(toolsBtn).toHaveCount(0);
+    await expect(page.getByTestId("mss-formula-add-mix")).toBeVisible();
+    // Canvas stays interactive.
+    await expect(page.getByTestId("mss-formula-question-node")).toBeVisible();
+
+    // Shift+F inside a text field must NOT toggle Focus (native typing safe).
+    await page.getByLabel("Question name").click();
+    await page.keyboard.press("Shift+F");
+    await expect(focusBtn).toHaveAttribute("aria-pressed", "true");
+
+    // Shift+F exits Focus mode and restores every previously open panel.
+    await page
+      .getByLabel("Question name")
+      .evaluate((el) => (el as HTMLElement).blur());
+    await page.keyboard.press("Shift+F");
+    await expect(focusBtn).toHaveAttribute("aria-pressed", "false");
+    await expect(page.getByTestId("mss-folder-sidebar")).toBeVisible();
+    await expect(page.getByTestId("mss-thought-catalog")).toBeVisible();
+    await expect(page.getByTestId("mss-sim-question-select")).toBeVisible();
+    await expect(toolsBtn).toBeVisible();
+
+    // Entering Focus with expanded toolbar pref still forces compact; exit restores expanded.
+    await toolsBtn.click();
+    await expect(toolbar).toHaveAttribute("data-compact", "false");
+    await focusBtn.click();
+    await expect(toolbar).toHaveAttribute("data-compact", "true");
+    await expect(page.getByTestId("mss-formula-add-note")).toHaveCount(0);
+    await focusBtn.click();
+    await expect(toolbar).toHaveAttribute("data-compact", "false");
+    await expect(page.getByTestId("mss-formula-add-note")).toBeVisible();
+    await expect(page.getByTestId("mss-folder-sidebar")).toBeVisible();
+    await expect(page.getByTestId("mss-thought-catalog")).toBeVisible();
+
+    // Leaving the Thoughts workspace auto-exits Focus mode.
+    await focusBtn.click();
+    await expect(page.getByTestId("mss-folder-sidebar")).toHaveCount(0);
+    await page.getByTestId("mss-workspace-script").click();
+    await expect(page.getByTestId("mss-folder-sidebar")).toBeVisible();
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+});
+
+test.describe("Landscape Tablet / Compact Desktop UX (1180×820)", () => {
+  test.use({ viewport: { width: 1180, height: 820 } });
+
+  test("RT-08: medium-desktop Thoughts defaults the Live Mix Tester collapsed, fits the compact toolbar, zero overflow, and Focus reclaims the canvas", async ({
+    page,
+  }) => {
+    const { consoleErrors, pageErrors } = trackErrors(page);
+    await enterSandbox(page);
+
+    await page.getByTestId("mss-workspace-thoughts").click();
+    await page.getByTestId("mss-formula-empty-create").click();
+    await expect(page.getByTestId("mss-formula-question-node")).toBeVisible();
+
+    // Zero horizontal page overflow at 1180px.
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth
+    );
+    expect(overflow).toBe(true);
+
+    // Medium desktop (1024–1366): Live Mix Tester starts collapsed (header only).
+    await expect(page.getByTestId("mss-formula-simulator-bar")).toBeVisible();
+    await expect(page.getByTestId("mss-sim-question-select")).toHaveCount(0);
+    // Expanding the drawer works on demand.
+    await page.getByTestId("mss-sim-collapse-toggle").click();
+    await expect(page.getByTestId("mss-sim-question-select")).toBeVisible();
+    await page.getByTestId("mss-sim-collapse-toggle").click();
+    await expect(page.getByTestId("mss-sim-question-select")).toHaveCount(0);
+
+    // Compact toolbar fits within the viewport with no scroll overflow.
+    const toolbarFit = await page
+      .getByTestId("mss-formula-toolbar")
+      .evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return {
+          left: r.left,
+          right: r.right,
+          overflow: el.scrollWidth - el.clientWidth,
+        };
+      });
+    expect(toolbarFit.left).toBeGreaterThanOrEqual(0);
+    expect(toolbarFit.right).toBeLessThanOrEqual(1180);
+    expect(toolbarFit.overflow).toBeLessThanOrEqual(1);
+    await expect(page.getByTestId("mss-formula-toolbar")).toHaveAttribute(
+      "data-compact",
+      "true"
+    );
+
+    // Focus mode collapses the remaining side panels in 1 click; exit restores.
+    await expect(page.getByTestId("mss-folder-sidebar")).toBeVisible();
+    await expect(page.getByTestId("mss-thought-catalog")).toBeVisible();
+    await page.getByTestId("mss-focus-toggle").click();
+    await expect(page.getByTestId("mss-folder-sidebar")).toHaveCount(0);
+    await expect(page.getByTestId("mss-thought-catalog")).toHaveCount(0);
+    await expect(page.getByTestId("mss-formula-question-node")).toBeVisible();
+    await page.getByTestId("mss-focus-toggle").click();
+    await expect(page.getByTestId("mss-folder-sidebar")).toBeVisible();
+    await expect(page.getByTestId("mss-thought-catalog")).toBeVisible();
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);

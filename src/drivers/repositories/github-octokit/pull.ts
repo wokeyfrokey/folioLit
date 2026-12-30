@@ -4,7 +4,7 @@ import {
   sanitizeFolderSlug,
   type ScriptFolder,
 } from "@core/ast/folder-model";
-import { isCastFilePath } from "@core/characters";
+import { getCastFilePath, isCastFilePath } from "@core/characters";
 import { isFolioMapPath } from "@core/foliomap";
 import {
   DEFAULT_FORMULA_EXPORT_SETTINGS,
@@ -579,9 +579,25 @@ export async function pullGitHubWorkspace(
     const metadataEntries: Array<{ path: string; sha: string }> = [];
     const noteEntries: Array<{ path: string; sha: string }> = [];
     const mapEntries: Array<{ path: string; sha: string }> = [];
-    // Workspace-wide speaker registry (`characters.foliocast`); first hit in
-    // the (sorted) tree wins so repeated files elsewhere never shadow it.
-    let castEntry: { path: string; sha: string } | null = null;
+    // Workspace-wide speaker registry (`characters.foliocast`): prefer the
+    // file inside the resolved dialogue dir, then repo root, then any other
+    // hit in the sorted tree so repeated files never shadow the active dir.
+    const castPick: {
+      preferred: { path: string; sha: string } | null;
+      root: { path: string; sha: string } | null;
+      other: { path: string; sha: string } | null;
+    } = { preferred: null, root: null, other: null };
+    const preferredCastPath = getCastFilePath(normDir).toLowerCase();
+    const considerCastEntry = (entry: { path: string; sha: string }) => {
+      const cleanCastPath = entry.path.replace(/\\/g, "/").toLowerCase();
+      if (cleanCastPath === preferredCastPath) {
+        castPick.preferred = entry;
+      } else if (cleanCastPath === "characters.foliocast" && !castPick.root) {
+        castPick.root = entry;
+      } else if (!castPick.other) {
+        castPick.other = entry;
+      }
+    };
     let formulaEntry: { path: string; sha: string } | null = null;
     const customFolderSlugs = new Set<string>();
     let gdCount = 0;
@@ -620,10 +636,15 @@ export async function pullGitHubWorkspace(
           // Every `.foliomap` in the dialogue root travels whole (tiny JSON).
           mapEntries.push({ path: entry.path, sha: entry.sha });
         } else if (isCastFilePath(entry.path)) {
-          castEntry ??= { path: entry.path, sha: entry.sha };
+          considerCastEntry(entry);
         }
+      } else if (isCastFilePath(entry.path)) {
+        // Cast file outside the dialogue dir (repo root / another folder):
+        // kept as fallback only, so the active-dir copy always wins.
+        considerCastEntry(entry);
       }
     }
+    const castEntry = castPick.preferred ?? castPick.root ?? castPick.other;
 
     const detectedNote = autoDetected
       ? ` · auto-detected “${normDir || "/"}”`

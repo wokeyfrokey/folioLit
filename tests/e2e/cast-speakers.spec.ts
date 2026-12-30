@@ -27,8 +27,13 @@ test.describe("Character Speaker Constants", () => {
     await page.getByTestId("mss-cast-add").click();
     const entries = page.getByTestId("mss-cast-entry");
     await expect(entries.filter({ hasText: "Lady Vane" })).toHaveCount(1);
-    // The cast file is NOT a script: it never joins the file list.
-    await expect(page.getByText("characters.foliocast")).toHaveCount(0);
+    // The cast file is NOT a script: it never joins the file list (the
+    // CHARACTERS repo caption may name it, but no file row ever does).
+    await expect(
+      page
+        .getByTestId("mss-file-row")
+        .filter({ hasText: "characters.foliocast" })
+    ).toHaveCount(0);
   });
 
   test("CAST-02: speaker dropdown picks cast names and routes through undo/diff", async ({
@@ -101,6 +106,14 @@ test.describe("Character Speaker Constants", () => {
   }) => {
     await openSandboxDiagram(page);
     await page.getByTestId("mss-cast-toggle").click();
+    // Repo-backed sync cue: header indicator + caption name the tracked file.
+    const castCaption = page.getByTestId("mss-cast-repo-caption");
+    await expect(castCaption).toBeVisible();
+    await expect(castCaption).toContainText("characters.foliocast");
+    await expect(page.getByTestId("mss-cast-repo-indicator")).toHaveAttribute(
+      "title",
+      /Stored in repo: .*characters\.foliocast/
+    );
     const entry = page.getByTestId("mss-cast-entry").filter({ hasText: "Parent" });
     await expect(entry).toHaveCount(1);
     await entry.getByTestId("mss-cast-delete").click();

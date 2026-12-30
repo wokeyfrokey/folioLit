@@ -13,12 +13,39 @@
  * `.folionote` and `characters.foliocast`.
  */
 
+import {
+  resolveTokenChildId,
+  type CharacterConstant,
+  type TokenChildId,
+} from "./characters";
+import {
+  deriveTier,
+  normalizeTokenDelta,
+  type QuestionEntry,
+  type ThoughtFormulasDocument,
+} from "./thought-formulas";
+
 export const FOLIOMAP_EXTENSION = ".foliomap";
 export const FOLIOMAP_FORMAT_VERSION = 1 as const;
 /** Seed document for workspaces that enter Map view with no maps yet. */
 export const DEFAULT_FOLIOMAP_PATH = `story${FOLIOMAP_EXTENSION}`;
 
-export type FolioMapNodeType = "note" | "dialogueFile" | "dialogueFolder";
+/**
+ * `"week_flow"` = planning-only Week Flow Map (milestones/gates, hubs,
+ * live-projected question beats + combo outcomes). `"agnostic"` = the original
+ * generic notes + portal map. New maps default to `"week_flow"`; legacy files
+ * without `mode` keep behaving as `"agnostic"`. Reversible from the toolbar.
+ */
+export type FolioMapMode = "week_flow" | "agnostic";
+
+export type FolioMapNodeType =
+  | "note"
+  | "dialogueFile"
+  | "dialogueFolder"
+  | "milestone"
+  | "hub"
+  | "questionBeat"
+  | "comboOutcome";
 
 export interface FolioMapNoteData {
   text: string;
@@ -31,12 +58,42 @@ export interface FolioMapRefData {
   path: string;
 }
 
+/** Week Flow structural anchor (e.g. Week Start / Gab Done / Jas Done / Week Done). */
+export interface FolioMapMilestoneData {
+  label: string;
+  /** Which gate rollup badge to compute. Omitted = plain structural anchor. */
+  gate?: "gab" | "jas" | "week";
+}
+
+/** Week Flow condition/loop hub (e.g. "Not done"). */
+export interface FolioMapHubData {
+  label: string;
+}
+
+/** Live projection of a Question from `thought_formulas.folioformula`. */
+export interface FolioMapQuestionBeatData {
+  questionId: string;
+  collapsed?: boolean;
+}
+
+/** Live projection of one combo row under an expanded `questionBeat`. */
+export interface FolioMapComboOutcomeData {
+  questionId: string;
+  rowId: string;
+}
+
 export interface FolioMapNode {
   id: string;
   type: FolioMapNodeType;
   /** Canvas coordinates (React Flow node space). */
   position: { x: number; y: number };
-  data: FolioMapNoteData | FolioMapRefData;
+  data:
+    | FolioMapNoteData
+    | FolioMapRefData
+    | FolioMapMilestoneData
+    | FolioMapHubData
+    | FolioMapQuestionBeatData
+    | FolioMapComboOutcomeData;
 }
 
 export interface FolioMapEdge {
@@ -46,11 +103,17 @@ export interface FolioMapEdge {
   sourceHandle?: string;
   targetHandle?: string;
   label?: string;
+  /** Explicit loop-back tag (e.g. hub "Not done" → earlier beat). Excluded
+   *  from forward reachability in gate math. */
+  isLoopBack?: boolean;
+  role?: string;
 }
 
 export interface FolioMapDocument {
   version: number;
   title: string;
+  /** Optional; omitted legacy maps behave as `"agnostic"`. */
+  mode?: FolioMapMode;
   nodes: FolioMapNode[];
   edges: FolioMapEdge[];
 }
@@ -63,11 +126,40 @@ export function isFolioMapPath(path: string): boolean {
 export function isFolioMapRefData(
   data: FolioMapNode["data"]
 ): data is FolioMapRefData {
-  return typeof (data as FolioMapRefData).path === "string";
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    typeof (data as FolioMapRefData).path === "string"
+  );
 }
 
-export function createEmptyFolioMap(title = "Story Map"): FolioMapDocument {
-  return { version: FOLIOMAP_FORMAT_VERSION, title, nodes: [], edges: [] };
+function cloneFolioMapNodeData(
+  data: FolioMapNode["data"]
+): FolioMapNode["data"] {
+  if (isFolioMapRefData(data)) {
+    return { label: data.label, path: data.path };
+  }
+  const raw = data as unknown as Record<string, unknown>;
+  if (typeof raw.text === "string") return { text: raw.text };
+  if (typeof raw.questionId === "string") {
+    if (typeof raw.rowId === "string") {
+      return { questionId: raw.questionId, rowId: raw.rowId };
+    }
+    return raw.collapsed === true
+      ? { questionId: raw.questionId, collapsed: true }
+      : { questionId: raw.questionId };
+  }
+  if (raw.gate === "gab" || raw.gate === "jas" || raw.gate === "week") {
+    return { label: typeof raw.label === "string" ? raw.label : "Milestone", gate: raw.gate };
+  }
+  return { label: typeof raw.label === "string" ? raw.label : "Hub" };
+}
+
+export function createEmptyFolioMap(
+  title = "Story Map",
+  mode: FolioMapMode = "week_flow"
+): FolioMapDocument {
+  return { version: FOLIOMAP_FORMAT_VERSION, title, mode, nodes: [], edges: [] };
 }
 
 function numOr(value: unknown, fallback: number): number {
@@ -78,6 +170,10 @@ const NODE_TYPES: readonly FolioMapNodeType[] = [
   "note",
   "dialogueFile",
   "dialogueFolder",
+  "milestone",
+  "hub",
+  "questionBeat",
+  "comboOutcome",
 ];
 
 /**
@@ -90,7 +186,14 @@ export function parseFolioMap(
   rawJson: string | null | undefined,
   fallbackTitle = "Story Map"
 ): FolioMapDocument {
-  const empty = createEmptyFolioMap(fallbackTitle);
+  // Recovery from missing/corrupt JSON stays legacy-agnostic (no `mode` key)
+  // so a broken old file is never silently rewritten as a Week Flow map.
+  const empty: FolioMapDocument = {
+    version: FOLIOMAP_FORMAT_VERSION,
+    title: fallbackTitle,
+    nodes: [],
+    edges: [],
+  };
   if (rawJson === null || rawJson === undefined || rawJson.trim() === "") {
     return empty;
   }
@@ -122,13 +225,46 @@ export function parseFolioMap(
     if (type === "note") {
       if (typeof d.text !== "string") continue;
       nodes.push({ id: n.id, type, position, data: { text: d.text } });
-    } else {
+    } else if (type === "dialogueFile" || type === "dialogueFolder") {
       if (typeof d.path !== "string" || d.path === "") continue;
       const label =
         typeof d.label === "string" && d.label !== ""
           ? d.label
           : d.path.split("/").pop() ?? d.path;
       nodes.push({ id: n.id, type, position, data: { label, path: d.path } });
+    } else if (type === "milestone") {
+      const label =
+        typeof d.label === "string" && d.label !== "" ? d.label : "Milestone";
+      const data: FolioMapMilestoneData =
+        d.gate === "gab" || d.gate === "jas" || d.gate === "week"
+          ? { label, gate: d.gate }
+          : { label };
+      nodes.push({ id: n.id, type, position, data });
+    } else if (type === "hub") {
+      const label = typeof d.label === "string" && d.label !== "" ? d.label : "Hub";
+      nodes.push({ id: n.id, type, position, data: { label } });
+    } else if (type === "questionBeat") {
+      if (typeof d.questionId !== "string" || d.questionId.trim() === "") {
+        continue;
+      }
+      const data: FolioMapQuestionBeatData = { questionId: d.questionId.trim() };
+      if (d.collapsed === true) data.collapsed = true;
+      nodes.push({ id: n.id, type, position, data });
+    } else if (type === "comboOutcome") {
+      if (
+        typeof d.questionId !== "string" ||
+        d.questionId.trim() === "" ||
+        typeof d.rowId !== "string" ||
+        d.rowId.trim() === ""
+      ) {
+        continue;
+      }
+      nodes.push({
+        id: n.id,
+        type,
+        position,
+        data: { questionId: d.questionId.trim(), rowId: d.rowId.trim() },
+      });
     }
     seenIds.add(n.id);
   }
@@ -159,11 +295,13 @@ export function parseFolioMap(
       edge.targetHandle = e.targetHandle;
     }
     if (typeof e.label === "string" && e.label !== "") edge.label = e.label;
+    if (e.isLoopBack === true) edge.isLoopBack = true;
+    if (typeof e.role === "string" && e.role !== "") edge.role = e.role;
     edges.push(edge);
     seenEdgeIds.add(e.id);
   }
 
-  return {
+  const out: FolioMapDocument = {
     version:
       typeof obj.version === "number" ? obj.version : FOLIOMAP_FORMAT_VERSION,
     title:
@@ -173,6 +311,10 @@ export function parseFolioMap(
     nodes,
     edges,
   };
+  if (obj.mode === "week_flow" || obj.mode === "agnostic") {
+    out.mode = obj.mode;
+  }
+  return out;
 }
 
 /**
@@ -181,14 +323,11 @@ export function parseFolioMap(
  */
 export function serializeFolioMap(doc: FolioMapDocument): string {
   const nodes = doc.nodes.map((node) => {
-    const data = isFolioMapRefData(node.data)
-      ? { label: node.data.label, path: node.data.path }
-      : { text: (node.data as FolioMapNoteData).text };
     return {
       id: node.id,
       type: node.type,
       position: { x: node.position.x, y: node.position.y },
-      data,
+      data: cloneFolioMapNodeData(node.data),
     };
   });
   const edges = doc.edges.map((edge) => {
@@ -204,18 +343,21 @@ export function serializeFolioMap(doc: FolioMapDocument): string {
       out.targetHandle = edge.targetHandle;
     }
     if (edge.label !== undefined && edge.label !== "") out.label = edge.label;
+    if (edge.isLoopBack === true) out.isLoopBack = true;
+    if (edge.role !== undefined && edge.role !== "") out.role = edge.role;
     return out;
   });
-  return `${JSON.stringify(
-    {
-      version: doc.version,
-      title: doc.title,
-      nodes,
-      edges,
-    },
-    null,
-    2
-  )}\n`;
+  const payload: Record<string, unknown> = {
+    version: doc.version,
+    title: doc.title,
+  };
+  // Legacy/agnostic maps omit `mode` so pre-Week-Flow JSON stays byte-stable.
+  if (doc.mode === "week_flow") {
+    payload.mode = "week_flow";
+  }
+  payload.nodes = nodes;
+  payload.edges = edges;
+  return `${JSON.stringify(payload, null, 2)}\n`;
 }
 
 /** Next free `prefix_N` id (1-based) — deterministic, collision-safe. */
@@ -246,8 +388,8 @@ export function renameRefInFolioMap(
   const prefix = `${old}/`;
   let touched = false;
   const nodes = doc.nodes.map((node) => {
-    if (node.type === "note") return node;
-    const ref = node.data as FolioMapRefData;
+    if (!isFolioMapRefData(node.data)) return node;
+    const ref = node.data;
     const p = ref.path.replace(/\\/g, "/").replace(/\/+$/, "");
     if (p === old) {
       touched = true;
@@ -279,10 +421,8 @@ export function dropRefsInFolioMap(
   const prefix = `${target}/`;
   const removed = new Set<string>();
   const nodes = doc.nodes.filter((node) => {
-    if (node.type === "note") return true;
-    const p = (node.data as FolioMapRefData).path
-      .replace(/\\/g, "/")
-      .replace(/\/+$/, "");
+    if (!isFolioMapRefData(node.data)) return true;
+    const p = node.data.path.replace(/\\/g, "/").replace(/\/+$/, "");
     const gone = p === target || (cascade && p.startsWith(prefix));
     if (gone) removed.add(node.id);
     return !gone;
@@ -307,10 +447,9 @@ export function findMissingFolioMapRefs(
 ): string[] {
   const missing: string[] = [];
   for (const node of doc.nodes) {
-    if (node.type === "note") continue;
-    const p = (node.data as FolioMapRefData).path
-      .replace(/\\/g, "/")
-      .replace(/\/+$/, "");
+    if (node.type !== "dialogueFile" && node.type !== "dialogueFolder") continue;
+    if (!isFolioMapRefData(node.data)) continue;
+    const p = node.data.path.replace(/\\/g, "/").replace(/\/+$/, "");
     if (node.type === "dialogueFile") {
       if (!knownFiles.has(p)) missing.push(node.id);
     } else if (
@@ -341,6 +480,8 @@ export function addFolioMapEdge(
     sourceHandle?: string | null;
     targetHandle?: string | null;
     label?: string;
+    isLoopBack?: boolean;
+    role?: string;
   }
 ): FolioMapDocument {
   if (!input.source || !input.target || input.source === input.target) {
@@ -374,6 +515,8 @@ export function addFolioMapEdge(
   if (input.label !== undefined && input.label !== "") {
     edge.label = input.label;
   }
+  if (input.isLoopBack === true) edge.isLoopBack = true;
+  if (input.role !== undefined && input.role !== "") edge.role = input.role;
   return { ...doc, edges: [...doc.edges, edge] };
 }
 
@@ -421,10 +564,7 @@ export interface FolioMapClipboard {
 }
 
 function cloneMapNodeData(data: FolioMapNode["data"]): FolioMapNode["data"] {
-  if (isFolioMapRefData(data)) {
-    return { label: data.label, path: data.path };
-  }
-  return { text: (data as FolioMapNoteData).text };
+  return cloneFolioMapNodeData(data);
 }
 
 /**
@@ -457,6 +597,10 @@ export function copyFolioMapSelection(
 function idPrefixForNodeType(type: FolioMapNodeType): string {
   if (type === "dialogueFile") return "node_file";
   if (type === "dialogueFolder") return "node_folder";
+  if (type === "milestone") return "node_gate";
+  if (type === "hub") return "node_hub";
+  if (type === "questionBeat") return "node_question";
+  if (type === "comboOutcome") return "node_combo";
   return "node_note";
 }
 
@@ -522,6 +666,8 @@ export function pasteFolioMapClipboard(
     if (edge.label !== undefined && edge.label !== "") {
       remapped.label = edge.label;
     }
+    if (edge.isLoopBack === true) remapped.isLoopBack = true;
+    if (edge.role !== undefined && edge.role !== "") remapped.role = edge.role;
     newEdges.push(remapped);
   }
 
@@ -630,4 +776,443 @@ export function polylinesIntersect(
     }
   }
   return false;
+}
+
+/* ===========================================================================
+ * Week Flow Map — live projections, cyclic-safe gate math & track layout
+ * ========================================================================= */
+
+export type WeekFlowCastEntry = Pick<CharacterConstant, "name" | "token_child_id">;
+
+/** One complete combo row projected read-only from `thought_formulas`. */
+export interface WeekFlowComboProjection {
+  rowId: string;
+  label: string;
+  slotA: string;
+  slotB: string;
+  tier: "T1" | "T2" | "T3";
+  tokenDelta: number | null;
+  scored: boolean;
+  child: TokenChildId | null;
+  dialoguePath: string;
+  replySummary: string;
+}
+
+/** Live projection of a Question for `questionBeat` / `comboOutcome` cards. */
+export interface WeekFlowQuestionProjection {
+  questionId: string;
+  exists: boolean;
+  questionName: string;
+  speaker: string | null;
+  child: TokenChildId | null;
+  rows: WeekFlowComboProjection[];
+  unscoredRowIds: string[];
+  range: { min: number; max: number } | null;
+  incomplete: boolean;
+}
+
+export type WeekFlowGateKind = "gab" | "jas" | "week";
+
+export interface WeekFlowGateIssue {
+  beatId: string;
+  questionId: string | null;
+  rowId?: string;
+  reason:
+    | "missing_question"
+    | "unmapped_speaker"
+    | "unscored_row"
+    | "no_scored_rows";
+}
+
+export interface WeekFlowGateRange {
+  min: number;
+  max: number;
+  beatIds: string[];
+  scoredRowCount: number;
+}
+
+export interface WeekFlowGateRollup {
+  nodeId: string;
+  label: string;
+  gate: WeekFlowGateKind;
+  gab: WeekFlowGateRange;
+  jas: WeekFlowGateRange;
+  beatIds: string[];
+  incomplete: boolean;
+  issues: WeekFlowGateIssue[];
+}
+
+/**
+ * Question-id rename cascade for Week Flow nodes: updates every
+ * `questionBeat` / `comboOutcome` referencing `oldQuestionId`. Deleted
+ * questions are intentionally NOT rewritten — the live projection shows a
+ * non-crashing "Missing Question" badge instead.
+ */
+export function renameQuestionRefInFolioMap(
+  doc: FolioMapDocument,
+  oldQuestionId: string,
+  newQuestionId: string
+): FolioMapDocument {
+  const from = oldQuestionId.trim();
+  const to = newQuestionId.trim();
+  if (!from || !to || from === to) return doc;
+  let touched = false;
+  const nodes = doc.nodes.map((node) => {
+    if (node.type !== "questionBeat" && node.type !== "comboOutcome") return node;
+    const d = node.data as { questionId?: string };
+    if (d.questionId !== from) return node;
+    touched = true;
+    return {
+      ...node,
+      data: {
+        ...(node.data as unknown as Record<string, unknown>),
+        questionId: to,
+      },
+    } as FolioMapNode;
+  });
+  return touched ? { ...doc, nodes } : doc;
+}
+
+/**
+ * Read-only projection of one Question from `thought_formulas.folioformula`:
+ * complete combo rows with token deltas, resolved child, min–max range and
+ * incomplete flag. Missing questions degrade to `exists: false`.
+ */
+export function projectWeekFlowQuestion(
+  formulas: ThoughtFormulasDocument | null | undefined,
+  questionId: string,
+  castEntries?: readonly WeekFlowCastEntry[]
+): WeekFlowQuestionProjection {
+  const q: QuestionEntry | undefined | null = formulas?.questions.find(
+    (item) => item.question_id === questionId
+  );
+  if (!q) {
+    return {
+      questionId,
+      exists: false,
+      questionName: "Missing Question",
+      speaker: null,
+      child: null,
+      rows: [],
+      unscoredRowIds: [],
+      range: null,
+      incomplete: true,
+    };
+  }
+  const speaker = (q.asked_by ?? "").trim() || null;
+  const child = resolveTokenChildId(speaker, castEntries);
+  const rows: WeekFlowComboProjection[] = [];
+  for (const row of q.combinations) {
+    const tier = deriveTier(row.slotA, row.slotB);
+    if (tier === "draft") continue;
+    const a = row.slotA?.value ?? "";
+    const b = row.slotB?.value ?? "";
+    const tokenDelta = normalizeTokenDelta(row.token_delta);
+    rows.push({
+      rowId: row.id,
+      label: `${a} + ${b}`,
+      slotA: a,
+      slotB: b,
+      tier,
+      tokenDelta,
+      scored: tokenDelta !== null,
+      child,
+      dialoguePath: row.dialoguePath.replace(/\\/g, "/").trim(),
+      replySummary: row.reply_summary,
+    });
+  }
+  const unscoredRowIds = rows.filter((r) => !r.scored).map((r) => r.rowId);
+  const scoredRows = rows.filter(
+    (r): r is WeekFlowComboProjection & { tokenDelta: number } =>
+      r.tokenDelta !== null
+  );
+  let range: { min: number; max: number } | null = null;
+  if (scoredRows.length > 0) {
+    const deltas = scoredRows.map((r) => r.tokenDelta);
+    range = { min: Math.min(...deltas), max: Math.max(...deltas) };
+  }
+  return {
+    questionId: q.question_id,
+    exists: true,
+    questionName: q.question_name || q.question_id,
+    speaker,
+    child,
+    rows,
+    unscoredRowIds,
+    range,
+    incomplete: unscoredRowIds.length > 0 || scoredRows.length === 0,
+  };
+}
+
+/** Resolves the rollup gate kind a milestone carries (explicit or label-based). */
+export function milestoneGateKind(
+  data: FolioMapNode["data"]
+): WeekFlowGateKind | null {
+  const raw = data as { gate?: unknown; label?: unknown };
+  if (raw.gate === "gab" || raw.gate === "jas" || raw.gate === "week") {
+    return raw.gate;
+  }
+  if (raw.gate === undefined && typeof raw.label === "string") {
+    const label = raw.label.toLowerCase();
+    if (label.includes("done")) {
+      if (label.includes("gab")) return "gab";
+      if (label.includes("jas")) return "jas";
+      if (label.includes("week")) return "week";
+    }
+  }
+  return null;
+}
+
+/**
+ * Cyclic-safe min–max gate math for Week Flow milestones.
+ *
+ * For each milestone gate node, reverse-traverses FORWARD edges only
+ * (`isLoopBack === true`, `role === "loop_back"` and every hub-outgoing edge
+ * are skipped), using a visited-set so manual cycles always terminate. The
+ * unique upstream `questionBeat` set is never double-counted (diamonds and
+ * loops included). Upstream beats are grouped by their Question speaker's
+ * mapped `token_child_id`; scored rows sum beat mins/maxes per child while
+ * `null` rows are excluded from sums and flagged `incomplete: true`.
+ */
+export function computeWeekFlowGates(
+  map: FolioMapDocument,
+  formulas?: ThoughtFormulasDocument | null,
+  castEntries?: readonly WeekFlowCastEntry[]
+): Record<string, WeekFlowGateRollup> {
+  const nodeById = new Map(map.nodes.map((n) => [n.id, n]));
+  const reverseAdj = new Map<string, string[]>();
+  for (const edge of map.edges) {
+    if (edge.isLoopBack === true || edge.role === "loop_back") continue;
+    const src = nodeById.get(edge.source);
+    const tgt = nodeById.get(edge.target);
+    if (!src || !tgt) continue;
+    // Hub outgoing edges are always loop-backs.
+    if (src.type === "hub") continue;
+    const list = reverseAdj.get(edge.target);
+    if (list) list.push(edge.source);
+    else reverseAdj.set(edge.target, [edge.source]);
+  }
+
+  const rollups: Record<string, WeekFlowGateRollup> = {};
+  for (const node of map.nodes) {
+    if (node.type !== "milestone") continue;
+    const gate = milestoneGateKind(node.data);
+    if (!gate) continue;
+    const label =
+      typeof (node.data as { label?: unknown }).label === "string"
+        ? ((node.data as { label: string }).label)
+        : "Milestone";
+
+    // Reverse traversal over forward edges with a visited-set cycle guard.
+    const visited = new Set<string>([node.id]);
+    const stack: string[] = [node.id];
+    const beatOrder: string[] = [];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      for (const srcId of reverseAdj.get(cur) ?? []) {
+        if (visited.has(srcId)) continue;
+        visited.add(srcId);
+        const srcNode = nodeById.get(srcId);
+        if (!srcNode) continue;
+        if (srcNode.type === "questionBeat") beatOrder.push(srcNode.id);
+        stack.push(srcId);
+      }
+    }
+    const beatIds = Array.from(new Set(beatOrder));
+
+    const issues: WeekFlowGateIssue[] = [];
+    const acc: Record<"gab" | "jas", WeekFlowGateRange> = {
+      gab: { min: 0, max: 0, beatIds: [], scoredRowCount: 0 },
+      jas: { min: 0, max: 0, beatIds: [], scoredRowCount: 0 },
+    };
+
+    for (const beatId of beatIds) {
+      const beat = nodeById.get(beatId)!;
+      const questionId =
+        (beat.data as { questionId?: string }).questionId ?? "";
+      const projection = projectWeekFlowQuestion(
+        formulas,
+        questionId,
+        castEntries
+      );
+      if (!projection.exists) {
+        issues.push({
+          beatId,
+          questionId: questionId || null,
+          reason: "missing_question",
+        });
+        continue;
+      }
+      for (const rowId of projection.unscoredRowIds) {
+        issues.push({
+          beatId,
+          questionId: projection.questionId,
+          rowId,
+          reason: "unscored_row",
+        });
+      }
+      const scoredRows = projection.rows.filter(
+        (r): r is WeekFlowComboProjection & { tokenDelta: number } =>
+          r.tokenDelta !== null
+      );
+      if (scoredRows.length === 0) {
+        if (projection.unscoredRowIds.length === 0) {
+          issues.push({
+            beatId,
+            questionId: projection.questionId,
+            reason: "no_scored_rows",
+          });
+        }
+        continue;
+      }
+      if (projection.child === null) {
+        issues.push({
+          beatId,
+          questionId: projection.questionId,
+          reason: "unmapped_speaker",
+        });
+        continue;
+      }
+      const deltas = scoredRows.map((r) => r.tokenDelta);
+      const range = acc[projection.child];
+      range.min += Math.min(...deltas);
+      range.max += Math.max(...deltas);
+      range.beatIds.push(beatId);
+      range.scoredRowCount += scoredRows.length;
+    }
+
+    rollups[node.id] = {
+      nodeId: node.id,
+      label,
+      gate,
+      gab: acc.gab,
+      jas: acc.jas,
+      beatIds,
+      incomplete: issues.length > 0,
+      issues,
+    };
+  }
+  return rollups;
+}
+
+const WEEK_FLOW_BAND_Y: Record<"spine" | "gab" | "jas" | "other", number> = {
+  spine: 48,
+  gab: 320,
+  jas: 900,
+  other: 1480,
+};
+const WEEK_FLOW_ROW_GAP = 28;
+const WEEK_FLOW_COL_WIDTH = 384;
+const WEEK_FLOW_X0 = 64;
+
+/**
+ * Track-aware deterministic arrangement for Week Flow Maps: columns follow
+ * forward-edge rank; milestones/hubs ride the top spine; Question beats and
+ * their combo outcomes stay in their child track band (gab / jas / other) so
+ * parallel child tracks never overlap and loop-back edges can route around
+ * the bottom channel without cutting through combo cards.
+ */
+export function computeWeekFlowArrangement(
+  map: FolioMapDocument,
+  formulas?: ThoughtFormulasDocument | null,
+  castEntries?: readonly WeekFlowCastEntry[]
+): Record<string, { x: number; y: number }> {
+  const nodeById = new Map(map.nodes.map((n) => [n.id, n]));
+  // Forward edges only (skip explicit loop-backs and hub outgoing edges).
+  const fwd: Array<{ source: string; target: string }> = [];
+  for (const edge of map.edges) {
+    if (edge.isLoopBack === true || edge.role === "loop_back") continue;
+    const src = nodeById.get(edge.source);
+    const tgt = nodeById.get(edge.target);
+    if (!src || !tgt || edge.source === edge.target) continue;
+    if (src.type === "hub") continue;
+    fwd.push({ source: edge.source, target: edge.target });
+  }
+  const rank = new Map<string, number>();
+  for (const n of map.nodes) rank.set(n.id, 0);
+  for (let iter = 0; iter < map.nodes.length; iter++) {
+    let changed = false;
+    for (const e of fwd) {
+      const next = (rank.get(e.source) ?? 0) + 1;
+      if (next > (rank.get(e.target) ?? 0) && next < map.nodes.length + 2) {
+        rank.set(e.target, next);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+
+  const beatLane = new Map<string, "gab" | "jas" | "other">();
+  const beatByQuestion = new Map<string, string>();
+  for (const n of map.nodes) {
+    if (n.type !== "questionBeat") continue;
+    const questionId = (n.data as { questionId?: string }).questionId ?? "";
+    const projection = projectWeekFlowQuestion(formulas, questionId, castEntries);
+    beatLane.set(n.id, projection.child ?? "other");
+    beatByQuestion.set(questionId, n.id);
+  }
+  const laneOf = (n: FolioMapNode): "spine" | "gab" | "jas" | "other" => {
+    if (n.type === "milestone" || n.type === "hub") return "spine";
+    if (n.type === "questionBeat") return beatLane.get(n.id) ?? "other";
+    if (n.type === "comboOutcome") {
+      const qid = (n.data as { questionId?: string }).questionId ?? "";
+      const parentId = beatByQuestion.get(qid);
+      return parentId ? beatLane.get(parentId) ?? "other" : "other";
+    }
+    return "other";
+  };
+  // Ensure combo outcomes sit in the column immediately right of their beat.
+  for (const n of map.nodes) {
+    if (n.type !== "comboOutcome") continue;
+    const qid = (n.data as { questionId?: string }).questionId ?? "";
+    const parentId = beatByQuestion.get(qid);
+    if (parentId) {
+      const want = (rank.get(parentId) ?? 0) + 1;
+      if (want > (rank.get(n.id) ?? 0)) rank.set(n.id, want);
+    }
+  }
+
+  // Stack nodes deterministically inside each (lane, rank) bucket.
+  const buckets = new Map<string, FolioMapNode[]>();
+  for (const n of map.nodes) {
+    const key = `${laneOf(n)}:${rank.get(n.id) ?? 0}`;
+    const list = buckets.get(key);
+    if (list) list.push(n);
+    else buckets.set(key, [n]);
+  }
+  const positions: Record<string, { x: number; y: number }> = {};
+  for (const [key, list] of buckets) {
+    const [lane, rankStr] = key.split(":") as [
+      "spine" | "gab" | "jas" | "other",
+      string,
+    ];
+    const col = Number(rankStr);
+    let cursorY = WEEK_FLOW_BAND_Y[lane];
+    const ordered = list
+      .slice()
+      .sort((a, b) => {
+        const typeOrder: Record<string, number> = {
+          milestone: 0,
+          hub: 1,
+          questionBeat: 2,
+          comboOutcome: 3,
+          dialogueFile: 4,
+          dialogueFolder: 5,
+          note: 6,
+        };
+        return (
+          (typeOrder[a.type] ?? 9) - (typeOrder[b.type] ?? 9) ||
+          a.id.localeCompare(b.id)
+        );
+      });
+    for (const n of ordered) {
+      const h = n.type === "milestone" ? 64 : n.type === "hub" ? 60 : n.type === "questionBeat" ? 112 : n.type === "comboOutcome" ? 56 : n.type === "note" ? 104 : 48;
+      positions[n.id] = {
+        x: WEEK_FLOW_X0 + col * WEEK_FLOW_COL_WIDTH,
+        y: cursorY,
+      };
+      cursorY += h + WEEK_FLOW_ROW_GAP;
+    }
+  }
+  return positions;
 }
