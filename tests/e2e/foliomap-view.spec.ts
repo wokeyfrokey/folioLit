@@ -59,7 +59,8 @@ test.describe("Narrative Architecture View (.foliomap)", () => {
     await expect(page.getByTestId("mss-map-title")).toHaveValue("Story Map");
     // Empty-map helper copy appears until content exists.
     await expect(page.getByText(/drag a script \/ folder/i)).toBeVisible();
-    // The sidebar Story Maps section lists the seeded map.
+    // The sidebar Maps slide lists the seeded map.
+    await page.getByTestId("mss-sidebar-pill-maps").click();
     await expect(
       page.getByTestId("mss-map-row").filter({ hasText: "Story Map" })
     ).toHaveCount(1);
@@ -160,6 +161,7 @@ test.describe("Narrative Architecture View (.foliomap)", () => {
   }) => {
     await openSandboxDiagram(page);
     await enterMap(page);
+    await page.getByTestId("mss-sidebar-pill-maps").click();
     await page.getByTestId("mss-map-create").click();
     await page.getByTestId("mss-map-name-input").fill("act-2");
     await page.getByTestId("mss-map-name-input").press("Enter");

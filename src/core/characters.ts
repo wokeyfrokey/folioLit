@@ -39,6 +39,15 @@ export interface CharacterConstant {
 /** The only child ids the Godot `StoryState.add_tokens()` API understands. */
 export type TokenChildId = "gab" | "jas";
 
+/** Canonical StoryState token child choices rendered by cast UIs. */
+export const TOKEN_CHILD_OPTIONS: ReadonlyArray<{
+  id: TokenChildId;
+  label: string;
+}> = [
+  { id: "gab", label: "Gab" },
+  { id: "jas", label: "Jas" },
+];
+
 /** True when `value` is one of the recognized StoryState token child ids. */
 export function isValidTokenChildId(value: unknown): value is TokenChildId {
   return value === "gab" || value === "jas";

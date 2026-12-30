@@ -21,6 +21,7 @@ import {
   MoreHorizontal,
   Search,
   Sparkles,
+  Users,
   X,
 } from "lucide-react";
 import {
@@ -31,7 +32,10 @@ import {
   type ScriptFolder,
 } from "@core/ast/folder-model";
 import type { NarrativeProjectAST, ScriptFileAST } from "@core/ast/narrative-ast";
+import type { CharacterRegistryFile } from "@core/characters";
+import type { FolioMapDocument } from "@core/foliomap";
 import { findQuestionsReferencingDialogue } from "@core/thought-formulas";
+import { CastRegistryModal } from "../cast/CastRegistryModal";
 import { SidebarConfirmDialog } from "../sidebar/SidebarConfirmDialog";
 import { setDialogueDragPayload } from "../utils/dialogue-drag";
 import {
@@ -64,23 +68,80 @@ export interface FilesGalleryPageProps {
   onRenameFile: (fileId: string, name: string) => void;
   onDeleteFile: (fileId: string) => void;
   onMoveFile: (fileId: string, targetFolderId: string) => void;
+  characterRegistry?: CharacterRegistryFile;
+  onCastAdd: (name: string) => void;
+  onCastRename: (id: string, newName: string, updateScripts: boolean) => void;
+  onCastDelete: (id: string) => void;
+  onCastUpdate: (id: string, patch: { token_child_id?: string | null }) => void;
+  castUsage: (name: string) => number;
+  folioMaps: Array<{
+    path: string;
+    title: string;
+    dirty: boolean;
+    nodes: number;
+  }>;
+  activeMapPath: string | null;
+  onOpenMap: (path: string) => void;
+  onCreateMap: (name: string) => void;
+  onRenameMap: (path: string, newTitle: string) => void;
+  onDeleteMap: (path: string) => void;
+  thoughtFormulasQuestions: Array<{
+    question_id: string;
+    question_name: string;
+    recipeCount: number;
+    warningCount: number;
+  }>;
+  activeQuestionId: string | null;
+  onOpenQuestion: (questionId: string) => void;
+  onCreateQuestion: (name: string) => void;
+  onRenameQuestion: (questionId: string, newName: string) => void;
+  onDeleteQuestion: (questionId: string) => void;
+  onOpenTagBank: () => void;
 }
 
+type GalleryDomain = "scripts" | "maps" | "thoughts";
 type GalleryViewMode = "grid" | "list";
 type GallerySort = "name" | "unpublished";
 type MenuState =
   | { kind: "file"; id: string; left: number; top: number }
   | { kind: "folder"; id: string; left: number; top: number }
+  | { kind: "map"; id: string; left: number; top: number }
+  | { kind: "question"; id: string; left: number; top: number }
   | null;
-type CreateState = { kind: "file" | "folder"; value: string; error: string | null } | null;
+type CreateKind = "file" | "folder" | "map" | "question";
+type CreateState = { kind: CreateKind; value: string; error: string | null } | null;
 type RenameState =
   | { kind: "file"; file: ScriptFileAST }
   | { kind: "folder"; folder: ScriptFolder }
+  | { kind: "map"; path: string; title: string }
+  | { kind: "question"; questionId: string; name: string }
   | null;
 type DeleteConfirmState =
   | { kind: "file"; file: ScriptFileAST }
   | { kind: "folder"; folder: ScriptFolder }
+  | { kind: "map"; path: string; title: string; nodes: number }
+  | { kind: "question"; questionId: string; name: string; recipeCount: number }
   | null;
+
+const GALLERY_DOMAINS: ReadonlyArray<{
+  id: GalleryDomain;
+  label: string;
+}> = [
+  { id: "scripts", label: "Scripts" },
+  { id: "maps", label: "Maps" },
+  { id: "thoughts", label: "Thoughts" },
+];
+
+function countMapQuestions(doc: FolioMapDocument | undefined): number {
+  if (!doc) return 0;
+  const ids = new Set<string>();
+  for (const node of doc.nodes) {
+    if (node.type !== "questionBeat" && node.type !== "comboOutcome") continue;
+    const qid = (node.data as { questionId?: string }).questionId;
+    if (qid) ids.add(qid);
+  }
+  return ids.size;
+}
 
 const VIEW_STORAGE_KEY = "foliolit.filesGalleryView";
 
@@ -124,7 +185,28 @@ export function FilesGalleryPage({
   onRenameFile,
   onDeleteFile,
   onMoveFile,
+  characterRegistry,
+  onCastAdd,
+  onCastRename,
+  onCastDelete,
+  onCastUpdate,
+  castUsage,
+  folioMaps,
+  activeMapPath,
+  onOpenMap,
+  onCreateMap,
+  onRenameMap,
+  onDeleteMap,
+  thoughtFormulasQuestions,
+  activeQuestionId,
+  onOpenQuestion,
+  onCreateQuestion,
+  onRenameQuestion,
+  onDeleteQuestion,
+  onOpenTagBank,
 }: FilesGalleryPageProps) {
+  const [domain, setDomain] = useState<GalleryDomain>("scripts");
+  const [castOpen, setCastOpen] = useState(false);
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<GallerySort>("name");
@@ -276,12 +358,61 @@ export function FilesGalleryPage({
     dirtyFileIds,
   ]);
 
+  const filteredMaps = useMemo(() => {
+    const maps = folioMaps.slice().sort((a, b) => {
+      const at = a.title || a.path;
+      const bt = b.title || b.path;
+      return at.localeCompare(bt);
+    });
+    if (!normalizedQuery) return maps;
+    return maps.filter((m) => {
+      const fileName = m.path.split("/").pop() ?? m.path;
+      return (
+        m.title.toLowerCase().includes(normalizedQuery) ||
+        fileName.toLowerCase().includes(normalizedQuery) ||
+        m.path.toLowerCase().includes(normalizedQuery)
+      );
+    });
+  }, [folioMaps, normalizedQuery]);
+
+  const filteredQuestions = useMemo(() => {
+    const questions = thoughtFormulasQuestions.slice().sort((a, b) => {
+      const an = a.question_name || a.question_id;
+      const bn = b.question_name || b.question_id;
+      return an.localeCompare(bn);
+    });
+    if (!normalizedQuery) return questions;
+    return questions.filter(
+      (q) =>
+        q.question_name.toLowerCase().includes(normalizedQuery) ||
+        q.question_id.toLowerCase().includes(normalizedQuery)
+    );
+  }, [thoughtFormulasQuestions, normalizedQuery]);
+
+  const domainCounts: Record<GalleryDomain, number> = {
+    scripts: liveFiles.length,
+    maps: folioMaps.length,
+    thoughts: thoughtFormulasQuestions.length,
+  };
+  const castCount = characterRegistry?.characters.length ?? 0;
+  const selectDomain = (next: GalleryDomain) => {
+    if (next === domain) return;
+    setDomain(next);
+    setQuery("");
+    setCurrentFolderId(null);
+    setMenu(null);
+    setCreateState(null);
+  };
+
   const showFolderTiles =
-    effectiveFolderId === null && normalizedQuery === "" && orderedFolders.length > 0;
+    domain === "scripts" &&
+    effectiveFolderId === null &&
+    normalizedQuery === "" &&
+    orderedFolders.length > 0;
   const showFolderPill =
     effectiveFolderId === null || normalizedQuery !== "";
 
-  const openCreate = (kind: "file" | "folder") => {
+  const openCreate = (kind: CreateKind) => {
     setMenu(null);
     setCreateState({ kind, value: "", error: null });
   };
@@ -289,6 +420,34 @@ export function FilesGalleryPage({
   const submitCreate = () => {
     if (!createState) return;
     const value = createState.value.trim();
+    if (createState.kind === "map") {
+      if (!value) {
+        setCreateState({ ...createState, error: "Map name can't be empty." });
+        return;
+      }
+      if (/^[^/\\:*?"<>|.]+$/.test(value) === false) {
+        setCreateState({
+          ...createState,
+          error: "Use letters, numbers, spaces or - only.",
+        });
+        return;
+      }
+      onCreateMap(value);
+      setCreateState(null);
+      return;
+    }
+    if (createState.kind === "question") {
+      if (!value) {
+        setCreateState({
+          ...createState,
+          error: "Question name can't be empty.",
+        });
+        return;
+      }
+      onCreateQuestion(value);
+      setCreateState(null);
+      return;
+    }
     if (createState.kind === "folder") {
       if (!value) {
         setCreateState({ ...createState, error: "Folder name can't be empty." });
@@ -329,14 +488,40 @@ export function FilesGalleryPage({
     if (state.kind === "file") {
       const { base } = splitScriptFileName(state.file.fileName);
       setRenameValue(base || state.file.fileName);
-    } else {
+    } else if (state.kind === "folder") {
       setRenameValue(state.folder.name);
+    } else if (state.kind === "map") {
+      setRenameValue(state.title);
+    } else {
+      setRenameValue(state.name);
     }
   };
 
   const submitRename = () => {
     if (!renameState) return;
     const value = renameValue.trim();
+    if (renameState.kind === "map") {
+      if (!value) {
+        setRenameError("Map name can't be empty.");
+        return;
+      }
+      if (value !== renameState.title) {
+        onRenameMap(renameState.path, value);
+      }
+      setRenameState(null);
+      return;
+    }
+    if (renameState.kind === "question") {
+      if (!value) {
+        setRenameError("Question name can't be empty.");
+        return;
+      }
+      if (value !== renameState.name) {
+        onRenameQuestion(renameState.questionId, value);
+      }
+      setRenameState(null);
+      return;
+    }
     if (renameState.kind === "folder") {
       if (!value) {
         setRenameError("Folder name can't be empty.");
@@ -408,6 +593,25 @@ export function FilesGalleryPage({
         : { kind: "folder", id: folderId, ...menuPositionFor(anchor, 2) }
     );
   }, []);
+
+  const openMapMenu = useCallback((path: string, anchor: HTMLElement) => {
+    setMenu((prev) =>
+      prev && prev.kind === "map" && prev.id === path
+        ? null
+        : { kind: "map", id: path, ...menuPositionFor(anchor, 2) }
+    );
+  }, []);
+
+  const openQuestionMenu = useCallback(
+    (questionId: string, anchor: HTMLElement) => {
+      setMenu((prev) =>
+        prev && prev.kind === "question" && prev.id === questionId
+          ? null
+          : { kind: "question", id: questionId, ...menuPositionFor(anchor, 2) }
+      );
+    },
+    []
+  );
 
   const handleMoveFileTo = (fileId: string, targetFolderId: string) => {
     onMoveFile(fileId, targetFolderId);
@@ -928,6 +1132,369 @@ export function FilesGalleryPage({
     );
   };
 
+  type MapEntry = FilesGalleryPageProps["folioMaps"][number];
+  type QuestionEntry =
+    FilesGalleryPageProps["thoughtFormulasQuestions"][number];
+
+  const mapModeLabel = (path: string): string =>
+    project.folioMaps?.[path]?.mode === "week_flow" ? "Week Flow" : "Agnostic";
+
+  const renderMapMenu = (m: MapEntry) => {
+    if (!menu || menu.kind !== "map" || menu.id !== m.path) return null;
+    const title = m.title || m.path.split("/").pop() || m.path;
+    return (
+      <div
+        data-gallery-menu="true"
+        data-testid="mss-gallery-map-menu"
+        role="menu"
+        aria-label={`Actions for story map ${title}`}
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        className="fixed z-50 flex w-44 flex-col rounded-lg border p-1 text-xs shadow-xl"
+        style={{
+          left: menu.left,
+          top: menu.top,
+          borderColor: "var(--mss-border)",
+          background: "var(--mss-card-bg)",
+          color: "var(--mss-ink)",
+        }}
+      >
+        <button
+          type="button"
+          role="menuitem"
+          data-testid="mss-gallery-map-rename"
+          onClick={() => openRename({ kind: "map", path: m.path, title })}
+          className="flex min-h-[40px] items-center rounded-md px-2.5 text-left text-xs font-medium hover:opacity-80"
+        >
+          Rename map
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          data-testid="mss-gallery-map-delete"
+          onClick={() => {
+            setMenu(null);
+            setDeleteConfirm({
+              kind: "map",
+              path: m.path,
+              title,
+              nodes: m.nodes,
+            });
+          }}
+          className="flex min-h-[40px] items-center rounded-md px-2.5 text-left text-xs font-medium hover:opacity-80"
+          style={{ color: "#E11D48" }}
+        >
+          Delete map
+        </button>
+      </div>
+    );
+  };
+
+  const renderThoughtMenu = (q: QuestionEntry) => {
+    if (!menu || menu.kind !== "question" || menu.id !== q.question_id) {
+      return null;
+    }
+    const name = q.question_name || q.question_id;
+    return (
+      <div
+        data-gallery-menu="true"
+        data-testid="mss-gallery-thought-menu"
+        role="menu"
+        aria-label={`Actions for question ${name}`}
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        className="fixed z-50 flex w-44 flex-col rounded-lg border p-1 text-xs shadow-xl"
+        style={{
+          left: menu.left,
+          top: menu.top,
+          borderColor: "var(--mss-border)",
+          background: "var(--mss-card-bg)",
+          color: "var(--mss-ink)",
+        }}
+      >
+        <button
+          type="button"
+          role="menuitem"
+          data-testid="mss-gallery-thought-rename"
+          onClick={() =>
+            openRename({
+              kind: "question",
+              questionId: q.question_id,
+              name: q.question_name,
+            })
+          }
+          className="flex min-h-[40px] items-center rounded-md px-2.5 text-left text-xs font-medium hover:opacity-80"
+        >
+          Rename question
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          data-testid="mss-gallery-thought-delete"
+          onClick={() => {
+            setMenu(null);
+            setDeleteConfirm({
+              kind: "question",
+              questionId: q.question_id,
+              name,
+              recipeCount: q.recipeCount,
+            });
+          }}
+          className="flex min-h-[40px] items-center rounded-md px-2.5 text-left text-xs font-medium hover:opacity-80"
+          style={{ color: "#E11D48" }}
+        >
+          Delete question
+        </button>
+      </div>
+    );
+  };
+
+  const renderMapItem = (m: MapEntry, asRow: boolean) => {
+    const fileName = m.path.split("/").pop() ?? m.path;
+    const title = m.title || fileName;
+    const modeLabel = mapModeLabel(m.path);
+    const questionCount = countMapQuestions(project.folioMaps?.[m.path]);
+    const isActive = activeMapPath === m.path;
+    const common = (
+      <>
+        <div className="flex min-w-0 flex-1 items-start gap-2">
+          <MapIcon
+            className="mt-0.5 h-4 w-4 shrink-0"
+            aria-hidden="true"
+            style={{ color: "var(--mss-cta)" }}
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span
+                data-testid="mss-gallery-map-mode"
+                className="rounded border px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide"
+                style={{
+                  borderColor: "var(--mss-border)",
+                  color: "var(--mss-ink-muted)",
+                }}
+              >
+                {modeLabel}
+              </span>
+              {m.dirty && (
+                <span
+                  data-testid="mss-gallery-map-dirty-dot"
+                  title="Unsynced map changes"
+                  aria-label="unsynced map changes"
+                  className="inline-block h-1.5 w-1.5 rounded-full"
+                  style={{ background: "var(--mss-warning, #d97706)" }}
+                />
+              )}
+            </div>
+            <div
+              data-testid="mss-gallery-map-title"
+              title={title}
+              className="mt-1 break-words text-xs font-semibold leading-snug"
+            >
+              {title}
+            </div>
+            <div
+              data-testid="mss-gallery-map-count"
+              className="mt-0.5 text-[10px] tabular-nums"
+              style={{ color: "var(--mss-ink-muted)" }}
+            >
+              {m.nodes} node{m.nodes === 1 ? "" : "s"} · {questionCount}{" "}
+              question{questionCount === 1 ? "" : "s"}
+            </div>
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            data-testid="mss-gallery-map-open"
+            onClick={() => onOpenMap(m.path)}
+            className="mss-touch-target inline-flex min-h-[44px] items-center rounded-lg px-3 text-xs font-semibold sm:min-h-[34px]"
+            style={{
+              background: "var(--mss-cta)",
+              color: "var(--mss-cta-ink)",
+            }}
+          >
+            Open
+          </button>
+          <button
+            type="button"
+            data-testid="mss-gallery-map-more-btn"
+            aria-label={`Actions for story map ${title}`}
+            aria-haspopup="menu"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              openMapMenu(m.path, e.currentTarget);
+            }}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border text-xs hover:opacity-80"
+            style={{
+              borderColor: "var(--mss-border)",
+              color: "var(--mss-ink-muted)",
+            }}
+          >
+            <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      </>
+    );
+    if (asRow) {
+      return (
+        <div
+          key={m.path}
+          data-testid="mss-gallery-map-row"
+          data-map-path={m.path}
+          className="relative flex min-w-0 flex-wrap items-center gap-2 border-b px-3 py-2 last:border-b-0"
+          style={{
+            borderColor: "var(--mss-border)",
+            background: isActive
+              ? "color-mix(in srgb, var(--mss-cta) 8%, transparent)"
+              : undefined,
+          }}
+        >
+          {common}
+          {renderMapMenu(m)}
+        </div>
+      );
+    }
+    return (
+      <div
+        key={m.path}
+        data-testid="mss-gallery-map-card"
+        data-map-path={m.path}
+        className="relative flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border p-3 shadow-sm"
+        style={{
+          borderColor: isActive ? "var(--mss-cta)" : "var(--mss-border)",
+          background: "var(--mss-card-bg)",
+          color: "var(--mss-ink)",
+        }}
+      >
+        {common}
+        {renderMapMenu(m)}
+      </div>
+    );
+  };
+
+  const renderThoughtItem = (q: QuestionEntry, asRow: boolean) => {
+    const title = q.question_name || q.question_id;
+    const isActive = activeQuestionId === q.question_id;
+    const warningTitle = `${q.warningCount} warning${
+      q.warningCount === 1 ? "" : "s"
+    } — Unresolved Thought Connection or dialogue warning`;
+    const common = (
+      <>
+        <div className="flex min-w-0 flex-1 items-start gap-2">
+          <Sparkles
+            className="mt-0.5 h-4 w-4 shrink-0"
+            aria-hidden="true"
+            style={{ color: "var(--mss-cta)" }}
+          />
+          <div className="min-w-0 flex-1">
+            <div
+              data-testid="mss-gallery-thought-title"
+              title={title}
+              className="break-words text-xs font-semibold leading-snug"
+            >
+              {title}
+            </div>
+            <div
+              className="mt-0.5 truncate font-mono text-[10px]"
+              style={{ color: "var(--mss-ink-muted)" }}
+              title={q.question_id}
+            >
+              {q.question_id}
+            </div>
+            <div
+              className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]"
+              style={{ color: "var(--mss-ink-muted)" }}
+            >
+              <span
+                data-testid="mss-gallery-thought-recipe-count"
+                className="tabular-nums"
+              >
+                {q.recipeCount} recipe{q.recipeCount === 1 ? "" : "s"}
+              </span>
+              {q.warningCount > 0 && (
+                <span
+                  data-testid="mss-gallery-thought-warning-dot"
+                  title={warningTitle}
+                  aria-label={warningTitle}
+                  className="inline-block h-2 w-2 rounded-full"
+                  style={{ background: "var(--mss-warning, #d97706)" }}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            data-testid="mss-gallery-thought-open"
+            onClick={() => onOpenQuestion(q.question_id)}
+            className="mss-touch-target inline-flex min-h-[44px] items-center rounded-lg px-3 text-xs font-semibold sm:min-h-[34px]"
+            style={{
+              background: "var(--mss-cta)",
+              color: "var(--mss-cta-ink)",
+            }}
+          >
+            Open
+          </button>
+          <button
+            type="button"
+            data-testid="mss-gallery-thought-more-btn"
+            aria-label={`Actions for question ${title}`}
+            aria-haspopup="menu"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              openQuestionMenu(q.question_id, e.currentTarget);
+            }}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border text-xs hover:opacity-80"
+            style={{
+              borderColor: "var(--mss-border)",
+              color: "var(--mss-ink-muted)",
+            }}
+          >
+            <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      </>
+    );
+    if (asRow) {
+      return (
+        <div
+          key={q.question_id}
+          data-testid="mss-gallery-thought-row"
+          data-question-id={q.question_id}
+          className="relative flex min-w-0 flex-wrap items-center gap-2 border-b px-3 py-2 last:border-b-0"
+          style={{
+            borderColor: "var(--mss-border)",
+            background: isActive
+              ? "color-mix(in srgb, var(--mss-cta) 8%, transparent)"
+              : undefined,
+          }}
+        >
+          {common}
+          {renderThoughtMenu(q)}
+        </div>
+      );
+    }
+    return (
+      <div
+        key={q.question_id}
+        data-testid="mss-gallery-thought-card"
+        data-question-id={q.question_id}
+        className="relative flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border p-3 shadow-sm"
+        style={{
+          borderColor: isActive ? "var(--mss-cta)" : "var(--mss-border)",
+          background: "var(--mss-card-bg)",
+          color: "var(--mss-ink)",
+        }}
+      >
+        {common}
+        {renderThoughtMenu(q)}
+      </div>
+    );
+  };
+
   const fileDeleteRefs =
     deleteConfirm?.kind === "file"
       ? findQuestionsReferencingDialogue(
@@ -957,6 +1524,62 @@ export function FilesGalleryPage({
           background: "var(--mss-card-bg)",
         }}
       >
+        {/* 3-pill domain switcher + shared Cast trigger */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div
+            role="tablist"
+            aria-label="File domains"
+            data-testid="mss-gallery-domains"
+            className="grid min-w-0 flex-1 grid-cols-3 gap-1 rounded-xl border p-0.5 sm:max-w-[360px]"
+            style={{
+              borderColor: "var(--mss-border)",
+              background: "var(--mss-canvas-bg)",
+            }}
+          >
+            {GALLERY_DOMAINS.map((d) => {
+              const active = domain === d.id;
+              return (
+                <button
+                  key={d.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-testid={`mss-gallery-domain-${d.id}`}
+                  onClick={() => selectDomain(d.id)}
+                  className="mss-pill min-h-[36px] min-w-0 truncate px-1.5 py-1 text-[11px] font-semibold transition-colors"
+                  style={
+                    active
+                      ? {
+                          background: "var(--mss-surface-elevated)",
+                          color: "var(--mss-cta)",
+                          border: "1px solid var(--mss-border)",
+                        }
+                      : {
+                          color: "var(--mss-ink-muted)",
+                          border: "1px solid transparent",
+                        }
+                  }
+                >
+                  {d.label} ({domainCounts[d.id]})
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            data-testid="mss-gallery-open-cast-modal"
+            onClick={() => setCastOpen(true)}
+            className="mss-touch-target inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-opacity hover:opacity-80"
+            style={{
+              borderColor: "var(--mss-border)",
+              color: "var(--mss-ink)",
+            }}
+          >
+            <Users className="h-3.5 w-3.5" aria-hidden="true" />
+            Cast ({castCount})
+          </button>
+        </div>
+
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <button
@@ -981,7 +1604,11 @@ export function FilesGalleryPage({
               <button
                 type="button"
                 data-testid="mss-files-breadcrumb-all"
-                aria-current={effectiveFolderId === null ? "page" : undefined}
+                aria-current={
+                  domain !== "scripts" || effectiveFolderId === null
+                    ? "page"
+                    : undefined
+                }
                 onClick={() => {
                   setCurrentFolderId(null);
                   setQuery("");
@@ -989,12 +1616,16 @@ export function FilesGalleryPage({
                 className="rounded px-1.5 py-0.5 font-semibold hover:opacity-75"
                 style={{
                   color:
-                    effectiveFolderId === null
+                    domain !== "scripts" || effectiveFolderId === null
                       ? "var(--mss-cta)"
                       : "var(--mss-ink-muted)",
                 }}
               >
-                All Files
+                {domain === "scripts"
+                  ? "All Files"
+                  : domain === "maps"
+                    ? "All Maps"
+                    : "All Thoughts"}
               </button>
               {currentFolder && (
                 <>
@@ -1070,10 +1701,22 @@ export function FilesGalleryPage({
             <input
               type="search"
               data-testid="mss-files-search"
-              aria-label="Search scripts"
+              aria-label={
+                domain === "scripts"
+                  ? "Search scripts"
+                  : domain === "maps"
+                    ? "Search story maps"
+                    : "Search questions"
+              }
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search scripts, folders, dialogue..."
+              placeholder={
+                domain === "scripts"
+                  ? "Search scripts, folders, dialogue..."
+                  : domain === "maps"
+                    ? "Search story maps..."
+                    : "Search questions..."
+              }
               className="min-w-0 flex-1 bg-transparent text-[16px] outline-none sm:text-xs"
               style={{ color: "var(--mss-ink)" }}
             />
@@ -1088,47 +1731,97 @@ export function FilesGalleryPage({
               </button>
             )}
           </div>
-          <select
-            data-testid="mss-files-sort"
-            aria-label="Sort scripts"
-            value={sort}
-            onChange={(e) => setSort(e.target.value as GallerySort)}
-            className="min-h-[36px] rounded-lg border px-2 text-xs outline-none"
-            style={{
-              borderColor: "var(--mss-border)",
-              background: "var(--mss-card-bg)",
-              color: "var(--mss-ink)",
-            }}
-          >
-            <option value="name">Name A–Z</option>
-            <option value="unpublished">Unpublished First</option>
-          </select>
-          <button
-            type="button"
-            data-testid="mss-files-new-script"
-            onClick={() => openCreate("file")}
-            className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold"
-            style={{
-              borderColor: "var(--mss-cta)",
-              color: "var(--mss-cta)",
-            }}
-          >
-            <FilePlus2 className="h-3.5 w-3.5" aria-hidden="true" />
-            + New Script
-          </button>
-          <button
-            type="button"
-            data-testid="mss-files-new-folder"
-            onClick={() => openCreate("folder")}
-            className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold"
-            style={{
-              borderColor: "var(--mss-border)",
-              color: "var(--mss-ink)",
-            }}
-          >
-            <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
-            + New Folder
-          </button>
+          {domain === "scripts" && (
+            <select
+              data-testid="mss-files-sort"
+              aria-label="Sort scripts"
+              value={sort}
+              onChange={(e) => setSort(e.target.value as GallerySort)}
+              className="min-h-[36px] rounded-lg border px-2 text-xs outline-none"
+              style={{
+                borderColor: "var(--mss-border)",
+                background: "var(--mss-card-bg)",
+                color: "var(--mss-ink)",
+              }}
+            >
+              <option value="name">Name A–Z</option>
+              <option value="unpublished">Unpublished First</option>
+            </select>
+          )}
+          {domain === "scripts" && (
+            <>
+              <button
+                type="button"
+                data-testid="mss-files-new-script"
+                onClick={() => openCreate("file")}
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold"
+                style={{
+                  borderColor: "var(--mss-cta)",
+                  color: "var(--mss-cta)",
+                }}
+              >
+                <FilePlus2 className="h-3.5 w-3.5" aria-hidden="true" />
+                + New Script
+              </button>
+              <button
+                type="button"
+                data-testid="mss-files-new-folder"
+                onClick={() => openCreate("folder")}
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold"
+                style={{
+                  borderColor: "var(--mss-border)",
+                  color: "var(--mss-ink)",
+                }}
+              >
+                <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                + New Folder
+              </button>
+            </>
+          )}
+          {domain === "maps" && (
+            <button
+              type="button"
+              data-testid="mss-files-new-map"
+              onClick={() => openCreate("map")}
+              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold"
+              style={{
+                borderColor: "var(--mss-cta)",
+                color: "var(--mss-cta)",
+              }}
+            >
+              <MapIcon className="h-3.5 w-3.5" aria-hidden="true" />
+              + New Map
+            </button>
+          )}
+          {domain === "thoughts" && (
+            <>
+              <button
+                type="button"
+                data-testid="mss-gallery-tag-bank"
+                onClick={onOpenTagBank}
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold"
+                style={{
+                  borderColor: "var(--mss-border)",
+                  color: "var(--mss-ink)",
+                }}
+              >
+                Tag Bank
+              </button>
+              <button
+                type="button"
+                data-testid="mss-files-new-question"
+                onClick={() => openCreate("question")}
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold"
+                style={{
+                  borderColor: "var(--mss-cta)",
+                  color: "var(--mss-cta)",
+                }}
+              >
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                + New Question
+              </button>
+            </>
+          )}
         </div>
 
         {createState && (
@@ -1147,7 +1840,11 @@ export function FilesGalleryPage({
                       ? folderNameById.get(effectiveFolderId) ?? "Default"
                       : folderNameById.get(defaultFolderId) ?? "Default"
                   }`
-                : "New folder"}
+                : createState.kind === "folder"
+                  ? "New folder"
+                  : createState.kind === "map"
+                    ? "New story map"
+                    : "New Thought Connection question"}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <input
@@ -1157,7 +1854,11 @@ export function FilesGalleryPage({
                 aria-label={
                   createState.kind === "file"
                     ? "New script name"
-                    : "New folder name"
+                    : createState.kind === "folder"
+                      ? "New folder name"
+                      : createState.kind === "map"
+                        ? "New map name"
+                        : "New question name"
                 }
                 value={createState.value}
                 onChange={(e) =>
@@ -1179,7 +1880,11 @@ export function FilesGalleryPage({
                 placeholder={
                   createState.kind === "file"
                     ? "ScriptName (.dialogue)"
-                    : "Folder name"
+                    : createState.kind === "folder"
+                      ? "Folder name"
+                      : createState.kind === "map"
+                        ? "act-2 (no extension)"
+                        : "How Are You?"
                 }
                 className="min-w-0 flex-1 rounded-lg border bg-transparent px-2.5 py-1.5 text-[16px] outline-none sm:text-xs"
                 style={{
@@ -1227,6 +1932,8 @@ export function FilesGalleryPage({
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        {domain === "scripts" && (
+          <>
         {showFolderTiles && (
           <section className="mb-5" aria-label="Folders">
             <h2
@@ -1465,6 +2172,180 @@ export function FilesGalleryPage({
             </div>
           )}
         </section>
+          </>
+        )}
+
+        {domain === "maps" && (
+          <section aria-label="Story Maps">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <h2
+                className="text-[10px] font-bold uppercase tracking-wider"
+                style={{ color: "var(--mss-ink-muted)" }}
+              >
+                Story Maps ({filteredMaps.length})
+                {normalizedQuery ? ` · matching “${query.trim()}”` : ""}
+              </h2>
+            </div>
+            {filteredMaps.length === 0 ? (
+              <div
+                data-testid="mss-gallery-maps-empty"
+                className="rounded-xl border border-dashed p-8 text-center text-xs"
+                style={{
+                  borderColor: "var(--mss-border)",
+                  color: "var(--mss-ink-muted)",
+                }}
+              >
+                {normalizedQuery ? (
+                  <>
+                    <p>No story maps match “{query.trim()}”.</p>
+                    <button
+                      type="button"
+                      data-testid="mss-files-clear-search"
+                      onClick={() => setQuery("")}
+                      className="mt-3 inline-flex min-h-[40px] items-center rounded-lg border px-3 text-xs font-semibold"
+                      style={{
+                        borderColor: "var(--mss-border)",
+                        color: "var(--mss-ink)",
+                      }}
+                    >
+                      Clear search
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <p>No story maps yet.</p>
+                    <button
+                      type="button"
+                      data-testid="mss-gallery-empty-new-map"
+                      onClick={() => openCreate("map")}
+                      className="mt-3 inline-flex min-h-[40px] items-center gap-1 rounded-lg px-3 text-xs font-semibold"
+                      style={{
+                        background: "var(--mss-cta)",
+                        color: "var(--mss-cta-ink)",
+                      }}
+                    >
+                      <MapIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                      + New Map
+                    </button>
+                  </>
+                )}
+              </div>
+            ) : viewMode === "grid" ? (
+              <div
+                data-testid="mss-gallery-map-grid"
+                className="grid gap-3"
+                style={{
+                  gridTemplateColumns:
+                    "repeat(auto-fill, minmax(min(100%, 260px), 1fr))",
+                }}
+              >
+                {filteredMaps.map((m) => renderMapItem(m, false))}
+              </div>
+            ) : (
+              <div
+                data-testid="mss-gallery-map-list"
+                className="overflow-hidden rounded-xl border"
+                style={{ borderColor: "var(--mss-border)" }}
+              >
+                {filteredMaps.map((m) => renderMapItem(m, true))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {domain === "thoughts" && (
+          <section aria-label="Thought Connections">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <h2
+                className="text-[10px] font-bold uppercase tracking-wider"
+                style={{ color: "var(--mss-ink-muted)" }}
+              >
+                Thoughts ({filteredQuestions.length})
+                {normalizedQuery ? ` · matching “${query.trim()}”` : ""}
+              </h2>
+            </div>
+            {filteredQuestions.length === 0 ? (
+              <div
+                data-testid="mss-gallery-thoughts-empty"
+                className="rounded-xl border border-dashed p-8 text-center text-xs"
+                style={{
+                  borderColor: "var(--mss-border)",
+                  color: "var(--mss-ink-muted)",
+                }}
+              >
+                {normalizedQuery ? (
+                  <>
+                    <p>No questions match “{query.trim()}”.</p>
+                    <button
+                      type="button"
+                      data-testid="mss-files-clear-search"
+                      onClick={() => setQuery("")}
+                      className="mt-3 inline-flex min-h-[40px] items-center rounded-lg border px-3 text-xs font-semibold"
+                      style={{
+                        borderColor: "var(--mss-border)",
+                        color: "var(--mss-ink)",
+                      }}
+                    >
+                      Clear search
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <p>No Thought Connections yet.</p>
+                    <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        data-testid="mss-gallery-empty-tag-bank"
+                        onClick={onOpenTagBank}
+                        className="inline-flex min-h-[40px] items-center rounded-lg border px-3 text-xs font-semibold"
+                        style={{
+                          borderColor: "var(--mss-border)",
+                          color: "var(--mss-ink)",
+                        }}
+                      >
+                        Tag Bank
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="mss-gallery-empty-new-question"
+                        onClick={() => openCreate("question")}
+                        className="inline-flex min-h-[40px] items-center gap-1 rounded-lg px-3 text-xs font-semibold"
+                        style={{
+                          background: "var(--mss-cta)",
+                          color: "var(--mss-cta-ink)",
+                        }}
+                      >
+                        <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                        + New Question
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            ) : viewMode === "grid" ? (
+              <div
+                data-testid="mss-gallery-thought-grid"
+                className="grid gap-3"
+                style={{
+                  gridTemplateColumns:
+                    "repeat(auto-fill, minmax(min(100%, 260px), 1fr))",
+                }}
+              >
+                {filteredQuestions.map((q) =>
+                  renderThoughtItem(q, false)
+                )}
+              </div>
+            ) : (
+              <div
+                data-testid="mss-gallery-thought-list"
+                className="overflow-hidden rounded-xl border"
+                style={{ borderColor: "var(--mss-border)" }}
+              >
+                {filteredQuestions.map((q) => renderThoughtItem(q, true))}
+              </div>
+            )}
+          </section>
+        )}
       </div>
 
       {/* Rename modal */}
@@ -1483,7 +2364,11 @@ export function FilesGalleryPage({
             aria-label={
               renameState.kind === "file"
                 ? `Rename ${renameState.file.fileName}`
-                : `Rename folder ${renameState.folder.name}`
+                : renameState.kind === "folder"
+                  ? `Rename folder ${renameState.folder.name}`
+                  : renameState.kind === "map"
+                    ? `Rename story map ${renameState.title}`
+                    : `Rename question ${renameState.name}`
             }
             data-testid="mss-gallery-rename-dialog"
             className="w-full max-w-sm rounded-2xl border p-4 shadow-xl"
@@ -1498,14 +2383,24 @@ export function FilesGalleryPage({
               Rename{" "}
               {renameState.kind === "file"
                 ? renameState.file.fileName
-                : `folder "${renameState.folder.name}"`}
+                : renameState.kind === "folder"
+                  ? `folder "${renameState.folder.name}"`
+                  : renameState.kind === "map"
+                    ? `story map "${renameState.title}"`
+                    : `question "${renameState.name}"`}
             </h3>
             <input
               autoFocus
               type="text"
               data-testid="mss-gallery-rename-input"
               aria-label={
-                renameState.kind === "file" ? "New file name" : "New folder name"
+                renameState.kind === "file"
+                  ? "New file name"
+                  : renameState.kind === "folder"
+                    ? "New folder name"
+                    : renameState.kind === "map"
+                      ? "New map name"
+                      : "New question name"
               }
               value={renameValue}
               onChange={(e) => {
@@ -1765,6 +2660,71 @@ export function FilesGalleryPage({
             />
           );
         })()}
+
+      {deleteConfirm?.kind === "map" && (
+        <SidebarConfirmDialog
+          title={`Delete story map "${deleteConfirm.title}"?`}
+          body={
+            <>
+              <p>
+                The {deleteConfirm.nodes} node
+                {deleteConfirm.nodes === 1 ? "" : "s"} on this planning map are
+                removed. Your scripts, folders and sticky notes are NOT touched.
+              </p>
+              <p style={{ color: "var(--mss-ink-muted)" }}>
+                On your next push, GitHub deletes {deleteConfirm.path}. Script
+                text is never affected — only the planning canvas goes away.
+              </p>
+            </>
+          }
+          confirmLabel="Delete map"
+          onCancel={() => setDeleteConfirm(null)}
+          onConfirm={() => {
+            onDeleteMap(deleteConfirm.path);
+            setDeleteConfirm(null);
+          }}
+        />
+      )}
+
+      {deleteConfirm?.kind === "question" && (
+        <SidebarConfirmDialog
+          title={`Delete question "${deleteConfirm.name}"?`}
+          body={
+            <>
+              <p>
+                This removes <code>{deleteConfirm.questionId}</code> and its{" "}
+                <strong>
+                  {deleteConfirm.recipeCount} mix
+                  {deleteConfirm.recipeCount === 1 ? "" : "es"}
+                </strong>{" "}
+                from <code>thought_formulas.folioformula</code>.
+              </p>
+              <p style={{ color: "var(--mss-ink-muted)" }}>
+                Referenced <code>.dialogue</code> scripts are never deleted. You
+                can undo with Ctrl/Cmd+Z.
+              </p>
+            </>
+          }
+          confirmLabel="Delete question"
+          onCancel={() => setDeleteConfirm(null)}
+          onConfirm={() => {
+            onDeleteQuestion(deleteConfirm.questionId);
+            setDeleteConfirm(null);
+          }}
+        />
+      )}
+
+      <CastRegistryModal
+        open={castOpen}
+        onClose={() => setCastOpen(false)}
+        project={project}
+        characterRegistry={characterRegistry}
+        onCastAdd={onCastAdd}
+        onCastRename={onCastRename}
+        onCastDelete={onCastDelete}
+        onCastUpdate={onCastUpdate}
+        castUsage={castUsage}
+      />
     </div>
   );
 }

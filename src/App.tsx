@@ -400,6 +400,7 @@ function AppInner() {
   );
   const [activeMapPathRaw, setActiveMapPathRaw] = useState<string | null>(null);
   const [activeQuestionId, setActiveQuestionId] = useState<string | null>(null);
+  const [tagBankRequestNonce, setTagBankRequestNonce] = useState(0);
   const [previewWidthPx, setPreviewWidthPx] = useState(460);
   const [isResizingPreview, setIsResizingPreview] = useState(false);
   /** Beat touched by Undo/Redo or notification teleport; nonce replays the arrival ring. */
@@ -1032,6 +1033,25 @@ function AppInner() {
     );
     setActiveMapPathRaw(path);
   }, []);
+
+  const handleRenameMap = useCallback(
+    (path: string, rawTitle: string) => {
+      const title = rawTitle.trim();
+      if (!title) return;
+      setProject((p) => {
+        const current = p?.folioMaps?.[path];
+        if (!p || !current || current.title === title) return p;
+        return {
+          ...p,
+          folioMaps: {
+            ...(p.folioMaps ?? {}),
+            [path]: { ...current, title },
+          },
+        };
+      });
+    },
+    []
+  );
 
   const handleDeleteMap = useCallback(
     (path: string) => {
@@ -1773,6 +1793,15 @@ function AppInner() {
     },
     [isCompact, isMobile, closeOverlay, ensureFolioMap, navigateRoute]
   );
+
+  const handleOpenTagBank = useCallback(() => {
+    setFocusMode(false);
+    if (isCompact) closeOverlay();
+    lastAppliedRouteRef.current = "thoughts";
+    setViewMode("formulas");
+    navigateRoute("thoughts");
+    setTagBankRequestNonce((n) => n + 1);
+  }, [isCompact, closeOverlay, navigateRoute]);
 
   const handleOpenFilesGallery = useCallback(() => {
     lastAppliedRouteRef.current = "files";
@@ -2807,6 +2836,7 @@ function AppInner() {
                     navigateRoute("map");
                   }}
                   onCreateMap={handleCreateMap}
+                  onRenameMap={handleRenameMap}
                   onDeleteMap={handleDeleteMap}
                   folderFocus={folderFocus}
                   thoughtFormulasQuestions={thoughtFormulasQuestions}
@@ -2820,6 +2850,7 @@ function AppInner() {
                   onCreateQuestion={handleCreateQuestion}
                   onRenameQuestion={handleRenameQuestion}
                   onDeleteQuestion={handleDeleteQuestion}
+                  onOpenTagBank={handleOpenTagBank}
                   getDialogueFormulaRefs={getDialogueFormulaRefs}
                   onCreateFolder={handleCreateFolder}
                   onRenameFolder={handleRenameFolder}
@@ -2862,6 +2893,44 @@ function AppInner() {
                       onRenameFile={handleRenameFile}
                       onDeleteFile={handleDeleteFile}
                       onMoveFile={handleMoveFile}
+                      characterRegistry={project.characterRegistry}
+                      onCastAdd={(name) => {
+                        registerCharacter(name);
+                      }}
+                      onCastRename={handleCastRename}
+                      onCastDelete={handleCastDelete}
+                      onCastUpdate={handleCastUpdate}
+                      castUsage={handleCastUsage}
+                      folioMaps={folioMapList.map((path) => ({
+                        path,
+                        title: project.folioMaps?.[path]?.title ?? path,
+                        nodes: project.folioMaps?.[path]?.nodes.length ?? 0,
+                        dirty:
+                          serializeFolioMap(project.folioMaps?.[path]!) !==
+                          project.folioMapsBaseline?.[path],
+                      }))}
+                      activeMapPath={activeMapPath}
+                      onOpenMap={(path) => {
+                        setActiveMapPathRaw(path);
+                        lastAppliedRouteRef.current = "map";
+                        setViewMode("map");
+                        navigateRoute("map");
+                      }}
+                      onCreateMap={handleCreateMap}
+                      onRenameMap={handleRenameMap}
+                      onDeleteMap={handleDeleteMap}
+                      thoughtFormulasQuestions={thoughtFormulasQuestions}
+                      activeQuestionId={activeQuestionId}
+                      onOpenQuestion={(qId) => {
+                        setActiveQuestionId(qId);
+                        lastAppliedRouteRef.current = "thoughts";
+                        setViewMode("formulas");
+                        navigateRoute("thoughts");
+                      }}
+                      onCreateQuestion={handleCreateQuestion}
+                      onRenameQuestion={handleRenameQuestion}
+                      onDeleteQuestion={handleDeleteQuestion}
+                      onOpenTagBank={handleOpenTagBank}
                     />
                   )}
 
@@ -2988,6 +3057,7 @@ function AppInner() {
                       canUndo={canUndoFormulas}
                       canRedo={canRedoFormulas}
                       externalTresRequest={tresRequestNonce}
+                      openWordsRequest={tagBankRequestNonce}
                     />
                   )}
                 </m.div>

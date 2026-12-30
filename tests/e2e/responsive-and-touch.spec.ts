@@ -120,22 +120,25 @@ test.describe("Mobile Phone UX (iPhone 14 — 390×844, touch)", () => {
     await page.getByRole("button", { name: /Toggle Folders/i }).click();
     await expect(page.getByTestId("mss-functions-sheet")).toHaveCount(0);
 
-    // Sidebar opens as full-height slide-over drawer with 4 segmented tabs
+    // Sidebar opens as a full-height drawer with the 3-pill carousel + footer.
     const sidebar = page.getByTestId("mss-folder-sidebar");
     await expect(sidebar).toBeVisible();
     await expect(sidebar).toHaveAttribute("data-drawer", "true");
-    await expect(page.getByTestId("mss-sidebar-segment-files")).toBeVisible();
-    await expect(page.getByTestId("mss-sidebar-segment-cast")).toBeVisible();
-    await expect(page.getByTestId("mss-sidebar-segment-thoughts")).toBeVisible();
-    await expect(page.getByTestId("mss-sidebar-segment-maps")).toBeVisible();
+    await expect(page.getByTestId("mss-sidebar-pill-scripts")).toBeVisible();
+    await expect(page.getByTestId("mss-sidebar-pill-maps")).toBeVisible();
+    await expect(page.getByTestId("mss-sidebar-pill-thoughts")).toBeVisible();
 
-    await page.getByTestId("mss-sidebar-segment-cast").click();
+    await page.getByTestId("mss-open-cast-modal").click();
+    await expect(page.getByTestId("mss-cast-modal")).toBeVisible();
     await expect(page.getByTestId("mss-cast-list")).toBeVisible();
-    await page.getByTestId("mss-sidebar-segment-thoughts").click();
-    await expect(page.getByTestId("mss-formula-sidebar-section")).toBeVisible();
-    await page.getByTestId("mss-sidebar-segment-maps").click();
+    await page.getByTestId("mss-cast-modal-close").click();
+    await expect(page.getByTestId("mss-cast-modal")).toHaveCount(0);
+
+    await page.getByTestId("mss-sidebar-pill-thoughts").click();
+    await expect(page.getByTestId("mss-formula-create")).toBeVisible();
+    await page.getByTestId("mss-sidebar-pill-maps").click();
     await expect(page.getByTestId("mss-map-create")).toBeVisible();
-    await page.getByTestId("mss-sidebar-segment-files").click();
+    await page.getByTestId("mss-sidebar-pill-scripts").click();
 
     // Touch-visible ⋯ button on file rows opens the Rename/Delete action sheet
     const moreBtn = page.getByTestId("mss-file-more-btn").first();

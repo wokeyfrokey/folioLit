@@ -12,6 +12,16 @@ async function openSandboxDiagram(page: Page) {
   await expect(page.getByTestId("mss-dialogue-row").first()).toBeVisible();
 }
 
+async function openCastModal(page: Page) {
+  await page.getByTestId("mss-open-cast-modal").click();
+  await expect(page.getByTestId("mss-cast-modal")).toBeVisible();
+}
+
+async function closeCastModal(page: Page) {
+  await page.getByTestId("mss-cast-modal-close").click();
+  await expect(page.getByTestId("mss-cast-modal")).toHaveCount(0);
+}
+
 async function openSpeakerMenu(page: Page) {
   const row = page.getByTestId("mss-dialogue-row").first();
   await row.hover();
@@ -20,9 +30,9 @@ async function openSpeakerMenu(page: Page) {
 }
 
 test.describe("Character Speaker Constants", () => {
-  test("CAST-01: sidebar Characters section registers a speaker", async ({ page }) => {
+  test("CAST-01: sidebar Cast modal registers a speaker", async ({ page }) => {
     await openSandboxDiagram(page);
-    await page.getByTestId("mss-cast-toggle").click();
+    await openCastModal(page);
     await page.getByTestId("mss-cast-new-name").fill("Lady Vane");
     await page.getByTestId("mss-cast-add").click();
     const entries = page.getByTestId("mss-cast-entry");
@@ -40,9 +50,10 @@ test.describe("Character Speaker Constants", () => {
     page,
   }) => {
     await openSandboxDiagram(page);
-    await page.getByTestId("mss-cast-toggle").click();
+    await openCastModal(page);
     await page.getByTestId("mss-cast-new-name").fill("Gabriel");
     await page.getByTestId("mss-cast-add").click();
+    await closeCastModal(page);
 
     await openSpeakerMenu(page);
     const option = page
@@ -87,11 +98,12 @@ test.describe("Character Speaker Constants", () => {
 
     const row = page.getByTestId("mss-dialogue-row").first();
     await expect(row.getByTestId("mss-inline-speaker")).toHaveValue("The Ferryman");
-    // Immediately in the registry: the sidebar section lists it.
-    await page.getByTestId("mss-cast-toggle").click();
+    // Immediately in the registry: the shared Cast modal lists it.
+    await openCastModal(page);
     await expect(
       page.getByTestId("mss-cast-entry").filter({ hasText: "The Ferryman" })
     ).toHaveCount(1);
+    await closeCastModal(page);
     // And it appears as a cast option on any other line.
     const second = page.getByTestId("mss-dialogue-row").nth(1);
     await second.hover();
@@ -105,7 +117,7 @@ test.describe("Character Speaker Constants", () => {
     page,
   }) => {
     await openSandboxDiagram(page);
-    await page.getByTestId("mss-cast-toggle").click();
+    await openCastModal(page);
     // Repo-backed sync cue: header indicator + caption name the tracked file.
     const castCaption = page.getByTestId("mss-cast-repo-caption");
     await expect(castCaption).toBeVisible();

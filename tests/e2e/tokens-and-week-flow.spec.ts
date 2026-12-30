@@ -119,18 +119,16 @@ async function dropPaletteItemOnCanvas(
 }
 
 async function setCastChild(page: Page, name: string, child: "gab" | "jas") {
-  const toggle = page.getByTestId("mss-cast-toggle");
-  if (await toggle.isVisible().catch(() => false)) {
-    if ((await toggle.getAttribute("aria-expanded")) !== "true") {
-      await toggle.click();
-    }
-  }
+  await page.getByTestId("mss-open-cast-modal").click();
+  await expect(page.getByTestId("mss-cast-modal")).toBeVisible();
   const entry = page
     .getByTestId("mss-cast-entry")
     .filter({ hasText: name })
     .first();
   await expect(entry).toBeVisible();
   await entry.getByTestId("mss-cast-child-select").selectOption(child);
+  await page.getByTestId("mss-cast-modal-close").click();
+  await expect(page.getByTestId("mss-cast-modal")).toHaveCount(0);
 }
 
 async function connectSockets(page: Page, src: Locator, dst: Locator) {
@@ -318,6 +316,7 @@ test.describe("Relationship Tokens & Week Flow Map E2E smoke", () => {
     );
 
     // Add a second Question so the Compare-across-questions table appears.
+    await page.getByTestId("mss-sidebar-pill-thoughts").click();
     await page.getByTestId("mss-formula-create").click();
     await page.getByTestId("mss-formula-name-input").fill("Second Question");
     await page.getByTestId("mss-formula-name-input").press("Enter");
@@ -413,6 +412,7 @@ test.describe("Relationship Tokens & Week Flow Map E2E smoke", () => {
     await expect(beat).toHaveCount(1);
     await expect(combo).toHaveCount(1);
 
+    await page.getByTestId("mss-sidebar-pill-thoughts").click();
     const qRow = page
       .getByTestId("mss-formula-question-row")
       .filter({ hasText: "New Question" })

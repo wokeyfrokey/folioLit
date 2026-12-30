@@ -452,6 +452,8 @@ export interface ThoughtConnectionsWorkspaceProps {
   canUndo?: boolean;
   canRedo?: boolean;
   externalTresRequest?: number;
+  /** Opens the Words & Categories bank (e.g. from the Sidebar Tag Bank). */
+  openWordsRequest?: number;
 }
 
 export function ThoughtConnectionsWorkspace(
@@ -489,6 +491,7 @@ function ThoughtConnectionsWorkspaceInner({
   canUndo,
   canRedo,
   externalTresRequest,
+  openWordsRequest,
 }: ThoughtConnectionsWorkspaceProps) {
   const { isMobile, isTablet, isDesktop, isTouchDevice } = useViewportMode();
   const isCompact = isMobile || isTablet;
@@ -645,6 +648,24 @@ function ThoughtConnectionsWorkspaceInner({
       return next;
     });
   }, [isFocusMode, setFocusMode, isCompact, toggleOverlay, openOverlay]);
+
+  const openCatalog = useCallback(() => {
+    if (isFocusMode) setFocusMode(false);
+    if (isCompact) {
+      openOverlay("words");
+      return;
+    }
+    setDesktopCatalogOpen(true);
+    try {
+      window.localStorage.setItem("foliolit.formulaCatalogOpen", "1");
+    } catch {
+      /* ignore storage errors */
+    }
+  }, [isFocusMode, setFocusMode, isCompact, openOverlay]);
+
+  useEffect(() => {
+    if (openWordsRequest && openWordsRequest > 0) openCatalog();
+  }, [openWordsRequest, openCatalog]);
 
   const setBenchmarkOpen = useCallback(
     (next: boolean | ((prev: boolean) => boolean)) => {
