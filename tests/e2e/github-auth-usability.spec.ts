@@ -284,12 +284,14 @@ test.describe("GitHub Authentication & Repository Sync Usability", () => {
     await expect(page.getByText("Gab's Old Diary (Week1).dialogue")).toBeVisible();
     await expect(page.getByText("ƒ add_tokens")).toBeVisible();
     await expect(page.getByText("ƒ set_flag")).toBeVisible();
+    await page.getByTestId("mss-topbar-overflow").click();
     await expect(page.getByRole("button", { name: /Copy Writer Invite Link/i })).toBeVisible();
 
     await page.getByRole("button", { name: /Refresh API/i }).click();
     await expect(page.getByText("Gab's Old Diary (Week1).dialogue")).toBeVisible();
 
-    await page.getByRole("button", { name: /Disconnect/i }).click();
+    await page.getByTestId("mss-topbar-overflow").click();
+    await page.getByTestId("mss-sign-out").click();
     await expect(page.getByRole("button", { name: "Continue with GitHub" })).toBeVisible();
   });
 

@@ -67,6 +67,8 @@ import {
   prefersReducedMotion,
 } from "../ui/motion-tokens";
 import { useViewportMode } from "../hooks/useViewportMode";
+import { useStudioOverlay } from "../hooks/useStudioOverlay";
+import { BottomSheet } from "../ui/BottomSheet";
 
 export interface WhiteboardCanvasProps {
   activeFile: ScriptFileAST | null;
@@ -397,6 +399,7 @@ function WhiteboardCanvasInner({
     [setViewport]
   );
   const { isMobile, isTouchDevice } = useViewportMode();
+  const { activeOverlay, closeOverlay } = useStudioOverlay();
   const isTouchMode = isMobile || isTouchDevice;
   const [toolMode, setToolMode] = useState<"select" | "pan">(() =>
     typeof window !== "undefined" &&
@@ -2603,6 +2606,31 @@ function WhiteboardCanvasInner({
           </m.div>
         )}
       </AnimatePresence>
+
+      {isMobile && activeOverlay === "functions" && (
+        <BottomSheet
+          ariaLabel="Game Functions"
+          testId="mss-functions-sheet"
+          dockBetweenChrome
+          onClose={() => closeOverlay("functions")}
+        >
+          <div className="p-3">
+            <GameFunctionsDock
+              inline
+              functions={reflectedFunctions}
+              stateSingletons={stateSingletons}
+              armedFunction={armedFunction}
+              onTapFunction={(fn) => {
+                handleTapFunction(fn);
+                closeOverlay("functions");
+              }}
+              onDragStartFunction={() => {
+                setArmedFunction(null);
+              }}
+            />
+          </div>
+        </BottomSheet>
+      )}
 
       <ReactFlow
         nodes={nodes}

@@ -7,6 +7,8 @@ import {
   evaluateCondition,
   type SimulationState,
 } from "@core/simulator/state-simulator";
+import { useViewportMode } from "../hooks/useViewportMode";
+import { BottomSheet } from "../ui/BottomSheet";
 import {
   DRAWER_RIGHT_VARIANTS,
   DRAWER_TRANSITION,
@@ -18,6 +20,7 @@ export interface SimulatorDrawerProps {
   isOpen: boolean;
   file: ScriptFileAST | null;
   apiContract?: ReflectedApiContract;
+  startTitle?: string;
   onClose: () => void;
 }
 
@@ -25,8 +28,10 @@ export function SimulatorDrawer({
   isOpen,
   file,
   apiContract,
+  startTitle,
   onClose,
 }: SimulatorDrawerProps) {
+  const { isMobile } = useViewportMode();
   const [vars, setVars] = useState<Record<string, number>>(() => {
     const init: Record<string, number> = {};
     for (const v of apiContract?.variables ?? []) {
@@ -42,34 +47,45 @@ export function SimulatorDrawer({
     [vars, flags]
   );
 
-  return (
-    <AnimatePresence>
-      {isOpen && file && (
-    <m.aside
-      key="simulator-drawer"
-      variants={DRAWER_RIGHT_VARIANTS}
-      initial="initial"
-      animate="animate"
-      exit="exit"
-      transition={DRAWER_TRANSITION}
-      className="flex h-full w-[380px] shrink-0 flex-col overflow-hidden border-l shadow-xl"
-      style={{
-        background: "var(--mss-card-bg)",
-        borderColor: "var(--mss-border)",
-        color: "var(--mss-ink)",
-      }}
-    >
+  const entryTitle = startTitle?.trim() || null;
+  const orderedSections = useMemo(() => {
+    if (!file) return [];
+    if (!entryTitle) return file.sections;
+    const matched = file.sections.filter((s) => s.title.trim() === entryTitle);
+    if (matched.length === 0) return file.sections;
+    const rest = file.sections.filter((s) => s.title.trim() !== entryTitle);
+    return [...matched, ...rest];
+  }, [file, entryTitle]);
+  const missingEntryTitle = Boolean(
+    file &&
+      entryTitle &&
+      !file.sections.some((s) => s.title.trim() === entryTitle)
+  );
+
+  if (!isOpen || !file) return null;
+
+  const content = (
+    <>
       <div
-        className="flex items-center justify-between border-b px-4 py-3"
+        className="flex items-center justify-between gap-2 border-b px-4 py-3"
         style={{ borderColor: "var(--mss-border)" }}
       >
-        <h3 className="text-sm font-semibold">▶ Interactive Logic Simulator</h3>
+        <div className="min-w-0">
+          <h3 className="text-sm font-semibold">▶ Interactive Logic Simulator</h3>
+          <div
+            className="truncate font-mono text-[10px]"
+            style={{ color: "var(--mss-ink-muted)" }}
+            title={file.repoPath}
+          >
+            {file.fileName}
+          </div>
+        </div>
         <m.button
           type="button"
           onClick={onClose}
           whileTap={TAP_DETENT}
           transition={SPRING_TACTILE}
-          className="rounded border px-2 py-0.5 text-xs"
+          className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded border px-2 py-0.5 text-xs"
           style={{ borderColor: "var(--mss-border)" }}
         >
           ✕
@@ -100,7 +116,7 @@ export function SimulatorDrawer({
           </div>
         ))}
 
-        <div className="font-semibold pt-1">Flags</div>
+        <div className="pt-1 font-semibold">Flags</div>
         <div className="flex flex-wrap gap-1.5">
           {(apiContract?.knownFlags ?? []).map((flag) => {
             const active = Boolean(flags[flag]);
@@ -111,7 +127,7 @@ export function SimulatorDrawer({
                 onClick={() =>
                   setFlags((prev) => ({ ...prev, [flag]: !active }))
                 }
-                className="mss-pill border px-2.5 py-0.5 text-[11px]"
+                className="mss-pill min-h-[34px] border px-2.5 py-0.5 text-[11px] sm:min-h-0"
                 style={
                   active
                     ? {
@@ -130,61 +146,125 @@ export function SimulatorDrawer({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
-        {file.sections.map((sec) => (
-          <div key={sec.uid} className="space-y-1.5">
-            <div className="font-bold opacity-75">~ {sec.title}</div>
-            {sec.body.map((beat) => {
-              if (beat.kind === "dialogue_line") {
-                return (
-                  <div
-                    key={beat.uid}
-                    className="rounded-lg border p-2.5"
-                    style={{ borderColor: "var(--mss-border)" }}
-                  >
-                    <div className="font-semibold">{beat.speaker || "Narrator"}</div>
-                    <div>{beat.text}</div>
-                  </div>
-                );
-              }
-              if (beat.kind === "condition") {
-                return (
-                  <div key={beat.uid} className="space-y-1">
-                    {beat.branches.map((br, idx) => {
-                      const res = evaluateCondition(br.conditionExpr, simState);
-                      const badgeStyle =
-                        res.status === EvalStatus.TRUE
-                          ? { background: "var(--mss-pill-pos-bg)", color: "var(--mss-pill-pos-ink)" }
-                          : res.status === EvalStatus.FALSE
-                            ? { background: "var(--mss-pill-neg-bg)", color: "var(--mss-pill-neg-ink)" }
-                            : { background: "var(--mss-canvas-bg)", color: "var(--mss-ink-muted)" };
-                      return (
-                        <div
-                          key={idx}
-                          className="mss-pill inline-block px-2.5 py-0.5 font-mono text-[11px]"
-                          style={badgeStyle}
-                        >
-                          {br.branchKind} {br.conditionExpr || "(else)"} →{" "}
-                          {res.status === EvalStatus.TRUE
-                            ? "TRUE"
-                            : res.status === EvalStatus.FALSE
-                              ? "FALSE"
-                              : res.status === EvalStatus.NEUTRAL
-                                ? "NEUTRAL"
-                                : "ERROR"}
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              }
-              return null;
-            })}
+      <div className="flex-1 space-y-3 overflow-y-auto p-4 text-xs">
+        {missingEntryTitle && (
+          <div
+            data-testid="mss-sim-missing-entry"
+            className="rounded-lg border px-2.5 py-1.5 text-[11px]"
+            style={{
+              borderColor: "#d97706",
+              background: "var(--mss-pill-condition-bg)",
+              color: "var(--mss-pill-condition-ink)",
+            }}
+          >
+            Entry title <code>~ {entryTitle}</code> not found (Godot
+            DialogueController defaults to <code>~ start</code>).
           </div>
-        ))}
+        )}
+        {orderedSections.map((sec) => {
+          const isEntry = entryTitle !== null && sec.title.trim() === entryTitle;
+          return (
+            <div key={sec.uid} className="space-y-1.5">
+              <div className="flex items-center gap-1.5 font-bold">
+                <span className="opacity-75">~ {sec.title}</span>
+                {isEntry && (
+                  <span
+                    data-testid="mss-sim-entry-badge"
+                    className="mss-pill px-1.5 py-0 text-[9px] font-bold uppercase"
+                    style={{
+                      background: "var(--mss-pill-pos-bg)",
+                      color: "var(--mss-pill-pos-ink)",
+                    }}
+                  >
+                    Entry
+                  </span>
+                )}
+              </div>
+              {sec.body.map((beat) => {
+                if (beat.kind === "dialogue_line") {
+                  return (
+                    <div
+                      key={beat.uid}
+                      className="rounded-lg border p-2.5"
+                      style={{ borderColor: "var(--mss-border)" }}
+                    >
+                      <div className="font-semibold">{beat.speaker || "Narrator"}</div>
+                      <div>{beat.text}</div>
+                    </div>
+                  );
+                }
+                if (beat.kind === "condition") {
+                  return (
+                    <div key={beat.uid} className="space-y-1">
+                      {beat.branches.map((br, idx) => {
+                        const res = evaluateCondition(br.conditionExpr, simState);
+                        const badgeStyle =
+                          res.status === EvalStatus.TRUE
+                            ? { background: "var(--mss-pill-pos-bg)", color: "var(--mss-pill-pos-ink)" }
+                            : res.status === EvalStatus.FALSE
+                              ? { background: "var(--mss-pill-neg-bg)", color: "var(--mss-pill-neg-ink)" }
+                              : { background: "var(--mss-canvas-bg)", color: "var(--mss-ink-muted)" };
+                        return (
+                          <div
+                            key={idx}
+                            className="mss-pill inline-block px-2.5 py-0.5 font-mono text-[11px]"
+                            style={badgeStyle}
+                          >
+                            {br.branchKind} {br.conditionExpr || "(else)"} →{" "}
+                            {res.status === EvalStatus.TRUE
+                              ? "TRUE"
+                              : res.status === EvalStatus.FALSE
+                                ? "FALSE"
+                                : res.status === EvalStatus.NEUTRAL
+                                  ? "NEUTRAL"
+                                  : "ERROR"}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                }
+                return null;
+              })}
+            </div>
+          );
+        })}
       </div>
-    </m.aside>
-      )}
+    </>
+  );
+
+  if (isMobile) {
+    return (
+      <BottomSheet
+        ariaLabel="Interactive Logic Simulator"
+        testId="mss-simulator-drawer"
+        dockBetweenChrome
+        onClose={onClose}
+      >
+        <div className="flex min-h-0 flex-col">{content}</div>
+      </BottomSheet>
+    );
+  }
+
+  return (
+    <AnimatePresence>
+      <m.aside
+        key="simulator-drawer"
+        data-testid="mss-simulator-drawer"
+        variants={DRAWER_RIGHT_VARIANTS}
+        initial="initial"
+        animate="animate"
+        exit="exit"
+        transition={DRAWER_TRANSITION}
+        className="flex h-full w-[380px] max-w-[92vw] shrink-0 flex-col overflow-hidden border-l shadow-xl"
+        style={{
+          background: "var(--mss-card-bg)",
+          borderColor: "var(--mss-border)",
+          color: "var(--mss-ink)",
+        }}
+      >
+        {content}
+      </m.aside>
     </AnimatePresence>
   );
 }

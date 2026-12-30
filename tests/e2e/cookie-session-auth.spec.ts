@@ -213,6 +213,7 @@ test.describe("Cookie-backed GitHub session (#2 Cookie Integration)", () => {
       timeout: 15_000,
     });
 
+    await page.getByTestId("mss-topbar-overflow").click();
     await page.getByTestId("mss-sign-out").click();
     await expect(
       page.getByRole("button", { name: "Continue with GitHub" })

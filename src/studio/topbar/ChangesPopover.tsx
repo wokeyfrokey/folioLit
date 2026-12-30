@@ -58,9 +58,14 @@ export function ChangesPopover({
 
   const handleSelectChange = (entry: WorkspaceChangeEntry) => {
     onClose();
-    // Cast-file rows describe registry metadata, not a beat — nothing to
-    // teleport to on the canvas.
-    if (entry.fileId === "cast" || entry.fileId.startsWith("map:")) return;
+    // Metadata-only synthetic rows have no dialogue beat to teleport to.
+    if (
+      entry.fileId === "cast" ||
+      entry.fileId === "thought-formulas" ||
+      entry.fileId.startsWith("map:")
+    ) {
+      return;
+    }
     onTeleportToTarget({
       repoPath: entry.repoPath,
       beatUid: entry.beatUid,
@@ -149,9 +154,24 @@ export function ChangesPopover({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex min-w-0 flex-col">
-                        <span className="truncate text-xs font-semibold">
-                          {file.fileName}
-                        </span>
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate text-xs font-semibold">
+                            {file.fileName}
+                          </span>
+                          {file.badgeText && (
+                            <span
+                              data-testid="mss-changes-badge"
+                              className="mss-pill shrink-0 border px-1.5 py-0.5 text-[10px] font-medium"
+                              style={{
+                                borderColor: "var(--mss-border)",
+                                background: "var(--accent-soft)",
+                                color: "var(--mss-cta)",
+                              }}
+                            >
+                              {file.badgeText}
+                            </span>
+                          )}
+                        </div>
                         {file.folderPath && (
                           <span
                             className="truncate text-[10px]"
@@ -190,7 +210,7 @@ export function ChangesPopover({
                           </m.button>
                         )}
 
-                        {onRevertFile && !file.pendingDelete && (
+                        {onRevertFile && !file.revertDisabled && !file.pendingDelete && (
                           <m.button
                             type="button"
                             whileTap={TAP_DETENT}

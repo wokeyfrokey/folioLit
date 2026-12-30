@@ -12,6 +12,50 @@ import type { PulledWorkspace } from "@core/ports/repository-driver.port";
 import { parseFolioNoteFile } from "@core/folionote";
 import { parseCharacterRegistry } from "@core/characters";
 import { parseFolioMap } from "@core/foliomap";
+import {
+  parseThoughtFormulasWithStatus,
+  serializeThoughtFormulas,
+} from "@core/thought-formulas";
+
+/**
+ * Project-level Thought Connections sync fields from a pull.
+ * Always returns explicit keys so switching to a branch without
+ * `thought_formulas.folioformula` clears the prior branch's state cleanly.
+ */
+export function buildProjectThoughtFormulas(
+  pulled: Pick<PulledWorkspace, "thoughtFormulas" | "existingTresMeta">
+): {
+  thoughtFormulas: NarrativeProjectAST["thoughtFormulas"];
+  thoughtFormulasBaseline: string | undefined;
+  thoughtFormulasParseError: string | undefined;
+  existingTresMeta: NarrativeProjectAST["existingTresMeta"];
+} {
+  if (pulled.thoughtFormulas !== undefined) {
+    const { doc: parsed, error } = parseThoughtFormulasWithStatus(
+      pulled.thoughtFormulas
+    );
+    if (error) {
+      return {
+        thoughtFormulas: undefined,
+        thoughtFormulasBaseline: pulled.thoughtFormulas,
+        thoughtFormulasParseError: error,
+        existingTresMeta: pulled.existingTresMeta,
+      };
+    }
+    return {
+      thoughtFormulas: parsed,
+      thoughtFormulasBaseline: serializeThoughtFormulas(parsed),
+      thoughtFormulasParseError: undefined,
+      existingTresMeta: pulled.existingTresMeta,
+    };
+  }
+  return {
+    thoughtFormulas: undefined,
+    thoughtFormulasBaseline: undefined,
+    thoughtFormulasParseError: undefined,
+    existingTresMeta: pulled.existingTresMeta,
+  };
+}
 
 /**
  * Project-level cast sync fields from a pull: parse the raw `.foliocast`

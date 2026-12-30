@@ -1,3 +1,4 @@
+import { isThoughtFormulasPath } from "@core/thought-formulas";
 import type { NarrativeProjectAST } from "@core/ast/narrative-ast";
 import type { LintDiagnostic, ProjectSchema } from "@core/ast/schema-contract";
 import type { DialectDriver } from "@core/ports/dialect-driver.port";
@@ -39,13 +40,29 @@ function normalizePath(p: string): string {
   return p.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
 }
 
-function assertPathInScope(repoPath: string, targetDialogueDir: string): string {
+export function assertPathInScope(
+  repoPath: string,
+  targetDialogueDir: string,
+  allowedExtraPrefixes?: readonly string[]
+): string {
   const normPath = normalizePath(repoPath);
+  if (!normPath || normPath.split("/").includes("..")) {
+    throw new ScopeViolationError(repoPath, targetDialogueDir);
+  }
+  // Root sidecar JSON for Thought Connections is always allowlisted.
+  if (isThoughtFormulasPath(normPath)) {
+    return normPath;
+  }
+  if (allowedExtraPrefixes && allowedExtraPrefixes.length > 0) {
+    for (const rawPrefix of allowedExtraPrefixes) {
+      const prefix = normalizePath(rawPrefix);
+      if (prefix && normPath.startsWith(`${prefix}/`)) {
+        return normPath;
+      }
+    }
+  }
   const normDir = normalizePath(targetDialogueDir);
   if (normDir === "") {
-    if (!normPath || normPath.split("/").includes("..")) {
-      throw new ScopeViolationError(repoPath, targetDialogueDir);
-    }
     return normPath;
   }
   if (!normPath.startsWith(`${normDir}/`)) {
@@ -97,12 +114,20 @@ export async function pushGitHubBatch(
       request.mutations.length === 1 ? "" : "s"
     } against ${request.targetDialogueDir}/ + linter`
   );
-  // 1. Enforce targetDialogueDir path allowlist before any GitHub API call
+  // 1. Enforce targetDialogueDir (+ allowlisted formula .tres prefixes) before any API call
   for (const mutation of request.mutations) {
-    assertPathInScope(mutation.repoPath, request.targetDialogueDir);
+    assertPathInScope(
+      mutation.repoPath,
+      request.targetDialogueDir,
+      request.allowedExtraPrefixes
+    );
     if (mutation.kind === "delete" && mutation.sidecarPaths) {
       for (const sidecar of mutation.sidecarPaths) {
-        assertPathInScope(sidecar, request.targetDialogueDir);
+        assertPathInScope(
+          sidecar,
+          request.targetDialogueDir,
+          request.allowedExtraPrefixes
+        );
       }
     }
   }

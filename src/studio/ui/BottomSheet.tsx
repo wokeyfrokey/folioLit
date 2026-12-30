@@ -6,6 +6,7 @@ export interface BottomSheetProps {
   testId?: string;
   onClose: () => void;
   maxHeightClass?: string;
+  dockBetweenChrome?: boolean;
   children: React.ReactNode;
 }
 
@@ -19,7 +20,8 @@ export function BottomSheet({
   ariaLabel,
   testId,
   onClose,
-  maxHeightClass = "max-h-[75dvh]",
+  maxHeightClass = "max-h-[78dvh]",
+  dockBetweenChrome = false,
   children,
 }: BottomSheetProps) {
   const [dragOffsetY, setDragOffsetY] = useState(0);
@@ -61,7 +63,11 @@ export function BottomSheet({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[70] flex flex-col justify-end"
+      className={
+        dockBetweenChrome
+          ? "fixed inset-x-0 top-12 bottom-[calc(56px+env(safe-area-inset-bottom,0px))] z-[60] flex flex-col justify-end"
+          : "fixed inset-0 z-[70] flex flex-col justify-end"
+      }
       style={{
         background: "rgba(15, 23, 42, 0.45)",
         backdropFilter: "blur(4px)",
@@ -77,14 +83,18 @@ export function BottomSheet({
         data-testid={testId}
         data-sheet="mobile"
         onMouseDown={(e) => e.stopPropagation()}
-        className={`flex w-full flex-col overflow-hidden rounded-t-2xl border-t shadow-2xl ${maxHeightClass}`}
+        className={`flex w-full flex-col overflow-hidden rounded-t-2xl border-t shadow-2xl ${
+          dockBetweenChrome ? "max-h-[calc(100%-12px)]" : maxHeightClass
+        }`}
         style={{
           background: "var(--mss-card-bg)",
           borderColor: "var(--mss-border)",
           color: "var(--mss-ink)",
           transform: dragOffsetY > 0 ? `translateY(${dragOffsetY}px)` : undefined,
           transition: dragStartYRef.current === null ? "transform 180ms ease-out" : undefined,
-          paddingBottom: "env(safe-area-inset-bottom, 0px)",
+          paddingBottom: dockBetweenChrome
+            ? undefined
+            : "env(safe-area-inset-bottom, 0px)",
         }}
       >
         {/* Drag-to-dismiss handle */}
@@ -110,3 +120,5 @@ export function BottomSheet({
     document.body
   );
 }
+
+export const MobileBottomSheet = BottomSheet;

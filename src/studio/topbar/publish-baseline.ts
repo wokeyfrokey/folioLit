@@ -9,6 +9,12 @@ import {
 } from "@core/folionote";
 import { getCastFilePath, serializeCharacterRegistry } from "@core/characters";
 import { serializeFolioMap } from "@core/foliomap";
+import {
+  DEFAULT_FORMULA_EXPORT_SETTINGS,
+  THOUGHT_FORMULAS_PATH,
+  serializeThoughtFormulas,
+  type ExistingTresMetadata,
+} from "@core/thought-formulas";
 import { fileHasPendingRemoteChange } from "../utils/push-mutations";
 
 /**
@@ -125,7 +131,62 @@ export function applyPublishedBaseline(
     files,
     ...rebasePublishedCast(project, committed, deleted),
     ...rebasePublishedMaps(project, committed, deleted),
+    ...rebasePublishedFormulas(project, committed, deleted),
   };
+}
+
+function rebasePublishedFormulas(
+  project: NarrativeProjectAST,
+  committed: Set<string>,
+  deleted: Set<string>
+): {
+  thoughtFormulasBaseline?: string;
+  existingTresMeta?: NarrativeProjectAST["existingTresMeta"];
+} {
+  const out: {
+    thoughtFormulasBaseline?: string;
+    existingTresMeta?: NarrativeProjectAST["existingTresMeta"];
+  } = {};
+  const formulaPath = normalizePath(THOUGHT_FORMULAS_PATH);
+  if (committed.has(formulaPath) && project.thoughtFormulas) {
+    out.thoughtFormulasBaseline = serializeThoughtFormulas(
+      project.thoughtFormulas
+    );
+  }
+  if (committed.has(formulaPath) || project.existingTresMeta) {
+    const nextMeta: Record<string, ExistingTresMetadata> = {
+      ...(project.existingTresMeta ?? {}),
+    };
+    let touched = false;
+    for (const delPath of deleted) {
+      if (delPath.toLowerCase().endsWith(".tres") && delPath in nextMeta) {
+        delete nextMeta[delPath];
+        touched = true;
+      }
+    }
+    const dataRoot = normalizePath(
+      project.thoughtFormulas?.export_settings.dataRootDir ??
+        DEFAULT_FORMULA_EXPORT_SETTINGS.dataRootDir
+    );
+    const prefix = dataRoot ? `${dataRoot.toLowerCase()}/` : "";
+    for (const cPath of committed) {
+      if (
+        cPath.toLowerCase().endsWith(".tres") &&
+        (!prefix || cPath.toLowerCase().startsWith(prefix))
+      ) {
+        const prev = nextMeta[cPath];
+        nextMeta[cPath] = {
+          ...(prev?.existingUid ? { existingUid: prev.existingUid } : {}),
+          isFolioLitGenerated: true,
+        };
+        touched = true;
+      }
+    }
+    if (touched || committed.has(formulaPath)) {
+      out.existingTresMeta = nextMeta;
+    }
+  }
+  return out;
 }
 
 /**

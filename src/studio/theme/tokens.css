@@ -349,10 +349,35 @@
   .mss-touch-more-btn {
     opacity: 1 !important;
     pointer-events: auto !important;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .mss-touch-target {
+    min-width: 44px;
+    min-height: 44px;
   }
 
   .mss-hover-only-actions {
     display: none !important;
+  }
+
+  .mss-hover-reveal {
+    opacity: 1 !important;
+  }
+}
+
+@media (max-width: 767px) {
+  html,
+  body,
+  #root {
+    overflow-x: hidden;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  textarea,
+  select {
+    font-size: 16px;
   }
 }
 

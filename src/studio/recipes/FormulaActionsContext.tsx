@@ -1,0 +1,78 @@
+/**
+ * Stable action context for Thought Connections custom React Flow nodes/edges.
+ * Keeps callbacks out of RF `data` objects so memoized cards stay fast.
+ */
+import { createContext, useContext } from "react";
+import type {
+  FormulaLintDiagnostic,
+  RecipeSlot,
+  ThoughtItem,
+} from "@core/thought-formulas";
+
+export const THOUGHT_SLOT_MIME = "application/x-foliolit-thoughtslot";
+export const SCRIPT_REF_MIME = "application/x-foliolit-scriptref";
+
+export interface CatalogHighlight {
+  kind: "thought" | "category";
+  value: string;
+}
+
+export interface FormulaActions {
+  thoughts: readonly ThoughtItem[];
+  canonicalTags: readonly string[];
+  existingQuestionIds: ReadonlySet<string>;
+  knownDialoguePaths: ReadonlySet<string>;
+  highlight: CatalogHighlight | null;
+  spotlightRowId: string | null;
+  spotlightBranchPath: string | null;
+  lintByRowId: ReadonlyMap<string, FormulaLintDiagnostic[]>;
+  lintByQuestionId: ReadonlyMap<string, FormulaLintDiagnostic[]>;
+  isCutMode: boolean;
+  sidebarDragActive: boolean;
+  onUpdateQuestion: (patch: {
+    question_id?: string;
+    question_name?: string;
+    question_text?: string;
+  }) => void;
+  onUpdateMixSlot: (rowId: string, which: "slotA" | "slotB", value: RecipeSlot | null) => void;
+  onUpdateMixSummary: (rowId: string, summary: string) => void;
+  onReorderMix: (rowId: string, direction: "up" | "down") => void;
+  onAssignMixDialogue: (rowId: string, dialoguePath: string) => void;
+  onClearMixDialogue: (rowId: string) => void;
+  onOpenBranchPicker: (rowId: string) => void;
+  onCutReplyEdge: (rowId: string) => void;
+  onUpdateNoteText: (noteId: string, text: string) => void;
+  onOpenScript: (repoPath: string) => void;
+}
+
+const NOOP: FormulaActions = {
+  thoughts: [],
+  canonicalTags: [],
+  existingQuestionIds: new Set(),
+  knownDialoguePaths: new Set(),
+  highlight: null,
+  spotlightRowId: null,
+  spotlightBranchPath: null,
+  lintByRowId: new Map(),
+  lintByQuestionId: new Map(),
+  isCutMode: false,
+  sidebarDragActive: false,
+  onUpdateQuestion: () => {},
+  onUpdateMixSlot: () => {},
+  onUpdateMixSummary: () => {},
+  onReorderMix: () => {},
+  onAssignMixDialogue: () => {},
+  onClearMixDialogue: () => {},
+  onOpenBranchPicker: () => {},
+  onCutReplyEdge: () => {},
+  onUpdateNoteText: () => {},
+  onOpenScript: () => {},
+};
+
+const FormulaActionsContext = createContext<FormulaActions>(NOOP);
+
+export const FormulaActionsProvider = FormulaActionsContext.Provider;
+
+export function useFormulaActions(): FormulaActions {
+  return useContext(FormulaActionsContext);
+}

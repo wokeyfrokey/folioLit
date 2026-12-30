@@ -4,6 +4,8 @@ import type { ScriptFileAST } from "@core/ast/narrative-ast";
 import type { ProjectSchema } from "@core/ast/schema-contract";
 import { driverRegistry } from "@core/registry/driver-registry";
 import { DiffCodeLines, DiffStatBadges } from "../debug/DiffCodeLines";
+import { useViewportMode } from "../hooks/useViewportMode";
+import { BottomSheet } from "../ui/BottomSheet";
 import {
   DRAWER_RIGHT_VARIANTS,
   DRAWER_TRANSITION,
@@ -35,6 +37,7 @@ export function ScriptSheetDrawer({
   onInsertSlashBeat,
   onRevertBeat,
 }: ScriptSheetDrawerProps) {
+  const { isMobile } = useViewportMode();
   const [peekCode, setPeekCode] = useState(false);
   const [slashOpen, setSlashOpen] = useState(false);
   /** Git-style colored draft-vs-baseline rows by default; Clean Source is opt-out. */
@@ -55,49 +58,34 @@ export function ScriptSheetDrawer({
     return driverRegistry.getActiveDialect().emitNonDestructiveFile(file);
   }, [file, peekCode]);
 
-  return (
-    <AnimatePresence>
-      {isOpen && file && section && (
-    <m.aside
-      key="script-sheet-drawer"
-      variants={DRAWER_RIGHT_VARIANTS}
-      initial="initial"
-      animate="animate"
-      exit="exit"
-      transition={DRAWER_TRANSITION}
-      className="flex h-full w-full max-w-[680px] shrink-0 flex-col overflow-hidden border-l shadow-2xl"
-      style={{
-        background: "var(--mss-card-bg)",
-        borderColor: "var(--mss-border)",
-        color: "var(--mss-ink)",
-      }}
-    >
+  const sheetContent = file && section ? (
+    <>
       <div
-        className="flex items-center justify-between border-b px-5 py-3"
+        className="flex items-center justify-between border-b px-4 sm:px-5 py-3"
         style={{ borderColor: "var(--mss-border)" }}
       >
-        <div>
-          <div className="text-xs" style={{ color: "var(--mss-ink-muted)" }}>
-            {file.fileName}
-          </div>
-          <h2 className="text-sm font-bold">~ {section.title}</h2>
+      <div className="min-w-0">
+        <div className="truncate text-xs" style={{ color: "var(--mss-ink-muted)" }}>
+          {file.fileName}
         </div>
-        <div className="flex items-center gap-2">
-          <m.button
-            type="button"
-            onClick={() => setPeekCode((p) => !p)}
-            data-testid="mss-show-dialogue"
-            whileTap={TAP_DETENT}
-            transition={SPRING_TACTILE}
-            className="rounded-lg border px-2.5 py-1 text-xs font-medium"
-            style={{ borderColor: "var(--mss-border)" }}
-          >
-            {peekCode ? "Hide .dialogue" : "Show .dialogue"}
-          </m.button>
-          <m.button
-            type="button"
-            onClick={onClose}
-            whileTap={TAP_DETENT}
+        <h2 className="truncate text-sm font-bold">~ {section.title}</h2>
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
+        <m.button
+          type="button"
+          onClick={() => setPeekCode((p) => !p)}
+          data-testid="mss-show-dialogue"
+          whileTap={TAP_DETENT}
+          transition={SPRING_TACTILE}
+          className="rounded-lg border px-2.5 py-1 text-xs font-medium min-h-[36px] md:min-h-0"
+          style={{ borderColor: "var(--mss-border)" }}
+        >
+          {peekCode ? "Hide .dialogue" : "Show .dialogue"}
+        </m.button>
+        <m.button
+          type="button"
+          onClick={onClose}
+          whileTap={TAP_DETENT}
             transition={SPRING_TACTILE}
             className="rounded-lg border px-2.5 py-1 text-xs font-medium"
             style={{ borderColor: "var(--mss-border)" }}
@@ -287,7 +275,42 @@ export function ScriptSheetDrawer({
           )}
         </div>
       )}
-    </m.aside>
+    </>
+  ) : null;
+
+  if (isMobile) {
+    return isOpen && file && section ? (
+      <BottomSheet
+        ariaLabel={`${file.fileName} — ${section.title}`}
+        testId="mss-script-sheet-drawer"
+        onClose={onClose}
+      >
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {sheetContent}
+        </div>
+      </BottomSheet>
+    ) : null;
+  }
+
+  return (
+    <AnimatePresence>
+      {isOpen && file && section && (
+        <m.aside
+          key="script-sheet-drawer"
+          variants={DRAWER_RIGHT_VARIANTS}
+          initial="initial"
+          animate="animate"
+          exit="exit"
+          transition={DRAWER_TRANSITION}
+          className="flex h-full w-full max-w-[680px] shrink-0 flex-col overflow-hidden border-l shadow-2xl"
+          style={{
+            background: "var(--mss-card-bg)",
+            borderColor: "var(--mss-border)",
+            color: "var(--mss-ink)",
+          }}
+        >
+          {sheetContent}
+        </m.aside>
       )}
     </AnimatePresence>
   );

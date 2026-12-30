@@ -63,20 +63,38 @@ export interface FolderSidebarProps {
    * repo folder path, nonce re-fires the effect for repeat focuses.
    */
   folderFocus?: { path: string; nonce: number } | null;
+  /** Thought Connections questions from `thought_formulas.folioformula`. */
+  thoughtFormulasQuestions?: Array<{
+    question_id: string;
+    question_name: string;
+    recipeCount: number;
+    warningCount: number;
+  }>;
+  activeQuestionId?: string | null;
+  onOpenQuestion?: (questionId: string) => void;
+  onCreateQuestion?: (name: string) => void;
+  onRenameQuestion?: (questionId: string, newName: string) => void;
+  onDeleteQuestion?: (questionId: string) => void;
+  getDialogueFormulaRefs?: (
+    repoPath: string
+  ) => Array<{ question_id: string; question_name: string; count: number }>;
 }
 
 type ConfirmState =
-  | { kind: "file"; fileId: string; fileName: string }
+  | { kind: "file"; fileId: string; fileName: string; repoPath: string }
   | { kind: "folder"; folderId: string; folderName: string; fileCount: number }
   | { kind: "cast"; id: string; name: string; usages: number }
   | { kind: "cast-rename"; id: string; from: string; to: string; usages: number }
   | { kind: "map"; path: string; title: string; nodes: number }
+  | { kind: "question"; questionId: string; questionName: string; recipeCount: number }
   | null;
 
 type RowActionSheetState =
   | { kind: "file"; file: ScriptFileAST }
   | { kind: "folder"; folder: ScriptFolder }
   | { kind: "cast"; id: string; name: string; usages: number }
+  | { kind: "question"; questionId: string; questionName: string; recipeCount: number }
+  | { kind: "map"; path: string; title: string; nodes: number }
   | null;
 
 export function FolderSidebar({
@@ -106,10 +124,17 @@ export function FolderSidebar({
   onCreateMap,
   onDeleteMap,
   folderFocus,
+  thoughtFormulasQuestions,
+  activeQuestionId,
+  onOpenQuestion,
+  onCreateQuestion,
+  onRenameQuestion,
+  onDeleteQuestion,
+  getDialogueFormulaRefs,
 }: FolderSidebarProps) {
   const { isMobile, isTablet } = useViewportMode();
   const isDrawer = isMobile || isTablet;
-  const [mobileSegment, setMobileSegment] = useState<"files" | "cast">("files");
+  const [mobileSegment, setMobileSegment] = useState<"files" | "cast" | "thoughts" | "maps">("files");
   const [rowActionSheet, setRowActionSheet] = useState<RowActionSheetState>(null);
   const [search, setSearch] = useState("");
   const [showApiModal, setShowApiModal] = useState(false);
@@ -128,6 +153,13 @@ export function FolderSidebar({
   const [castDraft, setCastDraft] = useState("");
   const [castError, setCastError] = useState<string | null>(null);
   const [castRenamingId, setCastRenamingId] = useState<string | null>(null);
+
+  /* Thought Connections section (`thought_formulas.folioformula`) state. */
+  const [formulasOpen, setFormulasOpen] = useState(true);
+  const [formulaCreating, setFormulaCreating] = useState(false);
+  const [formulaDraft, setFormulaDraft] = useState("");
+  const [formulaRenamingId, setFormulaRenamingId] = useState<string | null>(null);
+  const [formulaRenameDraft, setFormulaRenameDraft] = useState("");
 
   /* Story Maps section (`.foliomap`) state + folder-reveal focus. */
   const [mapsOpen, setMapsOpen] = useState(true);
@@ -362,41 +394,51 @@ export function FolderSidebar({
 
       {isMobile && (
         <div
-          className="grid grid-cols-2 gap-1 border-b p-2"
+          className="grid grid-cols-4 gap-1 border-b p-2"
           style={{ borderColor: "var(--mss-border)" }}
           role="tablist"
           aria-label="Sidebar sections"
         >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mobileSegment === "files"}
-            data-testid="mss-sidebar-segment-files"
-            onClick={() => setMobileSegment("files")}
-            className="mss-pill min-h-[38px] text-xs font-semibold"
-            style={
-              mobileSegment === "files"
-                ? { background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }
-                : { color: "var(--mss-ink-muted)" }
-            }
-          >
-            Files
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mobileSegment === "cast"}
-            data-testid="mss-sidebar-segment-cast"
-            onClick={() => setMobileSegment("cast")}
-            className="mss-pill min-h-[38px] text-xs font-semibold"
-            style={
-              mobileSegment === "cast"
-                ? { background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }
-                : { color: "var(--mss-ink-muted)" }
-            }
-          >
-            Cast ({castFile.characters.length})
-          </button>
+          {(
+            [
+              { id: "files", label: "Files", testId: "mss-sidebar-segment-files" },
+              {
+                id: "cast",
+                label: `Cast`,
+                testId: "mss-sidebar-segment-cast",
+              },
+              {
+                id: "thoughts",
+                label: "Thoughts",
+                testId: "mss-sidebar-segment-thoughts",
+              },
+              {
+                id: "maps",
+                label: "Maps",
+                testId: "mss-sidebar-segment-maps",
+              },
+            ] as const
+          ).map((tab) => {
+            const active = mobileSegment === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                data-testid={tab.testId}
+                onClick={() => setMobileSegment(tab.id)}
+                className="mss-pill min-h-[40px] px-1 text-[11px] font-semibold whitespace-nowrap truncate"
+                style={
+                  active
+                    ? { background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }
+                    : { color: "var(--mss-ink-muted)" }
+                }
+              >
+                {tab.label}
+              </button>
+            );
+          })}
         </div>
       )}
 
@@ -741,6 +783,7 @@ export function FolderSidebar({
                                   kind: "file",
                                   fileId: file.fileId,
                                   fileName: file.fileName,
+                                  repoPath: file.repoPath,
                                 })
                               }
                               className="rounded px-1 text-[10px] text-rose-500 hover:opacity-75"
@@ -966,10 +1009,226 @@ export function FolderSidebar({
       </div>
       )}
 
+      {/* Thought Connections: `thought_formulas.folioformula` word-mixing engine. */}
+      {(!isMobile || mobileSegment === "thoughts") &&
+      ((thoughtFormulasQuestions && thoughtFormulasQuestions.length > 0) ||
+        onCreateQuestion) ? (
+        <div
+          data-testid="mss-formula-sidebar-section"
+          className={isMobile ? "flex flex-1 flex-col overflow-y-auto pt-2" : "border-t"}
+          style={{ borderColor: "var(--mss-border)" }}
+        >
+          {!isMobile && (
+          <button
+            type="button"
+            aria-expanded={formulasOpen}
+            data-testid="mss-formula-toggle"
+            onClick={() => setFormulasOpen((o) => !o)}
+            className="flex w-full items-center justify-between px-2 py-1.5 text-[11px] font-bold uppercase tracking-wide"
+            style={{ color: "var(--mss-ink-muted)" }}
+          >
+            <span className="flex items-center gap-1.5">
+              <span>Thought Connections</span>
+              <span
+                className="mss-pill px-1.5 py-0 text-[9px] font-bold"
+                style={{
+                  background: "var(--accent-soft)",
+                  color: "var(--mss-cta)",
+                }}
+              >
+                {thoughtFormulasQuestions?.length ?? 0}
+              </span>
+            </span>
+            <span aria-hidden>{formulasOpen ? "▾" : "▸"}</span>
+          </button>
+          )}
+          {(formulasOpen || isMobile) && (
+            <div className="px-2 pb-1.5 space-y-1">
+              {thoughtFormulasQuestions?.map((q) => {
+                const isActive = q.question_id === activeQuestionId;
+                const isRenaming = formulaRenamingId === q.question_id;
+                return (
+                  <div
+                    key={q.question_id}
+                    data-testid="mss-formula-question-row"
+                    className="group flex items-center gap-1 rounded px-1.5 py-1 text-xs"
+                    style={{
+                      background: isActive
+                        ? "color-mix(in srgb, var(--mss-cta) 12%, transparent)"
+                        : undefined,
+                    }}
+                  >
+                    {isRenaming ? (
+                      <input
+                        autoFocus
+                        aria-label={`Rename ${q.question_name}`}
+                        value={formulaRenameDraft}
+                        onChange={(e) => setFormulaRenameDraft(e.target.value)}
+                        onBlur={() => {
+                          const clean = formulaRenameDraft.trim();
+                          setFormulaRenamingId(null);
+                          if (clean && clean !== q.question_name) {
+                            onRenameQuestion?.(q.question_id, clean);
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") e.currentTarget.blur();
+                          if (e.key === "Escape") setFormulaRenamingId(null);
+                        }}
+                        className="min-w-0 flex-1 rounded border px-1 py-0.5 text-xs outline-none"
+                        style={{
+                          background: "var(--mss-canvas-bg)",
+                          borderColor: "var(--mss-cta)",
+                        }}
+                      />
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          data-testid="mss-formula-question-open"
+                          onClick={() => {
+                            onOpenQuestion?.(q.question_id);
+                            if (isDrawer) onClose?.();
+                          }}
+                          className="min-w-0 flex-1 truncate text-left font-medium min-h-[36px] md:min-h-0"
+                          title={`${q.question_id} (${q.recipeCount} mixes${
+                            q.warningCount > 0
+                              ? `, ${q.warningCount} warning${q.warningCount === 1 ? "" : "s"}`
+                              : ""
+                          })`}
+                        >
+                          {q.question_name || q.question_id}
+                          {q.warningCount > 0 && (
+                            <span
+                              data-testid="mss-formula-warning-dot"
+                              aria-label={`${q.warningCount} formula warning${q.warningCount === 1 ? "" : "s"}`}
+                              className="ml-1 inline-block h-1.5 w-1.5 rounded-full align-middle"
+                              style={{ background: "var(--mss-warning, #d97706)" }}
+                            />
+                          )}
+                        </button>
+                        <span className="mss-hover-only-actions flex items-center gap-0.5">
+                          {onRenameQuestion && (
+                            <button
+                              type="button"
+                              title="Rename question"
+                              aria-label={`Rename ${q.question_name}`}
+                              onClick={() => {
+                                setFormulaRenamingId(q.question_id);
+                                setFormulaRenameDraft(q.question_name);
+                              }}
+                              className="mss-hover-reveal rounded px-1 text-[10px] opacity-0 group-hover:opacity-100 focus:opacity-100 hover:opacity-75"
+                              style={{ color: "var(--mss-ink-muted)" }}
+                            >
+                              ✎
+                            </button>
+                          )}
+                          {onDeleteQuestion && (
+                            <button
+                              type="button"
+                              title="Delete question"
+                              aria-label={`Delete ${q.question_name}`}
+                              data-testid="mss-formula-question-delete"
+                              onClick={() =>
+                                setConfirm({
+                                  kind: "question",
+                                  questionId: q.question_id,
+                                  questionName: q.question_name || q.question_id,
+                                  recipeCount: q.recipeCount,
+                                })
+                              }
+                              className="rounded px-1 text-[10px] text-rose-500 hover:opacity-75"
+                            >
+                              🗑
+                            </button>
+                          )}
+                        </span>
+                        {(onRenameQuestion || onDeleteQuestion) && (
+                          <button
+                            type="button"
+                            data-testid="mss-formula-more-btn"
+                            aria-label={`Actions for question ${q.question_name || q.question_id}`}
+                            onClick={() =>
+                              setRowActionSheet({
+                                kind: "question",
+                                questionId: q.question_id,
+                                questionName: q.question_name || q.question_id,
+                                recipeCount: q.recipeCount,
+                              })
+                            }
+                            className="mss-touch-more-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-sm font-bold"
+                            style={{ color: "var(--mss-ink-muted)" }}
+                          >
+                            ⋯
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+              {formulaCreating ? (
+                <input
+                  autoFocus
+                  data-testid="mss-formula-name-input"
+                  aria-label="New question name"
+                  value={formulaDraft}
+                  onChange={(e) => setFormulaDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      const clean = formulaDraft.trim();
+                      if (!clean) return;
+                      onCreateQuestion?.(clean);
+                      setFormulaCreating(false);
+                      setFormulaDraft("");
+                      if (isDrawer) onClose?.();
+                    }
+                    if (e.key === "Escape") {
+                      setFormulaCreating(false);
+                      setFormulaDraft("");
+                    }
+                  }}
+                  onBlur={() => {
+                    setFormulaCreating(false);
+                    setFormulaDraft("");
+                  }}
+                  placeholder="How Are You?"
+                  className="w-full rounded border px-1.5 py-0.5 text-xs outline-none"
+                  style={{
+                    background: "var(--mss-canvas-bg)",
+                    borderColor: "var(--mss-border)",
+                  }}
+                />
+              ) : (
+                <button
+                  type="button"
+                  data-testid="mss-formula-create"
+                  onClick={() => {
+                    setFormulaCreating(true);
+                    setFormulaDraft("");
+                  }}
+                  className="w-full rounded border border-dashed px-1.5 py-1 text-[11px] font-medium"
+                  style={{
+                    borderColor: "var(--mss-border)",
+                    color: "var(--mss-ink-muted)",
+                  }}
+                >
+                  + New Question
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      ) : null}
+
       {/* Story Maps: `.foliomap` planning canvases (v3.0.0). */}
-      {(!isMobile || mobileSegment === "files") &&
+      {(!isMobile || mobileSegment === "maps") &&
       ((folioMaps && folioMaps.length > 0) || onCreateMap) ? (
-        <div className="border-t" style={{ borderColor: "var(--mss-border)" }}>
+        <div
+          className={isMobile ? "flex flex-1 flex-col overflow-y-auto pt-2" : "border-t"}
+          style={{ borderColor: "var(--mss-border)" }}
+        >
+          {!isMobile && (
           <button
             type="button"
             aria-expanded={mapsOpen}
@@ -981,7 +1240,8 @@ export function FolderSidebar({
             <span>Story Maps</span>
             <span aria-hidden>{mapsOpen ? "▾" : "▸"}</span>
           </button>
-          {mapsOpen && (
+          )}
+          {(mapsOpen || isMobile) && (
             <div className="px-2 pb-1.5 space-y-1">
               {folioMaps?.map((m) => {
                 const fileName = m.path.split("/").pop() ?? m.path;
@@ -1001,7 +1261,7 @@ export function FolderSidebar({
                       type="button"
                       data-testid="mss-map-open"
                       onClick={() => handlePickMap(m.path)}
-                      className="min-w-0 flex-1 truncate text-left font-medium"
+                      className="min-w-0 flex-1 truncate text-left font-medium min-h-[36px] md:min-h-0"
                       title={`${m.path}${m.dirty ? " (unsynced changes)" : ""}`}
                     >
                       🗺️ {m.title || fileName}
@@ -1027,9 +1287,26 @@ export function FolderSidebar({
                           nodes: m.nodes,
                         })
                       }
-                      className="rounded px-1 text-[10px] text-rose-500 hover:opacity-75"
+                      className="mss-hover-only-actions rounded px-1 text-[10px] text-rose-500 hover:opacity-75"
                     >
                       🗑
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="mss-map-more-btn"
+                      aria-label={`Actions for story map ${m.title || fileName}`}
+                      onClick={() =>
+                        setRowActionSheet({
+                          kind: "map",
+                          path: m.path,
+                          title: m.title || fileName,
+                          nodes: m.nodes,
+                        })
+                      }
+                      className="mss-touch-more-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-sm font-bold"
+                      style={{ color: "var(--mss-ink-muted)" }}
+                    >
+                      ⋯
                     </button>
                   </div>
                 );
@@ -1212,25 +1489,78 @@ export function FolderSidebar({
         </div>
       )}
 
-      {confirm?.kind === "file" && (
+      {confirm?.kind === "file" && (() => {
+        const affected = getDialogueFormulaRefs?.(confirm.repoPath) ?? [];
+        return (
+          <SidebarConfirmDialog
+            title={`Delete "${confirm.fileName}"?`}
+            body={
+              <>
+                <p>
+                  This removes the script from your workspace. All beats, sections
+                  and links inside it go with it.
+                </p>
+                {affected.length > 0 && (
+                  <p
+                    data-testid="mss-file-delete-formula-warning"
+                    className="rounded-lg border px-2 py-1.5 text-[11px]"
+                    style={{
+                      borderColor: "#d97706",
+                      background: "var(--mss-pill-condition-bg)",
+                      color: "var(--mss-pill-condition-ink)",
+                    }}
+                  >
+                    Referenced in{" "}
+                    <strong>
+                      {affected.length} Thought Connection question
+                      {affected.length === 1 ? "" : "s"}
+                    </strong>
+                    :{" "}
+                    {affected
+                      .map((q) => `${q.question_name || q.question_id} (${q.count})`)
+                      .join(", ")}
+                    . Deleting will mark those links as Missing.
+                  </p>
+                )}
+                <p style={{ color: "var(--mss-ink-muted)" }}>
+                  You can undo until you push. On your next push, GitHub will
+                  delete the file from the branch for everyone.
+                </p>
+              </>
+            }
+            confirmLabel="Delete file"
+            onCancel={() => setConfirm(null)}
+            onConfirm={() => {
+              onDeleteFile(confirm.fileId);
+              setConfirm(null);
+            }}
+          />
+        );
+      })()}
+
+      {confirm?.kind === "question" && (
         <SidebarConfirmDialog
-          title={`Delete "${confirm.fileName}"?`}
+          title={`Delete question "${confirm.questionName}"?`}
           body={
             <>
               <p>
-                This removes the script from your workspace. All beats, sections
-                and links inside it go with it.
+                This removes <code>{confirm.questionId}</code> and its{" "}
+                <strong>
+                  {confirm.recipeCount} mix
+                  {confirm.recipeCount === 1 ? "" : "es"}
+                </strong>{" "}
+                from <code>thought_formulas.folioformula</code>.
               </p>
               <p style={{ color: "var(--mss-ink-muted)" }}>
-                You can undo until you push. On your next push, GitHub will
-                delete the file from the branch for everyone.
+                Referenced <code>.dialogue</code> scripts are never deleted. You
+                can undo with Ctrl/Cmd+Z.
               </p>
             </>
           }
-          confirmLabel="Delete file"
+          confirmLabel="Delete question"
           onCancel={() => setConfirm(null)}
           onConfirm={() => {
-            onDeleteFile(confirm.fileId);
+            onDeleteQuestion?.(confirm.questionId);
             setConfirm(null);
           }}
         />
@@ -1376,7 +1706,11 @@ export function FolderSidebar({
               ? `Actions for ${rowActionSheet.file.fileName}`
               : rowActionSheet.kind === "folder"
                 ? `Actions for folder ${rowActionSheet.folder.name}`
-                : `Actions for ${rowActionSheet.name}`
+                : rowActionSheet.kind === "question"
+                  ? `Actions for question ${rowActionSheet.questionName}`
+                  : rowActionSheet.kind === "map"
+                    ? `Actions for story map ${rowActionSheet.title}`
+                    : `Actions for ${rowActionSheet.name}`
           }
           testId="mss-row-action-sheet"
           onClose={() => setRowActionSheet(null)}
@@ -1387,33 +1721,42 @@ export function FolderSidebar({
                 ? rowActionSheet.file.fileName
                 : rowActionSheet.kind === "folder"
                   ? rowActionSheet.folder.name
-                  : rowActionSheet.name}
+                  : rowActionSheet.kind === "question"
+                    ? rowActionSheet.questionName
+                    : rowActionSheet.kind === "map"
+                      ? rowActionSheet.title
+                      : rowActionSheet.name}
             </div>
-            <button
-              type="button"
-              data-testid="mss-action-sheet-rename"
-              onClick={() => {
-                const target = rowActionSheet;
-                setRowActionSheet(null);
-                if (target.kind === "file") {
-                  startRename(target.file);
-                } else if (target.kind === "folder") {
-                  const next = globalThis.prompt?.(
-                    "Rename folder:",
-                    target.folder.name
-                  );
-                  if (next) onRenameFolder(target.folder.id, next);
-                } else {
-                  setCastRenamingId(target.id);
-                  setCastRenameValue(target.name);
-                  setCastError(null);
-                }
-              }}
-              className="flex min-h-[44px] w-full items-center gap-2 rounded-xl border px-3.5 py-2 text-left font-medium"
-              style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink)" }}
-            >
-              ✎ Rename
-            </button>
+            {rowActionSheet.kind !== "map" && (
+              <button
+                type="button"
+                data-testid="mss-action-sheet-rename"
+                onClick={() => {
+                  const target = rowActionSheet;
+                  setRowActionSheet(null);
+                  if (target.kind === "file") {
+                    startRename(target.file);
+                  } else if (target.kind === "folder") {
+                    const next = globalThis.prompt?.(
+                      "Rename folder:",
+                      target.folder.name
+                    );
+                    if (next) onRenameFolder(target.folder.id, next);
+                  } else if (target.kind === "question") {
+                    setFormulaRenamingId(target.questionId);
+                    setFormulaRenameDraft(target.questionName);
+                  } else if (target.kind === "cast") {
+                    setCastRenamingId(target.id);
+                    setCastRenameValue(target.name);
+                    setCastError(null);
+                  }
+                }}
+                className="flex min-h-[44px] w-full items-center gap-2 rounded-xl border px-3.5 py-2 text-left font-medium"
+                style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink)" }}
+              >
+                ✎ Rename
+              </button>
+            )}
             <button
               type="button"
               data-testid="mss-action-sheet-delete"
@@ -1425,6 +1768,7 @@ export function FolderSidebar({
                     kind: "file",
                     fileId: target.file.fileId,
                     fileName: target.file.fileName,
+                    repoPath: target.file.repoPath,
                   });
                 } else if (target.kind === "folder") {
                   const impact = folderDeleteImpact(project, target.folder.id);
@@ -1433,6 +1777,20 @@ export function FolderSidebar({
                     folderId: target.folder.id,
                     folderName: target.folder.name,
                     fileCount: impact.fileCount,
+                  });
+                } else if (target.kind === "question") {
+                  setConfirm({
+                    kind: "question",
+                    questionId: target.questionId,
+                    questionName: target.questionName,
+                    recipeCount: target.recipeCount,
+                  });
+                } else if (target.kind === "map") {
+                  setConfirm({
+                    kind: "map",
+                    path: target.path,
+                    title: target.title,
+                    nodes: target.nodes,
                   });
                 } else {
                   setConfirm({

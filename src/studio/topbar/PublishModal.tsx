@@ -248,11 +248,9 @@ export function PublishModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isOpen, onClose]);
 
-  const draftMutations = useCallback((): RepoMutation[] => {
+  const buildPlan = useCallback(() => {
     const drafts = collectDraftTexts(project, driverRegistry.getActiveDialect());
-    // Shared, tested builder: upserts + pending deletes (with sidecars) +
-    // rename cleanup + `.folionote` sidecar sync, in deterministic order.
-    return buildWorkspacePushPlan(project, drafts).mutations;
+    return buildWorkspacePushPlan(project, drafts);
   }, [project]);
 
   /**
@@ -301,7 +299,8 @@ export function PublishModal({
     setErrorMsg(null);
     setIsConflictError(false);
     try {
-      const mutations = draftMutations();
+      const plan = buildPlan();
+      const mutations: RepoMutation[] = plan.mutations;
       const branch = await ensureHeadBranch(targetBranch, newBranchFrom);
       if (!session) {
         setResultMsg(
@@ -320,6 +319,7 @@ export function PublishModal({
           targetDialogueDir: project.targetDialogueDir,
           commitMessage,
           mutations,
+          allowedExtraPrefixes: plan.allowedExtraPrefixes,
         },
         pushProgress
       );
@@ -363,7 +363,8 @@ export function PublishModal({
     setErrorMsg(null);
     setIsConflictError(false);
     try {
-      const mutations = draftMutations();
+      const plan = buildPlan();
+      const mutations: RepoMutation[] = plan.mutations;
       const head = await ensureHeadBranch(
         createNewBranch ? newBranchName : prHead || targetBranch,
         newBranchFrom
@@ -385,6 +386,7 @@ export function PublishModal({
           targetDialogueDir: project.targetDialogueDir,
           commitMessage,
           mutations,
+          allowedExtraPrefixes: plan.allowedExtraPrefixes,
         },
         pushProgress
       );

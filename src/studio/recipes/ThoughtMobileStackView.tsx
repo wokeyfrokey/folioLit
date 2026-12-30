@@ -1,0 +1,562 @@
+/**
+ * Smartphone-first Vertical Recipe Stack for Thought Connections (`< 768px`).
+ *
+ * Replaces horizontal panning across a 3-column React Flow DAG with a clean
+ * grouped vertical stack backed by the exact same `QuestionEntry` state:
+ * - Collapsible Question header card (`question_name`, `question_id`, `question_text`)
+ * - Grouped sections: `T1 · Exact`, `T2 · Hybrid`, `T3 · Broad`, `Draft`
+ * - Each recipe card (`mss-mobile-recipe-card`) shows:
+ *   - Shared `SlotPillPicker` A + B (opens full-width BottomSheet on mobile)
+ *   - Dad's `reply_summary` input
+ *   - Priority `↑ / ↓` steppers (`44×44px`) & delete button
+ *   - Linked `.dialogue` pill + `+ Link .dialogue` / `Change` + `Open ↗` teleport
+ */
+import { useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
+  FileCode2,
+  Plus,
+  Trash2,
+  X,
+} from "lucide-react";
+import {
+  deriveTier,
+  isValidFormulaId,
+  type DerivedTier,
+  type FormulaLintDiagnostic,
+  type QuestionEntry,
+  type RecipeSlot,
+  type ThoughtItem,
+  type ThoughtRecipeRow,
+} from "@core/thought-formulas";
+import { SlotPillPicker } from "./SlotPillPicker";
+
+export interface ThoughtMobileStackViewProps {
+  question: QuestionEntry;
+  thoughts: readonly ThoughtItem[];
+  canonicalTags: readonly string[];
+  existingQuestionIds: ReadonlySet<string>;
+  knownDialoguePaths: ReadonlySet<string>;
+  lintByRowId: ReadonlyMap<string, FormulaLintDiagnostic[]>;
+  lintByQuestionId: ReadonlyMap<string, FormulaLintDiagnostic[]>;
+  onUpdateQuestion: (patch: {
+    question_id?: string;
+    question_name?: string;
+    question_text?: string;
+  }) => void;
+  onAddMix: () => void;
+  onUpdateMixSlot: (rowId: string, which: "slotA" | "slotB", value: RecipeSlot | null) => void;
+  onUpdateMixSummary: (rowId: string, summary: string) => void;
+  onReorderMix: (rowId: string, direction: "up" | "down") => void;
+  onDeleteMix: (rowId: string) => void;
+  onOpenBranchPicker: (rowId: string) => void;
+  onClearMixDialogue: (rowId: string) => void;
+  onOpenScript: (repoPath: string) => void;
+}
+
+const TIER_ORDER: readonly DerivedTier[] = ["T1", "T2", "T3", "draft"];
+
+const TIER_META: Record<
+  DerivedTier,
+  { title: string; subtitle: string; bg: string; ink: string; dot: string }
+> = {
+  T1: {
+    title: "T1 · Exact",
+    subtitle: "Thought + Thought",
+    bg: "var(--mss-pill-pos-bg)",
+    ink: "var(--mss-pill-pos-ink)",
+    dot: "#059669",
+  },
+  T2: {
+    title: "T2 · Hybrid",
+    subtitle: "Thought + Category",
+    bg: "var(--mss-pill-portal-bg)",
+    ink: "var(--mss-pill-portal-ink)",
+    dot: "#0284c7",
+  },
+  T3: {
+    title: "T3 · Broad",
+    subtitle: "Category + Category",
+    bg: "var(--mss-pill-choice-bg)",
+    ink: "var(--mss-pill-choice-ink)",
+    dot: "#7c3aed",
+  },
+  draft: {
+    title: "Draft",
+    subtitle: "Incomplete slots (skipped on emit)",
+    bg: "var(--mss-pill-condition-bg)",
+    ink: "var(--mss-pill-condition-ink)",
+    dot: "#d97706",
+  },
+};
+
+function shortFileName(repoPath: string): string {
+  const parts = repoPath.split("/");
+  return parts[parts.length - 1] || repoPath;
+}
+
+export function ThoughtMobileStackView({
+  question,
+  thoughts,
+  canonicalTags,
+  existingQuestionIds,
+  knownDialoguePaths,
+  lintByRowId,
+  lintByQuestionId,
+  onUpdateQuestion,
+  onAddMix,
+  onUpdateMixSlot,
+  onUpdateMixSummary,
+  onReorderMix,
+  onDeleteMix,
+  onOpenBranchPicker,
+  onClearMixDialogue,
+  onOpenScript,
+}: ThoughtMobileStackViewProps) {
+  const [headerExpanded, setHeaderExpanded] = useState(true);
+  const [idDraft, setIdDraft] = useState<string | null>(null);
+
+  const effectiveId = idDraft ?? question.question_id;
+  const trimmedId = effectiveId.trim();
+  const idInvalid = trimmedId === "" || !isValidFormulaId(trimmedId);
+  const idDuplicate =
+    !idInvalid &&
+    trimmedId.toLowerCase() !== question.question_id.toLowerCase() &&
+    existingQuestionIds.has(trimmedId.toLowerCase());
+  const idError = idInvalid
+    ? "Use lowercase letters, numbers, and underscores only."
+    : idDuplicate
+      ? "That question_id is already taken."
+      : null;
+
+  const qDiags = lintByQuestionId.get(question.question_id) ?? [];
+
+  const grouped = useMemo(() => {
+    const map: Record<DerivedTier, ThoughtRecipeRow[]> = {
+      T1: [],
+      T2: [],
+      T3: [],
+      draft: [],
+    };
+    for (const row of question.combinations) {
+      map[deriveTier(row.slotA, row.slotB)].push(row);
+    }
+    return map;
+  }, [question.combinations]);
+
+  return (
+    <div
+      data-testid="mss-mobile-recipe-stack"
+      className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 pb-24 pt-2"
+    >
+      {/* Collapsible Question Header Card */}
+      <section
+        className="rounded-xl border shadow-sm"
+        style={{
+          background: "var(--mss-card-bg)",
+          borderColor: "var(--mss-border)",
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => setHeaderExpanded((v) => !v)}
+          className="flex min-h-[44px] w-full items-center justify-between gap-2 px-3 py-2 text-left"
+        >
+          <div className="min-w-0 flex-1">
+            <div
+              className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider"
+              style={{ color: "var(--mss-cta)" }}
+            >
+              <span>Question</span>
+              {qDiags.length > 0 && (
+                <span
+                  className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5"
+                  style={{
+                    background: qDiags.some((d) => d.severity === "error")
+                      ? "var(--mss-pill-neg-bg)"
+                      : "var(--mss-pill-condition-bg)",
+                    color: qDiags.some((d) => d.severity === "error")
+                      ? "var(--mss-pill-neg-ink)"
+                      : "var(--mss-pill-condition-ink)",
+                  }}
+                >
+                  <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                  {qDiags.length}
+                </span>
+              )}
+            </div>
+            <div className="truncate text-sm font-bold">
+              {question.question_name || question.question_id}
+            </div>
+          </div>
+          {headerExpanded ? (
+            <ChevronUp className="h-4 w-4 shrink-0" aria-hidden="true" />
+          ) : (
+            <ChevronDown className="h-4 w-4 shrink-0" aria-hidden="true" />
+          )}
+        </button>
+
+        {headerExpanded && (
+          <div
+            className="space-y-2.5 border-t px-3 pb-3 pt-2.5"
+            style={{ borderColor: "var(--mss-border)" }}
+          >
+            <label className="block space-y-1">
+              <span
+                className="text-[10px] font-semibold uppercase tracking-wide"
+                style={{ color: "var(--mss-ink-muted)" }}
+              >
+                Title
+              </span>
+              <input
+                type="text"
+                value={question.question_name}
+                aria-label="Question name"
+                onChange={(e) => onUpdateQuestion({ question_name: e.target.value })}
+                className="min-h-[40px] w-full rounded-lg border bg-transparent px-2.5 py-1.5 text-sm font-semibold outline-none focus:border-[var(--mss-cta)]"
+                style={{ borderColor: "var(--mss-border)" }}
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span
+                className="text-[10px] font-semibold uppercase tracking-wide"
+                style={{ color: "var(--mss-ink-muted)" }}
+              >
+                question_id
+              </span>
+              <input
+                type="text"
+                value={effectiveId}
+                aria-label="Question ID"
+                aria-invalid={Boolean(idError)}
+                onChange={(e) => setIdDraft(e.target.value)}
+                onBlur={() => {
+                  const clean = (idDraft ?? question.question_id).trim();
+                  if (!clean || !isValidFormulaId(clean)) return;
+                  if (
+                    clean.toLowerCase() !== question.question_id.toLowerCase() &&
+                    existingQuestionIds.has(clean.toLowerCase())
+                  ) {
+                    return;
+                  }
+                  setIdDraft(null);
+                  if (clean !== question.question_id) {
+                    onUpdateQuestion({ question_id: clean });
+                  }
+                }}
+                className="min-h-[40px] w-full rounded-lg border bg-transparent px-2.5 py-1.5 font-mono text-xs outline-none"
+                style={{ borderColor: idError ? "#e11d48" : "var(--mss-border)" }}
+              />
+              {idError && (
+                <span className="block text-[11px]" style={{ color: "#e11d48" }}>
+                  {idError}
+                </span>
+              )}
+            </label>
+
+            <label className="block space-y-1">
+              <span
+                className="text-[10px] font-semibold uppercase tracking-wide"
+                style={{ color: "var(--mss-ink-muted)" }}
+              >
+                Player Prompt
+              </span>
+              <textarea
+                rows={2}
+                value={question.question_text}
+                aria-label="Question prompt text"
+                placeholder="How are you feeling?"
+                onChange={(e) => onUpdateQuestion({ question_text: e.target.value })}
+                className="w-full resize-none rounded-lg border bg-transparent px-2.5 py-2 text-sm leading-snug outline-none focus:border-[var(--mss-cta)]"
+                style={{ borderColor: "var(--mss-border)" }}
+              />
+            </label>
+          </div>
+        )}
+      </section>
+
+      {/* Top quick-add */}
+      <div className="flex items-center justify-between gap-2">
+        <span
+          className="text-xs font-semibold"
+          style={{ color: "var(--mss-ink-muted)" }}
+        >
+          {question.combinations.length}{" "}
+          {question.combinations.length === 1 ? "recipe" : "recipes"}
+        </span>
+        <button
+          type="button"
+          data-testid="mss-mobile-stack-add-mix"
+          onClick={onAddMix}
+          className="mss-pill inline-flex min-h-[40px] items-center gap-1.5 px-3.5 text-xs font-semibold shadow-sm"
+          style={{
+            background: "var(--mss-cta)",
+            color: "var(--mss-cta-ink)",
+          }}
+        >
+          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+          Add Mix
+        </button>
+      </div>
+
+      {/* Grouped Tier Sections */}
+      {TIER_ORDER.map((tier) => {
+        const list = grouped[tier];
+        const meta = TIER_META[tier];
+        if (list.length === 0 && tier === "draft") return null;
+
+        return (
+          <section key={tier} className="space-y-2">
+            <div className="flex items-center justify-between px-1">
+              <div className="flex items-center gap-2">
+                <span
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold"
+                  style={{ background: meta.bg, color: meta.ink }}
+                >
+                  <span
+                    className="h-1.5 w-1.5 rounded-full"
+                    style={{ background: meta.dot }}
+                  />
+                  {meta.title}
+                </span>
+                <span
+                  className="text-[11px]"
+                  style={{ color: "var(--mss-ink-muted)" }}
+                >
+                  {meta.subtitle}
+                </span>
+              </div>
+              <span
+                className="text-[11px] font-semibold"
+                style={{ color: "var(--mss-ink-muted)" }}
+              >
+                {list.length}
+              </span>
+            </div>
+
+            {list.length === 0 ? (
+              <div
+                className="rounded-xl border border-dashed px-3 py-3 text-center text-xs"
+                style={{
+                  borderColor: "var(--mss-border)",
+                  color: "var(--mss-ink-muted)",
+                }}
+              >
+                No {meta.title} mixes yet.
+              </div>
+            ) : (
+              list.map((row, idx) => {
+                const diags = lintByRowId.get(row.id) ?? [];
+                const hasPath = row.dialoguePath.trim() !== "";
+                const isMissing =
+                  hasPath && !knownDialoguePaths.has(row.dialoguePath.trim());
+
+                return (
+                  <article
+                    key={row.id}
+                    data-testid="mss-mobile-recipe-card"
+                    data-row-id={row.id}
+                    className="space-y-2.5 rounded-xl border p-3 shadow-sm"
+                    style={{
+                      background: "var(--mss-card-bg)",
+                      borderColor: diags.some((d) => d.severity === "error")
+                        ? "#e11d48"
+                        : "var(--mss-border)",
+                    }}
+                  >
+                    {/* Card top meta + priority steppers + delete */}
+                    <div className="flex items-center justify-between gap-1">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className="rounded px-1.5 py-0.5 font-mono text-[10px] font-bold"
+                          style={{ background: meta.bg, color: meta.ink }}
+                        >
+                          #{idx + 1}
+                        </span>
+                        {diags.length > 0 && (
+                          <span
+                            title={diags.map((d) => d.message).join("\n")}
+                            className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
+                            style={{
+                              background: diags.some((d) => d.severity === "error")
+                                ? "var(--mss-pill-neg-bg)"
+                                : "var(--mss-pill-condition-bg)",
+                              color: diags.some((d) => d.severity === "error")
+                                ? "var(--mss-pill-neg-ink)"
+                                : "var(--mss-pill-condition-ink)",
+                            }}
+                          >
+                            <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                            {diags.length}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          aria-label="Move mix higher priority"
+                          disabled={idx === 0}
+                          onClick={() => onReorderMix(row.id, "up")}
+                          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border disabled:opacity-30"
+                          style={{ borderColor: "var(--mss-border)" }}
+                        >
+                          <ArrowUp className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Move mix lower priority"
+                          disabled={idx === list.length - 1}
+                          onClick={() => onReorderMix(row.id, "down")}
+                          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border disabled:opacity-30"
+                          style={{ borderColor: "var(--mss-border)" }}
+                        >
+                          <ArrowDown className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Delete mix recipe"
+                          onClick={() => onDeleteMix(row.id)}
+                          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-rose-500"
+                        >
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Slot A + Slot B */}
+                    <div className="flex items-center gap-1.5">
+                      <SlotPillPicker
+                        value={row.slotA}
+                        otherSlot={row.slotB}
+                        thoughts={thoughts}
+                        canonicalTags={canonicalTags}
+                        onChange={(next) => onUpdateMixSlot(row.id, "slotA", next)}
+                        placeholder="Slot A"
+                        ariaLabel="Slot A word or category"
+                        testId="mss-formula-slot-a"
+                      />
+                      <span
+                        className="shrink-0 text-xs font-bold"
+                        style={{ color: "var(--mss-ink-muted)" }}
+                        aria-hidden="true"
+                      >
+                        +
+                      </span>
+                      <SlotPillPicker
+                        value={row.slotB}
+                        otherSlot={row.slotA}
+                        thoughts={thoughts}
+                        canonicalTags={canonicalTags}
+                        onChange={(next) => onUpdateMixSlot(row.id, "slotB", next)}
+                        placeholder="Slot B"
+                        ariaLabel="Slot B word or category"
+                        testId="mss-formula-slot-b"
+                      />
+                    </div>
+
+                    {/* Dad reply summary */}
+                    <input
+                      type="text"
+                      value={row.reply_summary}
+                      aria-label="Reply summary preview"
+                      placeholder="Dad's reply summary..."
+                      onChange={(e) => onUpdateMixSummary(row.id, e.target.value)}
+                      className="min-h-[42px] w-full rounded-lg border bg-transparent px-2.5 py-1.5 text-sm outline-none focus:border-[var(--mss-cta)]"
+                      style={{ borderColor: "var(--mss-border)" }}
+                    />
+
+                    {/* Dialogue branch row */}
+                    <div
+                      className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed px-2.5 py-2"
+                      style={{
+                        borderColor: isMissing ? "#e11d48" : "var(--mss-border)",
+                        background: isMissing ? "var(--mss-pill-neg-bg)" : undefined,
+                      }}
+                    >
+                      {hasPath ? (
+                        <>
+                          <span
+                            className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-[11px]"
+                            style={{
+                              color: isMissing
+                                ? "var(--mss-pill-neg-ink)"
+                                : "var(--mss-pill-portal-ink)",
+                            }}
+                          >
+                            <FileCode2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span className="truncate">{shortFileName(row.dialoguePath)}</span>
+                            {isMissing && (
+                              <span
+                                className="shrink-0 rounded px-1 text-[9px] font-sans font-bold uppercase"
+                                style={{ background: "#e11d48", color: "#fff" }}
+                              >
+                                Missing
+                              </span>
+                            )}
+                          </span>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {!isMissing && (
+                              <button
+                                type="button"
+                                data-testid="mss-mobile-recipe-open"
+                                onClick={() => onOpenScript(row.dialoguePath.trim())}
+                                className="inline-flex min-h-[36px] items-center gap-1 rounded-md border px-2 text-[11px] font-semibold"
+                                style={{
+                                  borderColor: "var(--mss-cta)",
+                                  color: "var(--mss-cta)",
+                                }}
+                              >
+                                Open
+                                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              data-testid="mss-formula-link-branch-btn"
+                              onClick={() => onOpenBranchPicker(row.id)}
+                              className="inline-flex min-h-[36px] items-center rounded-md border px-2 text-[11px] font-semibold"
+                              style={{ borderColor: "var(--mss-border)" }}
+                            >
+                              Change
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="Clear dialogue link"
+                              onClick={() => onClearMixDialogue(row.id)}
+                              className="flex min-h-[36px] min-w-[36px] items-center justify-center rounded-md"
+                              style={{ color: "var(--mss-ink-muted)" }}
+                            >
+                              <X className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid="mss-formula-link-branch-btn"
+                          onClick={() => onOpenBranchPicker(row.id)}
+                          className="flex min-h-[36px] w-full items-center justify-center gap-1.5 text-xs font-semibold"
+                          style={{ color: "var(--mss-cta)" }}
+                        >
+                          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                          Link .dialogue branch
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })
+            )}
+          </section>
+        );
+      })}
+    </div>
+  );
+}

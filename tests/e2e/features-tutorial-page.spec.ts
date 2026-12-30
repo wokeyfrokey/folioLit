@@ -94,6 +94,7 @@ test.describe("Interactive Features & Guide page", () => {
     expect(editedBefore).toBe(0);
 
     // 1. Open the overlay from the TopBar toggle.
+    await page.getByTestId("mss-topbar-overflow").click();
     await page.getByTestId("mss-features-page-toggle").click();
     await expect(page.getByTestId("mss-features-page")).toBeVisible();
 
@@ -154,6 +155,7 @@ test.describe("Interactive Features & Guide page", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await enterSandbox(page);
 
+    await page.getByTestId("mss-topbar-overflow").click();
     await page.getByTestId("mss-features-page-toggle").click();
     await expect(page.getByTestId("mss-features-page")).toBeVisible();
 
@@ -179,6 +181,7 @@ test.describe("Interactive Features & Guide page", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await enterSandbox(page);
 
+    await page.getByTestId("mss-topbar-overflow").click();
     await page.getByTestId("mss-features-page-toggle").click();
     await expect(page.getByTestId("mss-features-page")).toBeVisible();
 
@@ -218,6 +221,7 @@ test.describe("Interactive Features & Guide page", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await enterSandbox(page);
 
+    await page.getByTestId("mss-topbar-overflow").click();
     await page.getByTestId("mss-features-page-toggle").click();
     await page.getByTestId("mss-feature-expand-bbcode-preview").click();
     const input = page.getByTestId("mss-bbcode-sandbox-input");

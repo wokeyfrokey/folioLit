@@ -56,6 +56,8 @@ import {
 } from "@core/foliomap";
 import { isEditableTarget } from "../utils/is-editable-target";
 import { useViewportMode } from "../hooks/useViewportMode";
+import { useStudioOverlay } from "../hooks/useStudioOverlay";
+import { BottomSheet } from "../ui/BottomSheet";
 import { LassoSelectionOverlay } from "../whiteboard/LassoSelectionOverlay";
 import { findNodesInLasso, type Point2D } from "../whiteboard/lasso-geometry";
 import { computeSugiyamaLayout } from "../whiteboard/layout/sugiyama-layout";
@@ -209,10 +211,12 @@ function FolioMapCanvasInner({
 }: FolioMapCanvasProps) {
   const { screenToFlowPosition, flowToScreenPosition, fitView, getNodes } =
     useReactFlow();
-  const { isTouchDevice: isTouch } = useViewportMode();
+  const { isMobile, isTouchDevice: isTouch } = useViewportMode();
+  const { activeOverlay, closeOverlay } = useStudioOverlay();
   const defaultToolMode: MapToolMode = isTouch ? "pan" : "select";
 
   const [toolMode, setToolMode] = useState<MapToolMode>(defaultToolMode);
+  const [portalSearch, setPortalSearch] = useState("");
   const [clipboard, setClipboard] = useState<FolioMapClipboard | null>(null);
   const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
   const [selectedEdgeIds, setSelectedEdgeIds] = useState<string[]>([]);
@@ -593,6 +597,44 @@ function FolioMapCanvasInner({
       };
     });
   }, [commit]);
+
+  const addPortalFromSheet = useCallback(
+    (repoPath: string) => {
+      const label = repoPath.split("/").pop() ?? repoPath;
+      commit((d) => {
+        const jitter = d.nodes.length * 24;
+        let x = snap(100 + (jitter % 280));
+        let y = snap(100 + (jitter % 240));
+        for (
+          let i = 0;
+          i < 24 &&
+          d.nodes.some(
+            (n) => Math.hypot(n.position.x - x, n.position.y - y) < COLLIDE_RADIUS
+          );
+          i++
+        ) {
+          x = snap(x + COLLIDE_STEP);
+          y = snap(y + COLLIDE_STEP);
+        }
+        return {
+          ...d,
+          nodes: [
+            ...d.nodes,
+            {
+              id: nextFolioMapId(
+                d.nodes.map((n) => n.id),
+                "node_file"
+              ),
+              type: "dialogueFile",
+              position: { x, y },
+              data: { label, path: repoPath },
+            },
+          ],
+        };
+      });
+    },
+    [commit]
+  );
 
   /* Sidebar → canvas drop (v3.0.1): real flow coordinates, grid-aligned,
    * centred under the cursor, and never buried under an existing card. */
@@ -1150,7 +1192,7 @@ function FolioMapCanvasInner({
         {/* Top-left floating bar: title, add-note, drop hint. */}
         <div
           data-testid="mss-map-top-bar"
-          className="mss-pill absolute left-3 top-3 z-20 flex max-w-[calc(100%-1.5rem)] items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs shadow-sm"
+          className="mss-pill absolute left-3 top-3 z-20 flex max-w-[calc(100%-7.25rem)] sm:max-w-[calc(100%-1.5rem)] items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs shadow-sm"
           style={{
             borderColor: "var(--mss-border)",
             background: "var(--mss-card-bg)",
@@ -1448,6 +1490,221 @@ function FolioMapCanvasInner({
               Save
             </button>
           </div>
+        )}
+
+        {isMobile && activeOverlay === "map-add" && (
+          <BottomSheet
+            ariaLabel="Add to Story Map"
+            testId="mss-map-add-sheet"
+            dockBetweenChrome
+            onClose={() => closeOverlay("map-add")}
+          >
+            <div className="flex flex-col gap-3 p-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-bold">Add to Story Map</h2>
+                <button
+                  type="button"
+                  onClick={() => closeOverlay("map-add")}
+                  className="mss-pill border px-2.5 py-1 text-xs"
+                  style={{ borderColor: "var(--mss-border)" }}
+                >
+                  Close
+                </button>
+              </div>
+              <button
+                type="button"
+                data-testid="mss-map-sheet-add-note"
+                onClick={() => {
+                  addNote();
+                  closeOverlay("map-add");
+                }}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-3 text-sm font-semibold"
+                style={{
+                  background: "var(--mss-cta)",
+                  color: "var(--mss-cta-ink)",
+                }}
+              >
+                + Add Note Card
+              </button>
+              <div
+                className="border-t pt-3"
+                style={{ borderColor: "var(--mss-border)" }}
+              >
+                <div
+                  className="mb-1.5 text-[11px] font-bold uppercase tracking-wide"
+                  style={{ color: "var(--mss-ink-muted)" }}
+                >
+                  Link .dialogue Portal
+                </div>
+                <input
+                  type="search"
+                  value={portalSearch}
+                  onChange={(e) => setPortalSearch(e.target.value)}
+                  placeholder="Search dialogue files..."
+                  aria-label="Search dialogue files for portal"
+                  className="mb-2 min-h-[44px] w-full rounded-lg border bg-transparent px-3 text-sm outline-none"
+                  style={{ borderColor: "var(--mss-border)" }}
+                />
+                <div className="max-h-[40dvh] space-y-1 overflow-y-auto">
+                  {Array.from(knownFiles)
+                    .sort((a, b) => a.localeCompare(b))
+                    .filter((p) =>
+                      !portalSearch.trim()
+                        ? true
+                        : p.toLowerCase().includes(portalSearch.trim().toLowerCase())
+                    )
+                    .map((p) => {
+                      const base = p.split("/").pop() ?? p;
+                      return (
+                        <button
+                          key={p}
+                          type="button"
+                          data-testid="mss-map-sheet-add-portal"
+                          onClick={() => {
+                            addPortalFromSheet(p);
+                            setPortalSearch("");
+                            closeOverlay("map-add");
+                          }}
+                          className="flex min-h-[44px] w-full flex-col items-start justify-center rounded-lg border px-3 py-1.5 text-left"
+                          style={{ borderColor: "var(--mss-border)" }}
+                        >
+                          <span className="w-full truncate text-xs font-semibold">
+                            {base}
+                          </span>
+                          <span
+                            className="w-full truncate font-mono text-[10px]"
+                            style={{ color: "var(--mss-ink-muted)" }}
+                          >
+                            {p}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  {knownFiles.size === 0 && (
+                    <p
+                      className="py-4 text-center text-xs"
+                      style={{ color: "var(--mss-ink-muted)" }}
+                    >
+                      No .dialogue files available yet.
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+          </BottomSheet>
+        )}
+
+        {isMobile && activeOverlay === "map-tools" && (
+          <BottomSheet
+            ariaLabel="Story Map Tools"
+            testId="mss-map-tools-sheet"
+            dockBetweenChrome
+            onClose={() => closeOverlay("map-tools")}
+          >
+            <div className="flex flex-col gap-3 p-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-bold">Map Tools</h2>
+                <button
+                  type="button"
+                  onClick={() => closeOverlay("map-tools")}
+                  className="mss-pill border px-2.5 py-1 text-xs"
+                  style={{ borderColor: "var(--mss-border)" }}
+                >
+                  Close
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {(
+                  [
+                    { id: "select", label: "Select", icon: <MousePointer2 className="h-4 w-4" /> },
+                    { id: "pan", label: "Pan", icon: <Hand className="h-4 w-4" /> },
+                    { id: "box", label: "Box Select", icon: <BoxSelect className="h-4 w-4" /> },
+                    { id: "lasso", label: "Lasso", icon: <Lasso className="h-4 w-4" /> },
+                    { id: "cut", label: "Cut Wire", icon: <Scissors className="h-4 w-4" />, danger: true },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={toolMode === item.id}
+                    onClick={() => {
+                      setToolMode(item.id);
+                      closeOverlay("map-tools");
+                    }}
+                    className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border px-3 text-xs font-semibold"
+                    style={
+                      toolMode === item.id
+                        ? modeBtnStyle(true, "danger" in item && item.danger)
+                        : { borderColor: "var(--mss-border)", color: "var(--mss-ink)" }
+                    }
+                  >
+                    {item.icon}
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+              <div
+                className="grid grid-cols-2 gap-2 border-t pt-3"
+                style={{ borderColor: "var(--mss-border)" }}
+              >
+                <button
+                  type="button"
+                  disabled={!hasNodeSelection}
+                  onClick={() => {
+                    handleCopy();
+                    closeOverlay("map-tools");
+                  }}
+                  className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border px-3 text-xs font-semibold disabled:opacity-35"
+                  style={{ borderColor: "var(--mss-border)" }}
+                >
+                  <Copy className="h-4 w-4" />
+                  Copy
+                </button>
+                <button
+                  type="button"
+                  disabled={!canPaste}
+                  onClick={() => {
+                    handlePaste();
+                    closeOverlay("map-tools");
+                  }}
+                  className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border px-3 text-xs font-semibold disabled:opacity-35"
+                  style={{ borderColor: "var(--mss-border)" }}
+                >
+                  <ClipboardPaste className="h-4 w-4" />
+                  Paste
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasSelection}
+                  onClick={() => {
+                    handleDeleteSelected();
+                    closeOverlay("map-tools");
+                  }}
+                  className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border px-3 text-xs font-semibold disabled:opacity-35"
+                  style={{
+                    borderColor: "var(--mss-border)",
+                    color: hasSelection ? "#e11d48" : undefined,
+                  }}
+                >
+                  <Trash2 className="h-4 w-4" />
+                  Delete
+                </button>
+                <button
+                  type="button"
+                  disabled={doc.nodes.length === 0 || arranging}
+                  onClick={() => {
+                    void handleAutoArrange();
+                    closeOverlay("map-tools");
+                  }}
+                  className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border px-3 text-xs font-semibold disabled:opacity-35"
+                  style={{ borderColor: "var(--mss-border)" }}
+                >
+                  <Workflow className="h-4 w-4" />
+                  Auto-Arrange
+                </button>
+              </div>
+            </div>
+          </BottomSheet>
         )}
       </div>
     </FolioMapActionsProvider>

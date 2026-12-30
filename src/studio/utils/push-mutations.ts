@@ -4,15 +4,23 @@ import {
   serializeCharacterRegistry,
 } from "@core/characters";
 import { serializeFolioMap } from "@core/foliomap";
+import {
+  DEFAULT_FORMULA_EXPORT_SETTINGS,
+  THOUGHT_FORMULAS_PATH,
+  computeTresDeletions,
+  emitAllTresFiles,
+  serializeThoughtFormulas,
+} from "@core/thought-formulas";
 import type { NarrativeProjectAST, ScriptFileAST } from "@core/ast/narrative-ast";
 import type { RepoFileUpsert, RepoMutation } from "@core/ports/repository-driver.port";
 
 /**
  * The single source of truth for what a push actually changes on GitHub:
  * live drafts (upserts), soft-deleted scripts (deletes with sidecars),
- * renames (old-path cleanup incl. stale `.folionote`), and dirty
- * `.folionote` sidecar files. Pure + deterministic ordering so unit tests,
- * PublishModal, and change counts never disagree.
+ * renames (old-path cleanup incl. stale `.folionote`), dirty `.folionote`
+ * sidecar files, `.foliocast`, `.foliomap`, and `thought_formulas.folioformula`
+ * (+ generated Godot 4 `.tres` files). Pure + deterministic ordering so unit
+ * tests, PublishModal, and change counts never disagree.
  */
 
 function normalizePath(path: string): string {
@@ -54,6 +62,12 @@ export interface PushMutationPlan {
   castChanged: boolean;
   /** Repo paths of `.foliomap` files this push creates/updates/deletes. */
   mapPaths: string[];
+  /** True when `thought_formulas.folioformula` (+ `.tres`) is included in this push. */
+  formulasChanged: boolean;
+  /** Number of `.tres` upserts emitted by Thought Connections in this push. */
+  emittedTresCount: number;
+  /** Extra repo path prefixes allowlisted for this push (e.g. `.tres` output dir). */
+  allowedExtraPrefixes: string[];
 }
 
 export function buildWorkspacePushPlan(
@@ -157,7 +171,75 @@ export function buildWorkspacePushPlan(
     }
   }
 
-  return { mutations, deletedFileIds, renamedFileIds, notedFileIds, castChanged, mapPaths };
+  // Thought Connections (`thought_formulas.folioformula` + one-way `.tres` output)
+  let formulasChanged = false;
+  let emittedTresCount = 0;
+  const allowedExtraPrefixes: string[] = [];
+  if (projectThoughtFormulasPending(project)) {
+    const doc = project.thoughtFormulas!;
+    const serialized = serializeThoughtFormulas(doc);
+    mutations.push({
+      kind: "upsert",
+      repoPath: THOUGHT_FORMULAS_PATH,
+      content: serialized,
+    });
+    const dataRootDir =
+      normalizePath(doc.export_settings.dataRootDir) ||
+      DEFAULT_FORMULA_EXPORT_SETTINGS.dataRootDir;
+    allowedExtraPrefixes.push(dataRootDir);
+
+    const emitted = emitAllTresFiles(doc, project.existingTresMeta);
+    const emittedPaths = new Set<string>();
+    for (const file of emitted) {
+      emittedPaths.add(file.repoPath);
+      mutations.push({
+        kind: "upsert",
+        repoPath: file.repoPath,
+        content: file.content,
+      });
+    }
+    emittedTresCount = emitted.length;
+
+    const deletions = computeTresDeletions(
+      emittedPaths,
+      project.existingTresMeta,
+      dataRootDir
+    );
+    for (const delPath of deletions) {
+      mutations.push({ kind: "delete", repoPath: delPath });
+    }
+    formulasChanged = true;
+  }
+
+  return {
+    mutations,
+    deletedFileIds,
+    renamedFileIds,
+    notedFileIds,
+    castChanged,
+    mapPaths,
+    formulasChanged,
+    emittedTresCount,
+    allowedExtraPrefixes,
+  };
+}
+
+/** True when `thought_formulas.folioformula` differs from what GitHub last saw. */
+export function projectThoughtFormulasPending(
+  project: NarrativeProjectAST
+): boolean {
+  if (project.thoughtFormulasParseError) return false;
+  const doc = project.thoughtFormulas;
+  if (!doc) return false;
+  if (
+    project.thoughtFormulasBaseline === undefined &&
+    doc.thoughts.length === 0 &&
+    doc.questions.length === 0 &&
+    doc.canonical_tags.length === 0
+  ) {
+    return false;
+  }
+  return serializeThoughtFormulas(doc) !== project.thoughtFormulasBaseline;
 }
 
 /** True when any story map differs from what GitHub last saw. */

@@ -64,6 +64,10 @@ export interface PulledWorkspace {
    * has no maps yet.
    */
   folioMaps?: Record<string, string>;
+  /** Raw `thought_formulas.folioformula` JSON at the repo root, if present. */
+  thoughtFormulas?: string;
+  /** Cached header metadata for existing `.tres` files under `dataRootDir`. */
+  existingTresMeta?: Record<string, import("../thought-formulas").ExistingTresMetadata>;
   allRepoPaths: string[];
 }
 
@@ -148,6 +152,8 @@ export interface PushBatchRequest {
   prTitle?: string;
   prBody?: string;
   mutations: RepoMutation[];
+  /** Additional allowlisted repo prefixes (e.g. Thought Connections `.tres` output dir). */
+  allowedExtraPrefixes?: string[];
 }
 
 export interface PushBatchResult {

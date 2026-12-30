@@ -24,6 +24,12 @@ import {
   serializeCharacterRegistry,
 } from "@core/characters";
 import { parseFolioMap, serializeFolioMap } from "@core/foliomap";
+import {
+  THOUGHT_FORMULAS_PATH,
+  computeTresDeletions,
+  emitAllTresFiles,
+} from "@core/thought-formulas";
+import { projectThoughtFormulasPending } from "./push-mutations";
 import type { DialectDriver } from "@core/ports/dialect-driver.port";
 
 export interface WorkspaceChangeEntry {
@@ -56,6 +62,8 @@ export interface WorkspaceEditedFile {
   changes: WorkspaceChangeEntry[];
   /** Synthetic entries (e.g. the cast file) have no per-file revert action. */
   revertDisabled?: boolean;
+  /** Optional compact status badge rendered next to the filename (e.g. emits N .tres). */
+  badgeText?: string;
 }
 
 export interface WorkspaceChangesIndex {
@@ -680,6 +688,48 @@ export function buildWorkspaceChangesIndex(
         revertDisabled: true,
       });
     }
+  }
+
+  // --- Thought Connections (`thought_formulas.folioformula`) synthetic entry ---
+  if (projectThoughtFormulasPending(project) && project.thoughtFormulas) {
+    const doc = project.thoughtFormulas;
+    const emitted = emitAllTresFiles(doc, project.existingTresMeta);
+    const deletions = computeTresDeletions(
+      new Set(emitted.map((f) => f.repoPath)),
+      project.existingTresMeta,
+      doc.export_settings.dataRootDir
+    );
+    const totalCount = emitted.length;
+    const formulaChanges: WorkspaceChangeEntry[] = [
+      {
+        id: "thought-formulas::summary",
+        fileId: "thought-formulas",
+        repoPath: THOUGHT_FORMULAS_PATH,
+        sectionTitle: null,
+        lineNumber: 1,
+        beatUid: null,
+        summary: `Updated Thought Connections (${doc.thoughts.length} thought${doc.thoughts.length === 1 ? "" : "s"}, ${doc.questions.length} question${doc.questions.length === 1 ? "" : "s"})`,
+        removedLine: null,
+        addedLine:
+          deletions.length > 0
+            ? `emits ${totalCount} .tres, prunes ${deletions.length} stale`
+            : `emits ${totalCount} .tres on push`,
+      },
+    ];
+    totalAdded += totalCount;
+    totalRemoved += deletions.length;
+    editedFiles.push({
+      fileId: "thought-formulas",
+      repoPath: THOUGHT_FORMULAS_PATH,
+      fileName: THOUGHT_FORMULAS_PATH,
+      folderPath: "",
+      addedCount: totalCount,
+      removedCount: deletions.length,
+      pendingDelete: false,
+      changes: formulaChanges,
+      revertDisabled: false,
+      badgeText: `emits ${totalCount} .tres on push`,
+    });
   }
 
   return {

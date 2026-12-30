@@ -313,6 +313,7 @@ test.describe("Live local .dialogue draft vs. explicit publish", () => {
     }
 
     // Refreshing the reflected API from repository metadata must stay clean too.
+    await page.getByTestId("mss-topbar-overflow").click();
     await page.getByRole("button", { name: /Refresh API/i }).click();
     await expect
       .poll(async () => await page.getByTestId("mss-game-functions").innerText(), {

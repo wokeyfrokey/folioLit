@@ -5,6 +5,7 @@ import {
   renameRefInFolioMap,
   type FolioMapDocument,
 } from "../foliomap";
+import { renameDialogueRefInFormulas } from "../thought-formulas";
 import type { NarrativeProjectAST, ScriptFileAST } from "./narrative-ast";
 
 export const DEFAULT_FOLDER_ID = "__default__" as const;
@@ -365,12 +366,26 @@ export function renameCustomFolder(
           renameRefInFolioMap(doc, oldFolderPath, newFolderPath, renamedFolder.slug)
         )
       : ensured.folioMaps;
+  let thoughtFormulas = ensured.thoughtFormulas;
+  if (thoughtFormulas && oldFolderPath && oldFolderPath !== newFolderPath) {
+    for (const [fileId, prevFile] of Object.entries(ensured.files)) {
+      const nextFile = updatedFiles[fileId];
+      if (nextFile && nextFile.repoPath !== prevFile.repoPath) {
+        thoughtFormulas = renameDialogueRefInFormulas(
+          thoughtFormulas,
+          prevFile.repoPath,
+          nextFile.repoPath
+        );
+      }
+    }
+  }
 
   return {
     ...ensured,
     folders: updatedFolders,
     files: updatedFiles,
     ...(folioMaps !== undefined ? { folioMaps } : {}),
+    ...(thoughtFormulas !== undefined ? { thoughtFormulas } : {}),
   };
 }
 
@@ -457,11 +472,23 @@ export function deleteCustomFolder(
     }
   }
 
+  let thoughtFormulas = ensured.thoughtFormulas;
+  if (thoughtFormulas && mode === "move-to-default") {
+    for (const moved of movedPaths) {
+      thoughtFormulas = renameDialogueRefInFormulas(
+        thoughtFormulas,
+        moved.oldPath,
+        moved.newPath
+      );
+    }
+  }
+
   return {
     ...ensured,
     folders: updatedFolders,
     files: updatedFiles,
     ...(folioMaps !== undefined ? { folioMaps } : {}),
+    ...(thoughtFormulas !== undefined ? { thoughtFormulas } : {}),
   };
 }
 
@@ -508,6 +535,10 @@ export function moveFileToFolder(
           renameRefInFolioMap(doc, file.repoPath, nextPath, file.fileName)
         )
       : ensured.folioMaps;
+  const thoughtFormulas =
+    ensured.thoughtFormulas && nextPath !== file.repoPath
+      ? renameDialogueRefInFormulas(ensured.thoughtFormulas, file.repoPath, nextPath)
+      : ensured.thoughtFormulas;
 
   return {
     ...ensured,
@@ -516,6 +547,7 @@ export function moveFileToFolder(
       [fileId]: updatedFile,
     },
     ...(folioMaps !== undefined ? { folioMaps } : {}),
+    ...(thoughtFormulas !== undefined ? { thoughtFormulas } : {}),
   };
 }
 
@@ -680,6 +712,10 @@ export function renameScriptFile(
           renameRefInFolioMap(doc, file.repoPath, repoPath, fileName)
         )
       : ensured.folioMaps;
+  const thoughtFormulas =
+    ensured.thoughtFormulas && repoPath !== file.repoPath
+      ? renameDialogueRefInFormulas(ensured.thoughtFormulas, file.repoPath, repoPath)
+      : ensured.thoughtFormulas;
 
   return {
     ...ensured,
@@ -696,6 +732,7 @@ export function renameScriptFile(
       },
     },
     ...(folioMaps !== undefined ? { folioMaps } : {}),
+    ...(thoughtFormulas !== undefined ? { thoughtFormulas } : {}),
   };
 }
 

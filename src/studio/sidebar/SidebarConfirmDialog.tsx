@@ -67,7 +67,7 @@ export function SidebarConfirmDialog({
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center p-4"
+      className="fixed inset-0 z-[80] flex items-center justify-center p-4"
       style={{ background: "rgba(15, 23, 42, 0.55)" }}
       data-testid="mss-sidebar-confirm-backdrop"
       onMouseDown={(e) => {

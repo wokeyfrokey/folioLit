@@ -6,6 +6,14 @@ import {
 } from "@core/ast/folder-model";
 import { isCastFilePath } from "@core/characters";
 import { isFolioMapPath } from "@core/foliomap";
+import {
+  DEFAULT_FORMULA_EXPORT_SETTINGS,
+  getFormulaTresSubdirs,
+  isThoughtFormulasPath,
+  parseExistingTresMetadata,
+  parseThoughtFormulas,
+  type ExistingTresMetadata,
+} from "@core/thought-formulas";
 import type {
   PullProgressEvent,
   PulledScriptBlob,
@@ -574,10 +582,15 @@ export async function pullGitHubWorkspace(
     // Workspace-wide speaker registry (`characters.foliocast`); first hit in
     // the (sorted) tree wins so repeated files elsewhere never shadow it.
     let castEntry: { path: string; sha: string } | null = null;
+    let formulaEntry: { path: string; sha: string } | null = null;
     const customFolderSlugs = new Set<string>();
     let gdCount = 0;
 
     for (const entry of blobEntries) {
+      if (isThoughtFormulasPath(entry.path)) {
+        formulaEntry ??= { path: entry.path, sha: entry.sha };
+      }
+
       if (entry.path.endsWith(".gd") && !isAddonPath(entry.path)) {
         gdCount += 1;
       }
@@ -628,7 +641,8 @@ export async function pullGitHubWorkspace(
       metadataEntries.length +
       noteEntries.length +
       mapEntries.length +
-      (castEntry ? 1 : 0);
+      (castEntry ? 1 : 0) +
+      (formulaEntry ? 1 : 0);
     const fetchedDialogue = await mapWithSemaphore(
       dialogueEntries,
       MAX_CONCURRENT_BLOB_FETCHES,
@@ -748,6 +762,59 @@ export async function pullGitHubWorkspace(
       });
     }
 
+    // Thought Connections sidecar (`thought_formulas.folioformula`) + `.tres` header metadata scan.
+    let thoughtFormulas: string | undefined;
+    let dataRootDir = DEFAULT_FORMULA_EXPORT_SETTINGS.dataRootDir;
+    if (formulaEntry) {
+      thoughtFormulas = await fetchBlobUtf8(
+        client,
+        session.owner,
+        session.repo,
+        formulaEntry.sha
+      );
+      dataRootDir =
+        parseThoughtFormulas(thoughtFormulas).export_settings.dataRootDir ||
+        DEFAULT_FORMULA_EXPORT_SETTINGS.dataRootDir;
+      fetchedCount += 1;
+      emit("fetch", `Read ${formulaEntry.path}`, {
+        current: fetchedCount,
+        total: totalFetches,
+        detail: formulaEntry.path,
+      });
+    }
+
+    const tresSubdirPrefixes = getFormulaTresSubdirs(dataRootDir).map(
+      (dir) => `${dir.toLowerCase()}/`
+    );
+    const tresEntries = blobEntries.filter((entry) => {
+      const lower = entry.path.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+      return (
+        lower.endsWith(".tres") &&
+        tresSubdirPrefixes.some((prefix) => lower.startsWith(prefix))
+      );
+    });
+    const existingTresMeta: Record<string, ExistingTresMetadata> = {};
+    if (tresEntries.length > 0) {
+      await mapWithSemaphore(
+        tresEntries,
+        MAX_CONCURRENT_BLOB_FETCHES,
+        async (item) => {
+          try {
+            const rawTres = await fetchBlobUtf8(
+              client,
+              session.owner,
+              session.repo,
+              item.sha
+            );
+            const cleanPath = item.path.replace(/\\/g, "/").replace(/^\/+/, "");
+            existingTresMeta[cleanPath] = parseExistingTresMetadata(rawTres);
+          } catch {
+            /* skip unreadable .tres blob without failing pull */
+          }
+        }
+      );
+    }
+
     emit(
       "done",
       `Pulled ${dialogueEntries.length} dialogue file${
@@ -764,6 +831,8 @@ export async function pullGitHubWorkspace(
       folioNotes,
       folioMaps,
       characterRegistry,
+      ...(thoughtFormulas !== undefined ? { thoughtFormulas } : {}),
+      ...(Object.keys(existingTresMeta).length > 0 ? { existingTresMeta } : {}),
       allRepoPaths,
     };
   } catch (err) {

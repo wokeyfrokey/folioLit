@@ -1,133 +1,175 @@
 import { m } from "motion/react";
+import {
+  BookOpen,
+  Code2,
+  Map as MapIcon,
+  Play,
+  Plus,
+  Sparkles,
+  Wrench,
+  Zap,
+} from "lucide-react";
+import {
+  useMobileKeyboardVisible,
+  type StudioOverlayId,
+} from "../hooks/useStudioOverlay";
 import { SPRING_TACTILE, TAP_DETENT } from "../ui/motion-tokens";
 
 export interface MobileBottomNavProps {
-  viewMode: "diagram" | "debug" | "split" | "map";
-  onChangeViewMode: (mode: "diagram" | "map") => void;
-  canUndo: boolean;
-  canRedo: boolean;
-  onUndo: () => void;
-  onRedo: () => void;
-  onQuickAdd: () => void;
+  viewMode: "diagram" | "debug" | "split" | "map" | "formulas";
+  activeOverlay: StudioOverlayId;
+  onChangeWorkspace: (ws: "script" | "map" | "thoughts") => void;
+  onContextSlot4: () => void;
+  onContextSlot5: () => void;
 }
 
 /**
- * Split-chrome bottom navigation bar for phones (< 768px):
- * Diagram | Map | Undo | Redo | Quick Add (+)
+ * Fixed 56px smartphone bottom navigation bar (< 768px only):
+ *   Script | Map | Thoughts | <Context 4> | <Context 5>
+ * Auto-hides while a virtual keyboard / text input holds focus.
  */
 export function MobileBottomNav({
   viewMode,
-  onChangeViewMode,
-  canUndo,
-  canRedo,
-  onUndo,
-  onRedo,
-  onQuickAdd,
+  activeOverlay,
+  onChangeWorkspace,
+  onContextSlot4,
+  onContextSlot5,
 }: MobileBottomNavProps) {
+  const keyboardVisible = useMobileKeyboardVisible(true);
+  if (keyboardVisible) return null;
+
   const isMap = viewMode === "map";
-  const isDiagram = viewMode === "diagram" || viewMode === "split";
+  const isThoughts = viewMode === "formulas";
+  const isScript = !isMap && !isThoughts;
+
+  const slot4TestId = isMap
+    ? "mss-mobile-quick-add"
+    : isThoughts
+      ? "mss-mobile-nav-words"
+      : "mss-mobile-nav-functions";
+  const slot4Label = isMap ? "+ Add" : isThoughts ? "Words" : "Functions";
+  const slot4Active = isMap
+    ? activeOverlay === "map-add"
+    : isThoughts
+      ? activeOverlay === "words"
+      : activeOverlay === "functions";
+  const Slot4Icon = isMap ? Plus : isThoughts ? BookOpen : Zap;
+
+  const slot5TestId = isMap
+    ? "mss-mobile-nav-map-tools"
+    : isThoughts
+      ? "mss-mobile-nav-play"
+      : "mss-mobile-nav-sim";
+  const slot5Label = isMap ? "Tools" : "Play";
+  const slot5Active = isMap
+    ? activeOverlay === "map-tools"
+    : activeOverlay === "simulator";
+  const Slot5Icon = isMap ? Wrench : Play;
 
   return (
     <nav
       aria-label="Mobile navigation"
       data-testid="mss-mobile-bottom-nav"
-      className="mss-frosted z-30 flex shrink-0 items-center justify-around border-t px-2 py-1"
+      className="mss-frosted z-30 flex min-h-[56px] shrink-0 items-center justify-around gap-0.5 border-t px-1.5 pt-1"
       style={{
         borderColor: "var(--mss-pane-divider)",
         color: "var(--mss-ink)",
-        paddingBottom: "max(0.25rem, env(safe-area-inset-bottom, 0px))",
+        paddingBottom: "max(0.375rem, env(safe-area-inset-bottom, 0px))",
       }}
     >
       <m.button
         type="button"
         data-testid="mss-mobile-nav-diagram"
-        aria-label="Diagram view"
-        aria-current={isDiagram ? "page" : undefined}
-        onClick={() => onChangeViewMode("diagram")}
+        aria-label="Script workspace"
+        aria-current={isScript ? "page" : undefined}
+        onClick={() => onChangeWorkspace("script")}
         whileTap={TAP_DETENT}
         transition={SPRING_TACTILE}
-        className="flex min-h-[44px] flex-1 flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-semibold"
+        className="flex min-h-[44px] min-w-[44px] flex-1 flex-col items-center justify-center gap-0.5 rounded-lg text-[10px] font-semibold"
         style={
-          isDiagram
+          isScript
             ? { color: "var(--mss-cta)", background: "var(--accent-soft)" }
             : { color: "var(--mss-ink-muted)" }
         }
       >
-        <span aria-hidden className="text-sm leading-none">
-          ◈
-        </span>
-        <span>Diagram</span>
+        <Code2 className="h-4 w-4" aria-hidden="true" />
+        <span>Script</span>
       </m.button>
 
       <m.button
         type="button"
         data-testid="mss-mobile-nav-map"
-        aria-label="Map view"
+        aria-label="Map workspace"
         aria-current={isMap ? "page" : undefined}
-        onClick={() => onChangeViewMode("map")}
+        onClick={() => onChangeWorkspace("map")}
         whileTap={TAP_DETENT}
         transition={SPRING_TACTILE}
-        className="flex min-h-[44px] flex-1 flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-semibold"
+        className="flex min-h-[44px] min-w-[44px] flex-1 flex-col items-center justify-center gap-0.5 rounded-lg text-[10px] font-semibold"
         style={
           isMap
             ? { color: "var(--mss-cta)", background: "var(--accent-soft)" }
             : { color: "var(--mss-ink-muted)" }
         }
       >
-        <span aria-hidden className="text-sm leading-none">
-          🗺
-        </span>
+        <MapIcon className="h-4 w-4" aria-hidden="true" />
         <span>Map</span>
       </m.button>
 
       <m.button
         type="button"
-        data-testid="mss-undo"
-        aria-label="Undo"
-        disabled={!canUndo}
-        onClick={onUndo}
-        whileTap={canUndo ? TAP_DETENT : undefined}
-        transition={SPRING_TACTILE}
-        className="flex min-h-[44px] flex-1 flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium disabled:opacity-35"
-        style={{ color: "var(--mss-ink)" }}
-      >
-        <span aria-hidden className="text-sm leading-none">
-          ↶
-        </span>
-        <span>Undo</span>
-      </m.button>
-
-      <m.button
-        type="button"
-        data-testid="mss-redo"
-        aria-label="Redo"
-        disabled={!canRedo}
-        onClick={onRedo}
-        whileTap={canRedo ? TAP_DETENT : undefined}
-        transition={SPRING_TACTILE}
-        className="flex min-h-[44px] flex-1 flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium disabled:opacity-35"
-        style={{ color: "var(--mss-ink)" }}
-      >
-        <span aria-hidden className="text-sm leading-none">
-          ↷
-        </span>
-        <span>Redo</span>
-      </m.button>
-
-      <m.button
-        type="button"
-        data-testid="mss-mobile-quick-add"
-        aria-label={isMap ? "Add map note" : "Quick add dialogue line"}
-        onClick={onQuickAdd}
+        data-testid="mss-mobile-nav-thoughts"
+        aria-label="Thoughts workspace"
+        aria-current={isThoughts ? "page" : undefined}
+        onClick={() => onChangeWorkspace("thoughts")}
         whileTap={TAP_DETENT}
         transition={SPRING_TACTILE}
-        className="mss-pill mx-1 flex min-h-[44px] min-w-[52px] items-center justify-center px-3 text-base font-bold shadow-sm"
-        style={{
-          background: "var(--mss-cta)",
-          color: "var(--mss-cta-ink)",
-        }}
+        className="flex min-h-[44px] min-w-[44px] flex-1 flex-col items-center justify-center gap-0.5 rounded-lg text-[10px] font-semibold"
+        style={
+          isThoughts
+            ? { color: "var(--mss-cta)", background: "var(--accent-soft)" }
+            : { color: "var(--mss-ink-muted)" }
+        }
       >
-        ＋
+        <Sparkles className="h-4 w-4" aria-hidden="true" />
+        <span>Thoughts</span>
+      </m.button>
+
+      <m.button
+        type="button"
+        data-testid={slot4TestId}
+        aria-label={slot4Label}
+        aria-pressed={slot4Active}
+        onClick={onContextSlot4}
+        whileTap={TAP_DETENT}
+        transition={SPRING_TACTILE}
+        className="flex min-h-[44px] min-w-[44px] flex-1 flex-col items-center justify-center gap-0.5 rounded-lg text-[10px] font-semibold"
+        style={
+          slot4Active
+            ? { color: "var(--mss-cta-ink)", background: "var(--mss-cta)" }
+            : { color: "var(--mss-ink)" }
+        }
+      >
+        <Slot4Icon className="h-4 w-4" aria-hidden="true" />
+        <span>{slot4Label}</span>
+      </m.button>
+
+      <m.button
+        type="button"
+        data-testid={slot5TestId}
+        aria-label={slot5Label}
+        aria-pressed={slot5Active}
+        onClick={onContextSlot5}
+        whileTap={TAP_DETENT}
+        transition={SPRING_TACTILE}
+        className="flex min-h-[44px] min-w-[44px] flex-1 flex-col items-center justify-center gap-0.5 rounded-lg text-[10px] font-semibold"
+        style={
+          slot5Active
+            ? { color: "var(--mss-cta-ink)", background: "var(--mss-cta)" }
+            : { color: "var(--mss-ink)" }
+        }
+      >
+        <Slot5Icon className="h-4 w-4" aria-hidden="true" />
+        <span>{slot5Label}</span>
       </m.button>
     </nav>
   );

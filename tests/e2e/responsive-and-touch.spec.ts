@@ -1,9 +1,10 @@
 /**
- * Responsive Shell (Phones vs Tablets) & Touch-Native Canvas E2E Suite.
+ * Responsive Shell (Phones vs Tablets vs Desktop) & Touch-Native Canvas E2E Suite.
  *
- * Verifies Phase 2 & Phase 3 deliverables on mobile (iPhone 14: 390×844, touch)
- * and tablet (iPad Air: 820×1180, touch) viewports, plus 100+ node viewport
- * culling & gesture-time `mss-panning` verification.
+ * Verifies the consolidated 2-tier workspace architecture (`Script | Map | Thoughts`
+ * + contextual sub-modes), mutually-exclusive overlay coordinator, Bottom Sheets,
+ * 4-tab mobile sidebar, Smartphone Vertical Recipe Stack, and 1-tap touch parity
+ * across 390×844, 834×1194, and 1440×900 viewports.
  */
 import { expect, test, type Page } from "@playwright/test";
 
@@ -31,18 +32,26 @@ test.describe("Mobile Phone UX (iPhone 14 — 390×844, touch)", () => {
     isMobile: true,
   });
 
-  test("RT-01: split chrome, slide-over drawer with Files|Cast tabs, action sheet, and bottom sheets", async ({
+  test("RT-01: split chrome, 5-slot bottom nav, 4-tab sidebar, mutual exclusion, action sheets", async ({
     page,
   }) => {
     const { consoleErrors, pageErrors } = trackErrors(page);
     await enterSandbox(page);
 
-    // Minimal mobile TopBar + Bottom Navigation Bar are visible
+    // Zero horizontal page overflow
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth
+    );
+    expect(overflow).toBe(true);
+
+    // Minimal mobile TopBar + 5-slot Bottom Navigation Bar
     await expect(page.getByTestId("mss-mobile-topbar")).toBeVisible();
     await expect(page.getByTestId("mss-mobile-bottom-nav")).toBeVisible();
     await expect(page.getByTestId("mss-mobile-nav-diagram")).toBeVisible();
     await expect(page.getByTestId("mss-mobile-nav-map")).toBeVisible();
-    await expect(page.getByTestId("mss-mobile-quick-add")).toBeVisible();
+    await expect(page.getByTestId("mss-mobile-nav-thoughts")).toBeVisible();
+    await expect(page.getByTestId("mss-mobile-nav-functions")).toBeVisible();
+    await expect(page.getByTestId("mss-mobile-nav-sim")).toBeVisible();
 
     // Split view mode is hidden on phones; Debug lives behind overflow ⋯
     await expect(page.getByRole("button", { name: /^split$/i })).toHaveCount(0);
@@ -52,10 +61,10 @@ test.describe("Mobile Phone UX (iPhone 14 — 390×844, touch)", () => {
       "mobile"
     );
     await expect(page.getByTestId("mss-overflow-debug-toggle")).toBeVisible();
+
+    // Mutual exclusion: opening Changes dismisses Overflow
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("mss-topbar-overflow-menu")).toHaveCount(0);
-
-    // ChangesPopover opens as a mobile BottomSheet
     await page.getByTestId("mss-changes-pill").click();
     await expect(page.getByTestId("mss-changes-popover")).toHaveAttribute(
       "data-sheet",
@@ -71,18 +80,30 @@ test.describe("Mobile Phone UX (iPhone 14 — 390×844, touch)", () => {
     );
     await page.keyboard.press("Escape");
 
-    // Sidebar starts closed on mobile, opens as full-height slide-over drawer
-    await expect(page.getByTestId("mss-folder-sidebar")).toHaveCount(0);
+    // Mutual exclusion between Functions sheet & Sidebar drawer
+    await page.getByTestId("mss-mobile-nav-functions").click();
+    await expect(page.getByTestId("mss-functions-sheet")).toHaveAttribute(
+      "data-sheet",
+      "mobile"
+    );
     await page.getByRole("button", { name: /Toggle Folders/i }).click();
+    await expect(page.getByTestId("mss-functions-sheet")).toHaveCount(0);
+
+    // Sidebar opens as full-height slide-over drawer with 4 segmented tabs
     const sidebar = page.getByTestId("mss-folder-sidebar");
     await expect(sidebar).toBeVisible();
     await expect(sidebar).toHaveAttribute("data-drawer", "true");
-
-    // Segmented Files | Cast tabs work cleanly
     await expect(page.getByTestId("mss-sidebar-segment-files")).toBeVisible();
     await expect(page.getByTestId("mss-sidebar-segment-cast")).toBeVisible();
+    await expect(page.getByTestId("mss-sidebar-segment-thoughts")).toBeVisible();
+    await expect(page.getByTestId("mss-sidebar-segment-maps")).toBeVisible();
+
     await page.getByTestId("mss-sidebar-segment-cast").click();
     await expect(page.getByTestId("mss-cast-list")).toBeVisible();
+    await page.getByTestId("mss-sidebar-segment-thoughts").click();
+    await expect(page.getByTestId("mss-formula-sidebar-section")).toBeVisible();
+    await page.getByTestId("mss-sidebar-segment-maps").click();
+    await expect(page.getByTestId("mss-map-create")).toBeVisible();
     await page.getByTestId("mss-sidebar-segment-files").click();
 
     // Touch-visible ⋯ button on file rows opens the Rename/Delete action sheet
@@ -109,7 +130,7 @@ test.describe("Mobile Phone UX (iPhone 14 — 390×844, touch)", () => {
     expect(pageErrors).toEqual([]);
   });
 
-  test("RT-02: touch Pan/Edit default, 44px sockets, BBCode bottom sheet & Eye toggle safety, Tap-to-Insert, and Map Undo isolation", async ({
+  test("RT-02: touch Pan/Edit default, 44px sockets, BBCode sheet & Eye toggle, Tap-to-Insert, Map add sheet & Undo isolation", async ({
     page,
   }) => {
     const { consoleErrors, pageErrors } = trackErrors(page);
@@ -197,18 +218,25 @@ test.describe("Mobile Phone UX (iPhone 14 — 390×844, touch)", () => {
     await paramSheet.getByTestId("mss-param-confirm").click();
     await expect(page.getByTestId("mss-param-configurator")).toHaveCount(0);
 
-    // Switch to Map view via Bottom Nav: verify isolated Map Undo/Redo & Open ↗ portal button
+    // Switch to Map view via Bottom Nav: verify isolated Map Undo/Redo & Add sheet
     await page.getByTestId("mss-mobile-nav-map").click();
     await expect(page.getByTestId("mss-foliomap-canvas")).toBeVisible();
+    await expect(page.getByTestId("mss-mobile-history-pill")).toBeVisible();
 
     // Map undo stack starts clean (independent from script edits above!)
     await expect(page.getByTestId("mss-undo")).toBeDisabled();
 
-    // Quick Add in Map view adds a note and enables Map Undo
+    // Bottom Nav "+ Add" opens the mobile Map Add BottomSheet
     const mapNotesBefore = await page
       .locator(".react-flow__node-note")
       .count();
     await page.getByTestId("mss-mobile-quick-add").click();
+    await expect(page.getByTestId("mss-map-add-sheet")).toHaveAttribute(
+      "data-sheet",
+      "mobile"
+    );
+    await page.getByTestId("mss-map-sheet-add-note").click();
+    await expect(page.getByTestId("mss-map-add-sheet")).toHaveCount(0);
     await expect(page.locator(".react-flow__node-note")).toHaveCount(
       mapNotesBefore + 1
     );
@@ -219,6 +247,14 @@ test.describe("Mobile Phone UX (iPhone 14 — 390×844, touch)", () => {
     await expect(page.locator(".react-flow__node-note")).toHaveCount(
       mapNotesBefore
     );
+
+    // Map Tools sheet opens from slot 5
+    await page.getByTestId("mss-mobile-nav-map-tools").click();
+    await expect(page.getByTestId("mss-map-tools-sheet")).toHaveAttribute(
+      "data-sheet",
+      "mobile"
+    );
+    await page.keyboard.press("Escape");
 
     // Selecting/tapping a dialogue file portal shows Open ↗ and teleports to Diagram view
     const filePortal = page.locator(".react-flow__node-dialogueFile").first();
@@ -236,15 +272,121 @@ test.describe("Mobile Phone UX (iPhone 14 — 390×844, touch)", () => {
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test("RT-05: Thought Connections mobile Vertical Recipe Stack, sheets, mutual exclusion, 1:1 Benchmark, Graph toggle & Open teleport", async ({
+    page,
+  }) => {
+    const { consoleErrors, pageErrors } = trackErrors(page);
+    await enterSandbox(page);
+
+    // Switch to Thoughts workspace via Bottom Nav
+    await page.getByTestId("mss-mobile-nav-thoughts").click();
+    await expect(page.getByTestId("mss-formula-workspace")).toBeVisible();
+
+    // Create a Question from the empty state
+    await page.getByTestId("mss-formula-empty-create").click();
+    await expect(page.getByTestId("mss-mobile-recipe-stack")).toBeVisible();
+
+    // Zero horizontal overflow in Stack mode
+    const stackOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth
+    );
+    expect(stackOverflow).toBe(true);
+
+    // Open Words Bank BottomSheet and add 2 thoughts
+    await page.getByTestId("mss-mobile-nav-words").click();
+    await expect(page.getByTestId("mss-thought-catalog-sheet")).toHaveAttribute(
+      "data-sheet",
+      "mobile"
+    );
+    await page.getByTestId("mss-catalog-add-thought").click();
+    await page.getByTestId("mss-catalog-add-thought").click();
+
+    // Mutual exclusion: tapping Play closes Words sheet and opens Benchmark sheet
+    await page.getByTestId("mss-mobile-nav-play").click();
+    await expect(page.getByTestId("mss-thought-catalog-sheet")).toHaveCount(0);
+    await expect(page.getByTestId("mss-benchmark-sheet")).toHaveAttribute(
+      "data-sheet",
+      "mobile"
+    );
+    await page.getByTestId("mss-bench-close").click();
+    await expect(page.getByTestId("mss-benchmark-sheet")).toHaveCount(0);
+
+    // Add a mix recipe in the Vertical Stack
+    await page.getByTestId("mss-mobile-stack-add-mix").click();
+    const card = page.getByTestId("mss-mobile-recipe-card").first();
+    await expect(card).toBeVisible();
+
+    // Slot A picker opens as BottomSheet -> pick first thought
+    await card.getByTestId("mss-formula-slot-a").click();
+    const slotSheetA = page.getByTestId("mss-slot-picker-sheet");
+    await expect(slotSheetA).toHaveAttribute("data-sheet", "mobile");
+    await slotSheetA.getByRole("button", { name: /New Word 1/i }).click();
+    await expect(page.getByTestId("mss-slot-picker-sheet")).toHaveCount(0);
+
+    // Slot B picker opens as BottomSheet -> pick second thought
+    await card.getByTestId("mss-formula-slot-b").click();
+    const slotSheetB = page.getByTestId("mss-slot-picker-sheet");
+    await expect(slotSheetB).toHaveAttribute("data-sheet", "mobile");
+    await slotSheetB.getByRole("button", { name: /New Word 2/i }).click();
+
+    // Link .dialogue branch via BottomSheet -> pick Intro.dialogue
+    await card.getByTestId("mss-formula-link-branch-btn").click();
+    const branchSheet = page.getByTestId("mss-branch-picker-sheet");
+    await expect(branchSheet).toHaveAttribute("data-sheet", "mobile");
+    await branchSheet
+      .getByTestId("mss-branch-picker-row")
+      .filter({ hasText: "Intro.dialogue" })
+      .first()
+      .click();
+    await expect(page.getByTestId("mss-branch-picker-sheet")).toHaveCount(0);
+
+    // Open 1:1 Benchmark sheet -> tap 2 chips -> verify T1 match -> tap slotted chip to return
+    await page.getByTestId("mss-mobile-nav-play").click();
+    const benchSheet = page.getByTestId("mss-benchmark-sheet");
+    await expect(benchSheet).toBeVisible();
+    await benchSheet.getByTestId("mss-bench-chip").first().click();
+    await benchSheet.getByTestId("mss-bench-chip").first().click();
+    await expect(benchSheet.getByTestId("mss-bench-preview")).toContainText(/T1/i);
+
+    // Tap slotted left chip to return it to the bubble
+    await benchSheet
+      .getByTestId("mss-bench-slot-left")
+      .getByRole("button")
+      .first()
+      .click();
+    await expect(benchSheet.getByTestId("mss-bench-chip")).toHaveCount(1);
+    await page.getByTestId("mss-bench-close").click();
+
+    // Toggle Stack -> Graph -> Stack
+    await page.getByTestId("mss-formula-mobile-view-graph").click();
+    await expect(page.getByTestId("mss-formula-question-node")).toBeVisible();
+    const graphOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth
+    );
+    expect(graphOverflow).toBe(true);
+    await page.getByTestId("mss-formula-mobile-view-stack").click();
+    await expect(page.getByTestId("mss-mobile-recipe-stack")).toBeVisible();
+
+    // Tap Open ↗ to teleport straight back to Script Diagram
+    await card.getByTestId("mss-mobile-recipe-open").click();
+    await expect(page.getByTestId("mss-formula-workspace")).toHaveCount(0);
+    await expect(
+      page.locator(".react-flow__node-dialogue_line").first()
+    ).toBeVisible();
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });
 
-test.describe("Tablet Studio UX (iPad Air — 820×1180, touch)", () => {
+test.describe("Tablet Studio UX (iPad — 834×1194, touch)", () => {
   test.use({
-    viewport: { width: 820, height: 1180 },
+    viewport: { width: 834, height: 1194 },
     hasTouch: true,
   });
 
-  test("RT-03: compact TopBar with overflow menu, Diagram|Split|Map visible, slide-over drawer auto-closes", async ({
+  test("RT-03: single-row TopBar, Script|Map|Thoughts + contextual Diagram|Split, Debug in overflow, mutually exclusive drawers", async ({
     page,
   }) => {
     const { consoleErrors, pageErrors } = trackErrors(page);
@@ -254,14 +396,27 @@ test.describe("Tablet Studio UX (iPad Air — 820×1180, touch)", () => {
     await expect(page.getByTestId("mss-mobile-topbar")).toHaveCount(0);
     await expect(page.getByTestId("mss-mobile-bottom-nav")).toHaveCount(0);
 
-    // Diagram | Split | Map visible; Debug collapsed into overflow ⋯
+    // Verify TopBar stays single-row with zero vertical wrapping
+    const topBarHeight = await page
+      .locator("header")
+      .evaluate((el) => el.getBoundingClientRect().height);
+    expect(topBarHeight).toBeLessThanOrEqual(60);
+
+    // Primary workspaces in TopBar + contextual Script sub-modes
+    await expect(page.getByTestId("mss-workspace-script")).toBeVisible();
+    await expect(page.getByTestId("mss-workspace-map")).toBeVisible();
+    await expect(page.getByTestId("mss-workspace-thoughts")).toBeVisible();
+    await expect(page.getByTestId("mss-script-submode-bar")).toBeVisible();
     await expect(page.getByRole("button", { name: /^diagram$/i })).toBeVisible();
     await expect(page.getByRole("button", { name: /^split$/i })).toBeVisible();
-    await expect(page.getByRole("button", { name: /^map$/i })).toBeVisible();
-    await expect(page.getByTestId("mss-topbar-overflow")).toBeVisible();
+    await expect(page.getByRole("button", { name: /^debug$/i })).toHaveCount(0);
 
+    // Debug and Theme live in overflow ⋯
     await page.getByTestId("mss-topbar-overflow").click();
     await expect(page.getByTestId("mss-overflow-debug-toggle")).toBeVisible();
+    await expect(
+      page.getByTestId("mss-topbar-overflow-menu").getByLabel("Theme")
+    ).toBeVisible();
     await page.keyboard.press("Escape");
 
     // Sidebar starts closed on tablet, opens as slide-over drawer, auto-closes on file select
@@ -273,12 +428,21 @@ test.describe("Tablet Studio UX (iPad Air — 820×1180, touch)", () => {
     await page.getByTestId("mss-file-row").first().locator("button").first().click();
     await expect(page.getByTestId("mss-folder-sidebar")).toHaveCount(0);
 
+    // Mutual exclusion between Left Sidebar and Words Bank drawers in Thoughts workspace
+    await page.getByTestId("mss-workspace-thoughts").click();
+    await page.getByTestId("mss-formula-empty-create").click();
+    await page.getByTestId("mss-formula-words-toggle").click();
+    await expect(page.getByTestId("mss-thought-catalog")).toBeVisible();
+    await page.getByRole("button", { name: /Toggle Folders/i }).click();
+    await expect(page.getByTestId("mss-folder-sidebar")).toBeVisible();
+    await expect(page.getByTestId("mss-thought-catalog")).toHaveCount(0);
+
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
 });
 
-test.describe("Performance & Gesture Paint Relief", () => {
+test.describe("Desktop Studio UX (1440×900) & Gesture Paint Relief", () => {
   test("RT-04: mss-panning toggles cleanly during pan gesture with zero console errors", async ({
     page,
   }) => {
@@ -310,6 +474,38 @@ test.describe("Performance & Gesture Paint Relief", () => {
         { timeout: 2000 }
       )
       .toBe(false);
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("RT-06: single-row TopBar, Script|Map|Thoughts, contextual Diagram|Split|Debug, docked sidebar + Words Bank + 3-col canvas", async ({
+    page,
+  }) => {
+    const { consoleErrors, pageErrors } = trackErrors(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await enterSandbox(page);
+
+    const topBarHeight = await page
+      .locator("header")
+      .evaluate((el) => el.getBoundingClientRect().height);
+    expect(topBarHeight).toBeLessThanOrEqual(60);
+
+    await expect(page.getByTestId("mss-workspace-script")).toBeVisible();
+    await expect(page.getByTestId("mss-workspace-map")).toBeVisible();
+    await expect(page.getByTestId("mss-workspace-thoughts")).toBeVisible();
+    await expect(page.getByTestId("mss-script-submode-bar")).toBeVisible();
+    await expect(page.getByRole("button", { name: "diagram", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "split", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "debug", exact: true })).toBeVisible();
+
+    await expect(page.getByTestId("mss-folder-sidebar")).toBeVisible();
+
+    await page.getByTestId("mss-workspace-thoughts").click();
+    await page.getByTestId("mss-formula-empty-create").click();
+    await expect(page.getByTestId("mss-folder-sidebar")).toBeVisible();
+    await expect(page.getByTestId("mss-thought-catalog")).toBeVisible();
+    await expect(page.getByTestId("mss-formula-question-node")).toBeVisible();
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);

@@ -1,0 +1,450 @@
+/**
+ * Bottom collapsible Live Mix Tester & Linter bar for Thought Connections.
+ */
+import { useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
+  FlaskConical,
+  Info,
+  Play,
+  ShieldAlert,
+} from "lucide-react";
+import {
+  evaluateThoughtPair,
+  type FormulaLintDiagnostic,
+  type QuestionEntry,
+  type RecipeSlot,
+  type ThoughtItem,
+} from "@core/thought-formulas";
+import { SlotPillPicker } from "./SlotPillPicker";
+
+export interface ThoughtSimulatorBarProps {
+  question: QuestionEntry | null;
+  thoughts: readonly ThoughtItem[];
+  diagnostics: readonly FormulaLintDiagnostic[];
+  knownDialoguePaths: ReadonlySet<string>;
+  onSpotlightChange: (rowId: string | null, branchPath: string | null) => void;
+  onOpenScript: (repoPath: string) => void;
+  onFocusIssue: (diag: FormulaLintDiagnostic) => void;
+  onFocusRow?: (rowId: string) => void;
+  onOpenBenchmark?: () => void;
+}
+
+export function ThoughtSimulatorBar({
+  question,
+  thoughts,
+  diagnostics,
+  knownDialoguePaths,
+  onSpotlightChange,
+  onOpenScript,
+  onFocusIssue,
+  onFocusRow,
+  onOpenBenchmark,
+}: ThoughtSimulatorBarProps) {
+  const [open, setOpen] = useState(true);
+  const [tab, setTab] = useState<"tester" | "linter">("tester");
+  const [leftSlot, setLeftSlot] = useState<RecipeSlot | null>(null);
+  const [rightSlot, setRightSlot] = useState<RecipeSlot | null>(null);
+
+  const errorCount = diagnostics.filter((d) => d.severity === "error").length;
+  const warningCount = diagnostics.filter((d) => d.severity === "warning").length;
+
+  const { evalResult, leftThought, rightThought } = useMemo(() => {
+    if (!question || !leftSlot || !rightSlot) {
+      return { evalResult: null, leftThought: null, rightThought: null };
+    }
+    if (leftSlot.kind !== "thought" || rightSlot.kind !== "thought") {
+      return { evalResult: null, leftThought: null, rightThought: null };
+    }
+    const left =
+      thoughts.find(
+        (t) => t.thought_id.toLowerCase() === leftSlot.value.toLowerCase()
+      ) ?? null;
+    const right =
+      thoughts.find(
+        (t) => t.thought_id.toLowerCase() === rightSlot.value.toLowerCase()
+      ) ?? null;
+    if (!left || !right) {
+      return { evalResult: null, leftThought: left, rightThought: right };
+    }
+    return {
+      evalResult: evaluateThoughtPair(question, left, right),
+      leftThought: left,
+      rightThought: right,
+    };
+  }, [question, thoughts, leftSlot, rightSlot]);
+
+  const isSameThought = Boolean(
+    leftSlot &&
+      rightSlot &&
+      leftSlot.kind === "thought" &&
+      rightSlot.kind === "thought" &&
+      leftSlot.value.trim().toLowerCase() === rightSlot.value.trim().toLowerCase()
+  );
+
+  useEffect(() => {
+    if (evalResult?.matched && evalResult.row) {
+      const path = evalResult.row.dialoguePath.trim();
+      onSpotlightChange(evalResult.row.id, path || null);
+    } else {
+      onSpotlightChange(null, null);
+    }
+  }, [evalResult, onSpotlightChange]);
+
+  const errors = diagnostics.filter((d) => d.severity === "error");
+  const warnings = diagnostics.filter((d) => d.severity === "warning");
+
+  return (
+    <div
+      data-testid="mss-formula-simulator-bar"
+      className="shrink-0 border-t"
+      style={{
+        borderColor: "var(--mss-border)",
+        background: "var(--mss-card-bg)",
+        color: "var(--mss-ink)",
+      }}
+    >
+      {/* Header strip */}
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5"
+        style={{ background: "var(--mss-surface-elevated)" }}
+      >
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setTab("tester");
+              setOpen(true);
+            }}
+            className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold"
+            style={
+              open && tab === "tester"
+                ? {
+                    background: "var(--mss-cta)",
+                    color: "var(--mss-cta-ink)",
+                  }
+                : { color: "var(--mss-ink-muted)" }
+            }
+          >
+            <FlaskConical className="h-3.5 w-3.5" aria-hidden="true" />
+            Live Mix Tester
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTab("linter");
+              setOpen(true);
+            }}
+            className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold"
+            style={
+              open && tab === "linter"
+                ? {
+                    background: "var(--mss-cta)",
+                    color: "var(--mss-cta-ink)",
+                  }
+                : { color: "var(--mss-ink-muted)" }
+            }
+          >
+            <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+            Linter
+            {errorCount > 0 && (
+              <span
+                className="rounded-full px-1.5 py-0 text-[9px] font-bold text-white"
+                style={{ background: "#e11d48" }}
+              >
+                {errorCount}
+              </span>
+            )}
+            {warningCount > 0 && (
+              <span
+                className="rounded-full px-1.5 py-0 text-[9px] font-bold"
+                style={{
+                  background: "var(--mss-pill-condition-bg)",
+                  color: "var(--mss-pill-condition-ink)",
+                }}
+              >
+                {warningCount}
+              </span>
+            )}
+          </button>
+          {onOpenBenchmark && (
+            <button
+              type="button"
+              data-testid="mss-sim-open-benchmark"
+              onClick={onOpenBenchmark}
+              className="flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold hover:opacity-85"
+              style={{
+                borderColor: "var(--mss-border)",
+                background: "var(--accent-soft)",
+                color: "var(--mss-cta)",
+              }}
+            >
+              <Play className="h-3 w-3" aria-hidden="true" />
+              Play Table / Benchmark
+            </button>
+          )}
+        </div>
+
+        <button
+          type="button"
+          aria-label={open ? "Collapse bottom bar" : "Expand bottom bar"}
+          onClick={() => setOpen((v) => !v)}
+          className="rounded p-1 hover:opacity-75"
+          style={{ color: "var(--mss-ink-muted)" }}
+        >
+          {open ? (
+            <ChevronDown className="h-4 w-4" aria-hidden="true" />
+          ) : (
+            <ChevronUp className="h-4 w-4" aria-hidden="true" />
+          )}
+        </button>
+      </div>
+
+      {open && tab === "tester" && (
+        <div
+          className="flex flex-wrap items-center gap-2 border-t px-3 py-2 text-xs"
+          style={{ borderColor: "var(--mss-border)" }}
+        >
+          <div className="flex w-full max-w-sm items-center gap-1.5">
+            <SlotPillPicker
+              value={leftSlot}
+              otherSlot={rightSlot}
+              thoughts={thoughts}
+              canonicalTags={[]}
+              onlyThoughts
+              onChange={setLeftSlot}
+              placeholder="Pick 1st thought"
+              ariaLabel="Simulator first thought"
+              testId="mss-sim-slot-a"
+            />
+            <span
+              className="font-bold"
+              style={{ color: "var(--mss-ink-muted)" }}
+              aria-hidden="true"
+            >
+              +
+            </span>
+            <SlotPillPicker
+              value={rightSlot}
+              otherSlot={leftSlot}
+              thoughts={thoughts}
+              canonicalTags={[]}
+              onlyThoughts
+              onChange={setRightSlot}
+              placeholder="Pick 2nd thought"
+              ariaLabel="Simulator second thought"
+              testId="mss-sim-slot-b"
+            />
+          </div>
+
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            {isSameThought && (
+              <span
+                data-testid="mss-sim-self-pair-warning"
+                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium"
+                style={{
+                  background: "var(--mss-pill-condition-bg)",
+                  color: "var(--mss-pill-condition-ink)",
+                }}
+              >
+                <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                Same thought in both slots (players pick two distinct thoughts)
+              </span>
+            )}
+            {!evalResult ? (
+              <span
+                className="text-[11px]"
+                style={{ color: "var(--mss-ink-muted)" }}
+              >
+                Pick or drop two thoughts to trace T1 → T2 → T3 matching.
+              </span>
+            ) : evalResult.matched && evalResult.row ? (
+              <>
+                <button
+                  type="button"
+                  data-testid="mss-sim-result-tier"
+                  title="Click to focus winning recipe on canvas"
+                  onClick={() => onFocusRow?.(evalResult.row!.id)}
+                  className="mss-pill cursor-pointer px-2 py-0.5 text-[10px] font-bold hover:opacity-85"
+                  style={{
+                    background: "var(--mss-pill-pos-bg)",
+                    color: "var(--mss-pill-pos-ink)",
+                  }}
+                >
+                  {evalResult.tier} #{(evalResult.tierIndex ?? 0) + 1}
+                </button>
+                {evalResult.witness && leftThought && rightThought && (
+                  <code
+                    data-testid="mss-sim-witness"
+                    className="rounded px-1.5 py-0.5 font-mono text-[10px]"
+                    style={{
+                      background: "var(--mss-surface-elevated)",
+                      color: "var(--mss-ink-muted)",
+                    }}
+                  >
+                    {leftThought.thought_name}[
+                    {evalResult.witness.leftKind === "category" ? "#" : ""}
+                    {evalResult.witness.leftValue}] + {rightThought.thought_name}[
+                    {evalResult.witness.rightKind === "category" ? "#" : ""}
+                    {evalResult.witness.rightValue}]
+                  </code>
+                )}
+                {evalResult.row.reply_summary.trim() === "" ? (
+                  <span
+                    data-testid="mss-sim-empty-summary"
+                    className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium"
+                    style={{
+                      background: "var(--mss-pill-condition-bg)",
+                      color: "var(--mss-pill-condition-ink)",
+                    }}
+                  >
+                    <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                    Empty reply_summary (renders blank in Godot)
+                  </span>
+                ) : (
+                  <span className="truncate font-medium">
+                    {evalResult.row.reply_summary}
+                  </span>
+                )}
+                {evalResult.matchedViaSwappedTier2 && (
+                  <span
+                    data-testid="mss-sim-swapped-t2-note"
+                    className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium"
+                    style={{
+                      background: "var(--mss-pill-condition-bg)",
+                      color: "var(--mss-pill-condition-ink)",
+                    }}
+                    title="Matched symmetrically (right thought + left #tag). Note: Across-The-Table question_reference.gd currently checks left-thought + right-#tag only until the T2 symmetry fix lands in Godot."
+                  >
+                    <Info className="h-3 w-3" aria-hidden="true" />
+                    Swapped T2 (needs Godot symmetry fix)
+                  </span>
+                )}
+                {(() => {
+                  const branchPath = evalResult.row.dialoguePath.trim();
+                  if (!branchPath) {
+                    return (
+                      <span
+                        data-testid="mss-sim-no-branch"
+                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px]"
+                        style={{
+                          background: "var(--mss-surface-elevated)",
+                          color: "var(--mss-ink-muted)",
+                        }}
+                      >
+                        Preview only — no .dialogue assigned
+                      </span>
+                    );
+                  }
+                  if (knownDialoguePaths.has(branchPath)) {
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => onOpenScript(branchPath)}
+                        className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold"
+                        style={{
+                          borderColor: "var(--mss-border)",
+                          color: "var(--mss-cta)",
+                        }}
+                      >
+                        Open Script
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    );
+                  }
+                  return (
+                    <span
+                      className="mss-pill px-2 py-0.5 text-[10px] font-semibold"
+                      style={{
+                        background: "var(--mss-pill-neg-bg)",
+                        color: "var(--mss-pill-neg-ink)",
+                      }}
+                    >
+                      Missing .dialogue
+                    </span>
+                  );
+                })()}
+              </>
+            ) : (
+              <span
+                data-testid="mss-sim-no-match"
+                className="mss-pill px-2 py-0.5 text-[11px] font-semibold"
+                style={{
+                  background: "var(--mss-pill-condition-bg)",
+                  color: "var(--mss-pill-condition-ink)",
+                }}
+              >
+                No match (returns null — preview stays blank)
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
+      {open && tab === "linter" && (
+        <div
+          className="max-h-40 overflow-y-auto border-t px-3 py-2 text-[11px] space-y-2"
+          style={{ borderColor: "var(--mss-border)" }}
+        >
+          {diagnostics.length === 0 ? (
+            <p style={{ color: "var(--mss-pill-pos-ink)" }}>
+              All formulas look healthy — zero errors or warnings.
+            </p>
+          ) : (
+            <>
+              {[
+                {
+                  label: "Errors",
+                  items: errors,
+                  color: "var(--mss-pill-neg-ink)",
+                  bg: "var(--mss-pill-neg-bg)",
+                },
+                {
+                  label: "Warnings",
+                  items: warnings,
+                  color: "var(--mss-pill-condition-ink)",
+                  bg: "var(--mss-pill-condition-bg)",
+                },
+              ].map(({ label, items, color, bg }) =>
+                items.length === 0 ? null : (
+                  <div key={label} className="space-y-1">
+                    <div
+                      className="text-[10px] font-bold uppercase tracking-wider"
+                      style={{ color }}
+                    >
+                      {label} ({items.length})
+                    </div>
+                    {items.map((diag, i) => (
+                      <button
+                        key={`${diag.code}-${diag.questionId ?? ""}-${diag.rowId ?? ""}-${i}`}
+                        type="button"
+                        onClick={() => onFocusIssue(diag)}
+                        className="flex w-full items-start gap-2 rounded-lg px-2 py-1 text-left hover:opacity-85"
+                        style={{ background: bg, color }}
+                      >
+                        <AlertTriangle
+                          className="mt-0.5 h-3 w-3 shrink-0"
+                          style={{ color }}
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="font-mono text-[10px] font-bold">
+                            {diag.code}
+                          </span>{" "}
+                          {diag.message}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
