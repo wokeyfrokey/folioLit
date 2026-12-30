@@ -46,7 +46,9 @@ test.describe("Sidebar file & folder management", () => {
       .filter({ hasText: "Default" });
 
     // Add a sibling in Default so a same-folder clash is possible.
-    await page.getByRole("button", { name: "+ Script" }).click();
+    await page.getByTestId("mss-new-file-btn").click();
+    await page.getByTestId("mss-new-file-input").fill("Script_3");
+    await page.getByTestId("mss-new-file-input").press("Enter");
     const scriptRow = defaultFolder
       .getByTestId("mss-file-row")
       .filter({ hasText: /Script_\d+\.dialogue/ });
@@ -154,7 +156,9 @@ test.describe("Sidebar file & folder management", () => {
     await enterSandbox(page);
 
     // Create a folder, move the bell file into it, then delete with contents.
-    await page.getByRole("button", { name: "+ Folder" }).click();
+    await page.getByTestId("mss-new-folder-btn").click();
+    await page.getByTestId("mss-new-folder-input").fill("WEEK 2 DIALOGUE");
+    await page.getByTestId("mss-new-folder-input").press("Enter");
     const attic = page.locator('[data-testid="mss-folder-row"]').filter({
       hasText: "WEEK 2 DIALOGUE",
     });

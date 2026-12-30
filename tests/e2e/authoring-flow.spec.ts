@@ -6,6 +6,14 @@ async function enterSandbox(page: Page) {
   await expect(page.getByRole("button", { name: /Publish/i })).toBeVisible();
 }
 
+async function spawnScript(page: Page, name = "Script_New") {
+  await page.getByTestId("mss-new-file-btn").click();
+  const input = page.getByTestId("mss-new-file-input");
+  await input.fill(name);
+  await input.press("Enter");
+  await expect(page.getByTestId("mss-new-file-input")).toHaveCount(0);
+}
+
 interface Rect {
   x: number;
   y: number;
@@ -45,7 +53,7 @@ test.describe("Studio authoring flow: spawn, inline edit, layout, contents", () 
     await page.setViewportSize({ width: 1440, height: 900 });
     await enterSandbox(page);
 
-    await page.getByRole("button", { name: /^\+ Script$/ }).click();
+    await spawnScript(page);
 
     await expect(page.getByTestId("mss-section-header")).toBeVisible();
     const beat = page.getByTestId("mss-beat-card");
@@ -102,7 +110,7 @@ test.describe("Studio authoring flow: spawn, inline edit, layout, contents", () 
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await enterSandbox(page);
-    await page.getByRole("button", { name: /^\+ Script$/ }).click();
+    await spawnScript(page);
 
     const prose = page.getByTestId("mss-inline-prose").first();
     await prose.click();
@@ -125,7 +133,7 @@ test.describe("Studio authoring flow: spawn, inline edit, layout, contents", () 
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await enterSandbox(page);
-    await page.getByRole("button", { name: /^\+ Script$/ }).click();
+    await spawnScript(page);
 
     const speaker = page.getByTestId("mss-inline-speaker").first();
     await speaker.click();
@@ -150,7 +158,7 @@ test.describe("Studio authoring flow: spawn, inline edit, layout, contents", () 
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await enterSandbox(page);
-    await page.getByRole("button", { name: /^\+ Script$/ }).click();
+    await spawnScript(page);
 
     const before = await page.locator(".react-flow__node").count();
     const prose = page.getByTestId("mss-inline-prose").first();
@@ -177,7 +185,7 @@ test.describe("Studio authoring flow: spawn, inline edit, layout, contents", () 
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await enterSandbox(page);
-    await page.getByRole("button", { name: /^\+ Script$/ }).click();
+    await spawnScript(page);
 
     const card = page.getByTestId("mss-beat-card").first();
     await expect(card.getByTestId("mss-dialogue-row")).toHaveCount(1);
@@ -469,7 +477,7 @@ test.describe("Studio authoring flow: spawn, inline edit, layout, contents", () 
   test("TOC-02: a freshly spawned script is listed immediately", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await enterSandbox(page);
-    await page.getByRole("button", { name: /^\+ Script$/ }).click();
+    await spawnScript(page);
 
     const toc = page.getByTestId("mss-toc");
     await expect(toc.getByTestId("mss-toc-section")).toHaveCount(1);

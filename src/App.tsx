@@ -69,6 +69,7 @@ import { MobileWorkspaceSubHeader } from "./studio/navigation/WorkspaceSubHeader
 import { ScriptPage } from "./studio/pages/ScriptPage";
 import { StoryMapPage } from "./studio/pages/StoryMapPage";
 import { ThoughtConnectionsPage } from "./studio/pages/ThoughtConnectionsPage";
+import { FilesGalleryPage } from "./studio/pages/FilesGalleryPage";
 import { buildConditionHints } from "@core/reflection/condition-hints";
 import {
   applyPublishedBaseline,
@@ -321,7 +322,13 @@ function AppInner() {
   const { page: routePage, direction: routeDirection, navigate: navigateRoute } =
     useStudioRoute(Boolean(project && schema));
   const activePage: StudioPage =
-    viewMode === "map" ? "map" : viewMode === "formulas" ? "thoughts" : "script";
+    routePage === "files"
+      ? "files"
+      : viewMode === "map"
+        ? "map"
+        : viewMode === "formulas"
+          ? "thoughts"
+          : "script";
   const lastAppliedRouteRef = useRef<StudioPage>("script");
   const lastScriptViewModeRef = useRef<"diagram" | "split" | "debug">("diagram");
   useEffect(() => {
@@ -446,6 +453,27 @@ function AppInner() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
+
+  // Cmd/Ctrl+K focuses the active filter/search input: the #/files gallery
+  // search when on the File System route, otherwise the sidebar script filter.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+      if (e.key.toLowerCase() !== "k") return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      const testId =
+        routePage === "files" ? "mss-files-search" : "mss-sidebar-filter";
+      const input = document.querySelector<HTMLInputElement>(
+        `[data-testid="${testId}"]`
+      );
+      if (!input) return;
+      e.preventDefault();
+      input.focus();
+      input.select?.();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [routePage]);
 
   const handleOpenScriptSheet = useCallback((title: string) => {
     setSheetSectionTitle(title);
@@ -872,6 +900,7 @@ function AppInner() {
     if (!project || !schema) return;
     if (routePage === lastAppliedRouteRef.current) return;
     lastAppliedRouteRef.current = routePage;
+    if (routePage === "files") return;
     if (isCompact) closeOverlay();
     if (routePage === "script") {
       const target = lastScriptViewModeRef.current;
@@ -879,7 +908,7 @@ function AppInner() {
     } else if (routePage === "map") {
       ensureFolioMap();
       setViewMode("map");
-    } else {
+    } else if (routePage === "thoughts") {
       setViewMode("formulas");
     }
   }, [project, schema, routePage, isCompact, isMobile, closeOverlay, ensureFolioMap]);
@@ -1745,7 +1774,52 @@ function AppInner() {
     [isCompact, isMobile, closeOverlay, ensureFolioMap, navigateRoute]
   );
 
+  const handleOpenFilesGallery = useCallback(() => {
+    lastAppliedRouteRef.current = "files";
+    navigateRoute("files");
+    if (isCompact) closeOverlay();
+  }, [navigateRoute, isCompact, closeOverlay]);
+
+  const handleExitFilesGallery = useCallback(() => {
+    const targetRoute: StudioPage =
+      viewMode === "map"
+        ? "map"
+        : viewMode === "formulas"
+          ? "thoughts"
+          : "script";
+    lastAppliedRouteRef.current = targetRoute;
+    navigateRoute(targetRoute, { replace: true });
+    if (isCompact) closeOverlay();
+  }, [viewMode, navigateRoute, isCompact, closeOverlay]);
+
+  const handleOpenScriptFromGallery = useCallback(
+    (fileId: string) => {
+      setActiveFileId(fileId);
+      const target = lastScriptViewModeRef.current;
+      setViewMode(isMobile && target === "split" ? "diagram" : target);
+      lastAppliedRouteRef.current = "script";
+      navigateRoute("script");
+      if (isCompact) closeOverlay();
+    },
+    [isMobile, isCompact, closeOverlay, navigateRoute]
+  );
+
+  const handleSelectFileFromSidebar = useCallback(
+    (fileId: string) => {
+      setActiveFileId(fileId);
+      if (routePage === "files") {
+        const target = lastScriptViewModeRef.current;
+        setViewMode(isMobile && target === "split" ? "diagram" : target);
+        lastAppliedRouteRef.current = "script";
+        navigateRoute("script");
+        if (isCompact) closeOverlay();
+      }
+    },
+    [routePage, isMobile, isCompact, closeOverlay, navigateRoute]
+  );
+
   const activeContextLabel = useMemo(() => {
+    if (routePage === "files") return "File System";
     if (viewMode === "formulas") {
       const qs = project?.thoughtFormulas?.questions ?? [];
       const activeQ =
@@ -1759,7 +1833,7 @@ function AppInner() {
       return mapDoc?.title || activeMapPath?.split("/").pop() || "Story Map";
     }
     return activeFile?.fileName ? activeFile.fileName.replace(/\.dialogue$/i, "") : null;
-  }, [viewMode, project?.thoughtFormulas?.questions, activeQuestionId, activeMapPath, project?.folioMaps, activeFile?.fileName]);
+  }, [routePage, viewMode, project?.thoughtFormulas?.questions, activeQuestionId, activeMapPath, project?.folioMaps, activeFile?.fileName]);
 
   /**
    * Global undo chords. The inline editors are React-controlled and bound to
@@ -1772,7 +1846,7 @@ function AppInner() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || !project || publishOpen || featuresOpen) return;
-      if ((viewMode === "map" || viewMode === "formulas") && isEditableTarget(e.target)) return;
+      if ((viewMode === "map" || viewMode === "formulas" || routePage === "files") && isEditableTarget(e.target)) return;
       const key = e.key.toLowerCase();
       const isUndo = key === "z" && !e.shiftKey;
       const isRedo = (key === "z" && e.shiftKey) || key === "y";
@@ -1783,7 +1857,7 @@ function AppInner() {
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [project, publishOpen, featuresOpen, viewMode, handleActiveUndo, handleActiveRedo]);
+  }, [project, publishOpen, featuresOpen, viewMode, routePage, handleActiveUndo, handleActiveRedo]);
 
   // Perf note: the whole-workspace passes below (CST diff index + dialect
   // lint) are O(all files). They MUST read the live project: warning chips and
@@ -1800,6 +1874,10 @@ function AppInner() {
     [project]
   );
   const editedCount = changesIndex.editedFileCount;
+  const galleryDirtyFileIds = useMemo(
+    () => new Set(changesIndex.files.map((f) => f.fileId)),
+    [changesIndex]
+  );
 
   useEffect(() => {
     if (totalStagedCount <= 0 && editedCount <= 0) return;
@@ -1831,7 +1909,12 @@ function AppInner() {
       );
       if (!match) return;
       setActiveFileId(match.fileId);
-      if (viewMode === "debug" || viewMode === "map" || viewMode === "formulas") {
+      if (
+        routePage === "files" ||
+        viewMode === "debug" ||
+        viewMode === "map" ||
+        viewMode === "formulas"
+      ) {
         lastScriptViewModeRef.current = "diagram";
         lastAppliedRouteRef.current = "script";
         setViewMode("diagram");
@@ -1846,7 +1929,7 @@ function AppInner() {
         nonce: teleportNonceRef.current,
       });
     },
-    [project, viewMode, navigateRoute]
+    [project, viewMode, routePage, navigateRoute]
   );
 
   const handleRevertFile = useCallback(
@@ -2036,6 +2119,57 @@ function AppInner() {
     },
     []
   );
+
+  const handleCreateFolder = useCallback((name: string) => {
+    setProject((p) => {
+      if (!p) return p;
+      try {
+        return createCustomFolder(p, name);
+      } catch {
+        return p;
+      }
+    });
+  }, []);
+
+  const handleRenameFolder = useCallback((id: string, name: string) => {
+    setProject((p) => {
+      if (!p) return p;
+      try {
+        return renameCustomFolder(p, id, name);
+      } catch {
+        return p;
+      }
+    });
+  }, []);
+
+  const handleMoveFile = useCallback((fileId: string, targetFolderId: string) => {
+    setProject((p) => (p ? moveFileToFolder(p, fileId, targetFolderId) : p));
+  }, []);
+
+  const handleCreateFile = useCallback((folderId: string, fileName: string) => {
+    const source = projectRef.current;
+    if (!source) return;
+    const dialect = driverRegistry.getActiveDialect();
+    const fileId = `file_${Date.now()}`;
+    const folder = source.folders.find((f) => f.id === folderId);
+    const folderSlug = folder && !folder.isDefault ? folder.slug : "";
+    const baseDir = source.targetDialogueDir.replace(/\/+$/, "");
+    const repoPath = [baseDir, folderSlug, fileName].filter(Boolean).join("/");
+    const newFile = dialect.parseFile({
+      fileId,
+      folderId: folder?.id ?? DEFAULT_FOLDER_ID,
+      folderSlug,
+      fileName,
+      repoPath,
+      baseBlobSha: null,
+      rawText: "~ start\n\tNarrator: New scene.\n\t=> END\n",
+      baselineText: "",
+    });
+    setProject((prev) =>
+      prev ? { ...prev, files: { ...prev.files, [fileId]: newFile } } : prev
+    );
+    setActiveFileId(fileId);
+  }, []);
 
   /** Sticky-note edits from the whiteboard persist onto the script record. */
   const handleFolioNotesChange = useCallback(
@@ -2506,6 +2640,7 @@ function AppInner() {
                 onTeleportToTarget={handleTeleportToTarget}
                 onRevertFile={handleRevertFile}
                 viewMode={viewMode}
+                filesActive={activePage === "files"}
                 onChangeViewMode={(mode) => {
                   if (mode === "map") {
                     ensureFolioMap();
@@ -2622,7 +2757,7 @@ function AppInner() {
                 </div>
               )}
 
-              {isMobile && (
+              {isMobile && activePage !== "files" && (
                 <MobileWorkspaceSubHeader
                   activePage={activePage}
                   hasActiveQuestion={
@@ -2645,7 +2780,9 @@ function AppInner() {
                   activeFileId={activeFileId}
                   schema={schema}
                   githubConnected={!!session}
-                  onSelectFile={setActiveFileId}
+                  filesRouteActive={activePage === "files"}
+                  onOpenFileSystem={handleOpenFilesGallery}
+                  onSelectFile={handleSelectFileFromSidebar}
                   characterRegistry={project.characterRegistry}
                   onCastAdd={(name) => {
                     registerCharacter(name);
@@ -2684,66 +2821,13 @@ function AppInner() {
                   onRenameQuestion={handleRenameQuestion}
                   onDeleteQuestion={handleDeleteQuestion}
                   getDialogueFormulaRefs={getDialogueFormulaRefs}
-                  onCreateFolder={(name) =>
-                    setProject((p) => {
-                      if (!p) return p;
-                      try {
-                        return createCustomFolder(p, name);
-                      } catch {
-                        // Slug collision / invalid name: sidebar pre-validates,
-                        // a race here must never crash the workspace.
-                        return p;
-                      }
-                    })
-                  }
-                  onRenameFolder={(id, name) =>
-                    setProject((p) => {
-                      if (!p) return p;
-                      try {
-                        return renameCustomFolder(p, id, name);
-                      } catch {
-                        return p;
-                      }
-                    })
-                  }
+                  onCreateFolder={handleCreateFolder}
+                  onRenameFolder={handleRenameFolder}
                   onDeleteFolder={handleDeleteFolder}
                   onRenameFile={handleRenameFile}
                   onDeleteFile={handleDeleteFile}
-                  onMoveFile={(fileId, targetFolderId) =>
-                    setProject((p) =>
-                      p ? moveFileToFolder(p, fileId, targetFolderId) : p
-                    )
-                  }
-                  onCreateFile={(folderId, fileName) => {
-                    const dialect = driverRegistry.getActiveDialect();
-                    const fileId = `file_${Date.now()}`;
-                    const folder = project.folders.find((f) => f.id === folderId);
-                    const folderSlug =
-                      folder && !folder.isDefault ? folder.slug : "";
-                    const baseDir = project.targetDialogueDir.replace(/\/+$/, "");
-                    const repoPath = [baseDir, folderSlug, fileName]
-                      .filter(Boolean)
-                      .join("/");
-                    const newFile = dialect.parseFile({
-                      fileId,
-                      folderId: folder?.id ?? DEFAULT_FOLDER_ID,
-                      folderSlug,
-                      fileName,
-                      repoPath,
-                      baseBlobSha: null,
-                      // Tab-indented body: this dialect scopes beats to a `~ title`
-                      // by indentation, so unindented lines would land in the file
-                      // preamble and the canvas would spawn a header with nothing
-                      // under it.
-                      rawText: "~ start\n\tNarrator: New scene.\n\t=> END\n",
-                      baselineText: "",
-                    });
-                    setProject({
-                      ...project,
-                      files: { ...project.files, [fileId]: newFile },
-                    });
-                    setActiveFileId(fileId);
-                  }}
+                  onMoveFile={handleMoveFile}
+                  onCreateFile={handleCreateFile}
                 />
 
                 <m.div
@@ -2761,6 +2845,26 @@ function AppInner() {
                   }}
                   className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
                 >
+                  {activePage === "files" && (
+                    <FilesGalleryPage
+                      project={project}
+                      folders={project.folders}
+                      files={project.files}
+                      activeFileId={activeFileId}
+                      draftTexts={draftTexts}
+                      dirtyFileIds={galleryDirtyFileIds}
+                      onOpenScript={handleOpenScriptFromGallery}
+                      onBack={handleExitFilesGallery}
+                      onCreateFolder={handleCreateFolder}
+                      onRenameFolder={handleRenameFolder}
+                      onDeleteFolder={handleDeleteFolder}
+                      onCreateFile={handleCreateFile}
+                      onRenameFile={handleRenameFile}
+                      onDeleteFile={handleDeleteFile}
+                      onMoveFile={handleMoveFile}
+                    />
+                  )}
+
                   {activePage === "script" && (
                     <ScriptPage
                       viewMode={
@@ -2914,7 +3018,9 @@ function AppInner() {
               {isMobile && (
                 <MobileBottomNav
                   activePage={activePage}
-                  onSelectPage={handleSelectWorkspace}
+                  onSelectPage={(page) => {
+                    if (page !== "files") handleSelectWorkspace(page);
+                  }}
                 />
               )}
 

@@ -6,6 +6,14 @@ async function enterSandbox(page: Page) {
   await expect(page.getByTestId("mss-publish-button")).toBeVisible();
 }
 
+async function spawnScript(page: Page, name = "Script_New") {
+  await page.getByTestId("mss-new-file-btn").click();
+  const input = page.getByTestId("mss-new-file-input");
+  await input.fill(name);
+  await input.press("Enter");
+  await expect(page.getByTestId("mss-new-file-input")).toHaveCount(0);
+}
+
 async function viewportZoom(page: Page): Promise<number> {
   const transform = await page
     .locator(".react-flow__viewport")
@@ -334,7 +342,7 @@ test.describe("New script line-1 ~ start & zoom/dock layout", () => {
     await enterSandbox(page);
 
     await expect(page.getByText(/Up to date ✓/)).toBeVisible();
-    await page.getByRole("button", { name: "+ Script" }).click();
+    await spawnScript(page);
 
     await expect(page.getByText(/1 unpublished/)).toBeVisible();
     await expect(page.getByTestId("mss-publish-button")).toContainText(/Push 1 file/);

@@ -159,7 +159,9 @@ test.describe("Master Script Studio — Empirical UI/UX & Usability Audit", () =
 
     // Default folder has no rename/delete buttons
     await expect(page.getByText("📁 Default")).toBeVisible();
-    await page.getByRole("button", { name: "+ Folder" }).click();
+    await page.getByTestId("mss-new-folder-btn").click();
+    await page.getByTestId("mss-new-folder-input").fill("WEEK 2 DIALOGUE");
+    await page.getByTestId("mss-new-folder-input").press("Enter");
     await expect(page.getByText("📂 WEEK 2 DIALOGUE")).toBeVisible();
 
     // Switch to Debug & Diff mode and verify zero # @viz_layout pollution

@@ -22,6 +22,8 @@ export interface TopBarProps {
   onTeleportToTarget?: (target: TeleportTarget) => void;
   onRevertFile?: (fileId: string) => void;
   viewMode: "diagram" | "debug" | "split" | "map" | "formulas";
+  /** On `#/files`, show no workspace tab as active while keeping them clickable. */
+  filesActive?: boolean;
   onChangeViewMode: (mode: "diagram" | "debug" | "split" | "map" | "formulas") => void;
   onSelectWorkspace?: (ws: "script" | "map" | "thoughts") => void;
   onOpenTresPreview?: () => void;
@@ -93,6 +95,7 @@ export function TopBar({
   onTeleportToTarget,
   onRevertFile,
   viewMode,
+  filesActive = false,
   onChangeViewMode,
   onSelectWorkspace,
   onOpenTresPreview,
@@ -679,7 +682,10 @@ export function TopBar({
         >
           ☰
         </button>
-        <span className="min-w-0 truncate text-sm font-semibold tracking-tight">
+        <span
+          className="min-w-0 truncate text-sm font-semibold tracking-tight"
+          title={repoSlug}
+        >
           {repoSlug}
         </span>
 
@@ -1067,7 +1073,7 @@ export function TopBar({
         style={{ borderColor: "var(--mss-border)" }}
       >
         {(["script", "map", "thoughts"] as const).map((ws) => {
-          const active = activeWorkspace === ws;
+          const active = !filesActive && activeWorkspace === ws;
           const reduced = prefersReducedMotion();
           return (
             <m.button

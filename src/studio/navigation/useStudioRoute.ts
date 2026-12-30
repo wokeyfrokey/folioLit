@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-export type StudioPage = "script" | "map" | "thoughts";
+export type StudioPage = "script" | "map" | "thoughts" | "files";
 
 /** Left-to-right spatial order used for directional page glide transitions. */
 export const STUDIO_PAGE_ORDER: Readonly<Record<StudioPage, number>> = {
   script: 0,
   map: 1,
   thoughts: 2,
+  files: 3,
 };
 
 /**
@@ -20,6 +21,7 @@ export function parseStudioHash(hash: string): StudioPage | null {
   if (seg === "script") return "script";
   if (seg === "map") return "map";
   if (seg === "thoughts") return "thoughts";
+  if (seg === "files") return "files";
   return null;
 }
 

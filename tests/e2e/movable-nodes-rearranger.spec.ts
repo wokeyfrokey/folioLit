@@ -229,7 +229,9 @@ test.describe("Movable nodes & Sugiyama Rearranger (#7)", () => {
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await enterSandbox(page);
-    await page.getByRole("button", { name: /^\+ Script$/ }).click();
+    await page.getByTestId("mss-new-file-btn").click();
+    await page.getByTestId("mss-new-file-input").fill("Script_New");
+    await page.getByTestId("mss-new-file-input").press("Enter");
     await waitForCameraSettled(page);
 
     const beat = page.getByTestId("mss-beat-card").last();

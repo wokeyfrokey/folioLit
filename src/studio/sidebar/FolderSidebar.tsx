@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FileText } from "lucide-react";
+import { FilePlus2, FileText, FolderPlus, LayoutGrid } from "lucide-react";
 import {
   DEFAULT_FOLDER_ID,
   DIALOGUE_EXTENSION,
@@ -19,6 +19,17 @@ import {
 import { SidebarConfirmDialog } from "./SidebarConfirmDialog";
 import { useViewportMode } from "../hooks/useViewportMode";
 import { BottomSheet } from "../ui/BottomSheet";
+import { setDialogueDragPayload } from "../utils/dialogue-drag";
+
+function splitDialogueName(fileName: string): { base: string; extension: string } {
+  if (/\.dialogue$/i.test(fileName)) {
+    const base = fileName.slice(0, -".dialogue".length);
+    if (base.trim() !== "") {
+      return { base, extension: fileName.slice(base.length) };
+    }
+  }
+  return { base: fileName, extension: "" };
+}
 
 export interface FolderSidebarProps {
   isOpen: boolean;
@@ -82,6 +93,10 @@ export interface FolderSidebarProps {
   getDialogueFormulaRefs?: (
     repoPath: string
   ) => Array<{ question_id: string; question_name: string; count: number }>;
+  /** True while the full-page File System (`#/files`) route is showing. */
+  filesRouteActive?: boolean;
+  /** Navigates to `#/files`; the sidebar closes itself as a drawer on compact. */
+  onOpenFileSystem?: () => void;
 }
 
 type ConfirmState =
@@ -136,6 +151,8 @@ export function FolderSidebar({
   onRenameQuestion,
   onDeleteQuestion,
   getDialogueFormulaRefs,
+  filesRouteActive = false,
+  onOpenFileSystem,
 }: FolderSidebarProps) {
   const { isMobile, isTablet } = useViewportMode();
   const isDrawer = isMobile || isTablet;
@@ -449,44 +466,81 @@ export function FolderSidebar({
       )}
 
       {(!isMobile || mobileSegment === "files") && (
-      <div className="border-b p-2.5" style={{ borderColor: "var(--mss-border)" }}>
+      <div className="border-b p-2.5 space-y-2" style={{ borderColor: "var(--mss-border)" }}>
+        <button
+          type="button"
+          data-testid="mss-open-file-system"
+          aria-current={filesRouteActive ? "page" : undefined}
+          title="Open the full-page File System gallery"
+          onClick={() => {
+            onOpenFileSystem?.();
+            if (isDrawer) onClose?.();
+          }}
+          className="flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-opacity hover:opacity-85"
+          style={
+            filesRouteActive
+              ? {
+                  background: "var(--mss-cta)",
+                  borderColor: "var(--mss-cta)",
+                  color: "var(--mss-cta-ink)",
+                }
+              : {
+                  borderColor: "var(--mss-border)",
+                  color: "var(--mss-ink)",
+                }
+          }
+        >
+          <span className="inline-flex min-w-0 items-center gap-1.5">
+            <LayoutGrid className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">File System</span>
+          </span>
+          <span aria-hidden="true" className="shrink-0 text-[10px]">
+            ↗
+          </span>
+        </button>
         <input
           type="search"
+          data-testid="mss-sidebar-filter"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Filter scripts (Cmd/Ctrl + K)..."
-          className="w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none"
+          aria-label="Filter scripts"
+          className="w-full rounded-lg border px-2.5 py-1.5 text-[16px] outline-none sm:text-xs"
           style={{
             background: "var(--mss-canvas-bg)",
             borderColor: "var(--mss-border)",
           }}
         />
-        <div className="mt-1.5 flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             data-testid="mss-new-file-btn"
+            aria-label="+ Script"
             onClick={() => {
               setCreating("file");
               setCreateValue("");
               setCreateError(null);
             }}
-            className="flex-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-opacity hover:opacity-75"
+            className="inline-flex min-h-[30px] flex-1 items-center justify-center gap-1 rounded-lg border px-1.5 py-1 text-[11px] font-medium transition-opacity hover:opacity-75"
             style={{ borderColor: "var(--mss-border)" }}
           >
-            ＋ New File
+            <FilePlus2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+            + Script
           </button>
           <button
             type="button"
             data-testid="mss-new-folder-btn"
+            aria-label="+ Folder"
             onClick={() => {
               setCreating("folder");
               setCreateValue("");
               setCreateError(null);
             }}
-            className="flex-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-opacity hover:opacity-75"
+            className="inline-flex min-h-[30px] flex-1 items-center justify-center gap-1 rounded-lg border px-1.5 py-1 text-[11px] font-medium transition-opacity hover:opacity-75"
             style={{ borderColor: "var(--mss-border)" }}
           >
-            ＋ New Folder
+            <FolderPlus className="h-3 w-3 shrink-0" aria-hidden="true" />
+            + Folder
           </button>
         </div>
         {creating && (
@@ -514,7 +568,7 @@ export function FolderSidebar({
                 }
               }}
               onBlur={cancelCreate}
-              className="w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none"
+              className="w-full rounded-lg border px-2.5 py-1.5 text-[16px] outline-none sm:text-xs"
               style={{
                 background: "var(--mss-canvas-bg)",
                 borderColor: createError ? "#E11D48" : "var(--mss-border)",
@@ -699,7 +753,7 @@ export function FolderSidebar({
                                 commitRename(file);
                               }
                             }}
-                            className="w-full rounded border px-1.5 py-0.5 text-xs outline-none"
+                            className="w-full rounded border px-1.5 py-0.5 text-[16px] outline-none sm:text-xs"
                             style={{
                               background: "var(--mss-canvas-bg)",
                               borderColor: renameError
@@ -723,29 +777,32 @@ export function FolderSidebar({
                             type="button"
                             draggable
                             onDragStart={(e) => {
-                              e.dataTransfer.setData(
-                                "application/mss-file-id",
-                                file.fileId
-                              );
-                              // `.foliomap` canvas drop payload (v3.0.0).
-                              e.dataTransfer.setData(
-                                "application/x-foliolit-scriptref",
-                                JSON.stringify({
-                                  path: file.repoPath,
-                                  kind: "file",
-                                  label: file.fileName,
-                                })
-                              );
+                              setDialogueDragPayload(e.dataTransfer, {
+                                fileId: file.fileId,
+                                repoPath: file.repoPath,
+                                fileName: file.fileName,
+                              });
                             }}
                             onClick={() => handlePickFile(file.fileId)}
-                            className="flex min-h-[36px] min-w-0 flex-1 items-center gap-1 rounded-md px-2 py-1 text-left sm:min-h-0"
+                            title={file.fileName}
+                            className="flex min-h-[32px] min-w-0 flex-1 items-center gap-1 rounded-md px-2 py-0.5 text-left sm:min-h-0"
                             style={
                               isActive
                                 ? { fontWeight: 600, color: "inherit" }
                                 : { color: "inherit" }
                             }
                           >
-                            <span className="truncate">{file.fileName}</span>
+                            <span className="min-w-0 flex-1 truncate">
+                              {splitDialogueName(file.fileName).base}
+                            </span>
+                            {splitDialogueName(file.fileName).extension && (
+                              <span
+                                className="shrink-0 text-[9px] opacity-55"
+                                aria-hidden="true"
+                              >
+                                {splitDialogueName(file.fileName).extension}
+                              </span>
+                            )}
                             {file.renamedFromPath && (
                               <span
                                 title="Renamed — push to update GitHub"
@@ -1149,7 +1206,9 @@ export function FolderSidebar({
                           className="min-w-0 flex-1 truncate text-left font-medium min-h-[36px] md:min-h-0"
                           title={`${q.question_id} (${q.recipeCount} mixes${
                             q.warningCount > 0
-                              ? `, ${q.warningCount} warning${q.warningCount === 1 ? "" : "s"}`
+                              ? `, ${q.warningCount} warning${
+                                  q.warningCount === 1 ? "" : "s"
+                                } — Unresolved Thought Connection or dialogue warning`
                               : ""
                           })`}
                         >
@@ -1157,7 +1216,10 @@ export function FolderSidebar({
                           {q.warningCount > 0 && (
                             <span
                               data-testid="mss-formula-warning-dot"
-                              aria-label={`${q.warningCount} formula warning${q.warningCount === 1 ? "" : "s"}`}
+                              title="Unresolved Thought Connection or dialogue warning"
+                              aria-label={`${q.warningCount} formula warning${
+                                q.warningCount === 1 ? "" : "s"
+                              } — Unresolved Thought Connection or dialogue warning`}
                               className="ml-1 inline-block h-1.5 w-1.5 rounded-full align-middle"
                               style={{ background: "var(--mss-warning, #d97706)" }}
                             />
@@ -1293,7 +1355,18 @@ export function FolderSidebar({
             className="flex w-full items-center justify-between px-2 py-1.5 text-[11px] font-bold uppercase tracking-wide"
             style={{ color: "var(--mss-ink-muted)" }}
           >
-            <span>Story Maps</span>
+            <span className="flex items-center gap-1.5">
+              <span>Story Maps</span>
+              <span
+                className="mss-pill px-1.5 py-0 text-[9px] font-bold"
+                style={{
+                  background: "var(--accent-soft)",
+                  color: "var(--mss-cta)",
+                }}
+              >
+                {folioMaps?.length ?? 0}
+              </span>
+            </span>
             <span aria-hidden>{mapsOpen ? "▾" : "▸"}</span>
           </button>
           )}
@@ -1436,35 +1509,9 @@ export function FolderSidebar({
       ) : null}
 
       <div
-        className="border-t p-2 space-y-1.5"
+        className="border-t p-2"
         style={{ borderColor: "var(--mss-border)" }}
       >
-        <div className="flex gap-1.5">
-          <button
-            type="button"
-            onClick={() => {
-              const name = `WEEK ${folders.length} DIALOGUE`;
-              onCreateFolder(name);
-            }}
-            className="flex-1 rounded-lg border px-2 py-1 text-xs font-medium"
-            style={{ borderColor: "var(--mss-border)" }}
-          >
-            + Folder
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              onCreateFile(
-                DEFAULT_FOLDER_ID,
-                `Script_${Object.keys(files).length + 1}.dialogue`
-              )
-            }
-            className="flex-1 rounded-lg border px-2 py-1 text-xs font-medium"
-            style={{ borderColor: "var(--mss-border)" }}
-          >
-            + Script
-          </button>
-        </div>
         <button
           type="button"
           onClick={() => setShowApiModal(true)}
