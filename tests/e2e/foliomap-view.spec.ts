@@ -165,6 +165,8 @@ test.describe("Narrative Architecture View (.foliomap)", () => {
     await page.getByTestId("mss-map-create").click();
     await page.getByTestId("mss-map-name-input").fill("act-2");
     await page.getByTestId("mss-map-name-input").press("Enter");
+    await expect(page.getByTestId("mss-map-create-menu")).toBeVisible();
+    await page.getByTestId("mss-map-create-normal").click();
     await expect(page.getByTestId("mss-map-title")).toHaveValue("act-2");
     await expect(page.getByTestId("mss-map-row")).toHaveCount(2);
     // Delete the OPEN map: falls back to story.foliomap, canvas stays alive.

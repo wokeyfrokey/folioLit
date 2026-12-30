@@ -57,6 +57,7 @@ import {
   pasteFolioMapClipboard,
   polylinesIntersect,
   projectWeekFlowQuestion,
+  pruneDanglingWeekFlowRowEdges,
   type FolioMapClipboard,
   type FolioMapDocument,
   type FolioMapMilestoneData,
@@ -93,6 +94,7 @@ import {
   type HubNodeData,
   type MilestoneNodeData,
   type QuestionBeatNodeData,
+  type QuestionBeatRowData,
 } from "./WeekFlowNodes";
 
 /** Module scope: React Flow must never see a fresh nodeTypes/edgeTypes object. */
@@ -149,7 +151,7 @@ function defaultNodeSize(type: string): { w: number; h: number } {
     case "hub":
       return { w: 180, h: 72 };
     case "questionBeat":
-      return { w: 260, h: 112 };
+      return { w: 360, h: 112 };
     case "comboOutcome":
       return { w: 260, h: 56 };
     default:
@@ -247,9 +249,13 @@ function docToNodes(
   doc: FolioMapDocument,
   missing: ReadonlySet<string>,
   selectedIds: ReadonlySet<string>,
-  derived: WeekFlowDerived
+  derived: WeekFlowDerived,
+  knownFiles?: ReadonlySet<string>
 ): Node[] {
   const hiddenIds = hiddenComboNodeIds(doc);
+  const knownPaths = new Set(
+    Array.from(knownFiles ?? []).map((p) => p.replace(/\\/g, "/"))
+  );
   return doc.nodes.map((n) => {
     const base = {
       id: n.id,
@@ -291,6 +297,17 @@ function docToNodes(
     if (n.type === "questionBeat") {
       const qd = n.data as FolioMapQuestionBeatData;
       const proj = derived.byQuestion.get(qd.questionId);
+      const rows: QuestionBeatRowData[] = (proj?.rows ?? []).map((row) => ({
+        rowId: row.rowId,
+        label: row.label,
+        tier: row.tier,
+        tokenDelta: row.tokenDelta,
+        child: row.child,
+        dialoguePath: row.dialoguePath,
+        replySummary: row.replySummary,
+        dialogueMissing:
+          row.dialoguePath !== "" && !knownPaths.has(row.dialoguePath),
+      }));
       const data: QuestionBeatNodeData = {
         nodeId: n.id,
         questionId: qd.questionId,
@@ -300,7 +317,8 @@ function docToNodes(
         child: proj?.child ?? null,
         speaker: proj?.speaker ?? null,
         collapsed: qd.collapsed === true,
-        rowCount: proj?.rows.length ?? 0,
+        rowCount: rows.length,
+        rows,
         min: proj?.range?.min ?? null,
         max: proj?.range?.max ?? null,
         unscoredCount: proj?.unscoredRowIds.length ?? 0,
@@ -333,22 +351,58 @@ function docToNodes(
 
 function docToEdges(
   doc: FolioMapDocument,
-  selectedIds: ReadonlySet<string>
+  selectedIds: ReadonlySet<string>,
+  formulas?: ThoughtFormulasDocument | null
 ): Edge[] {
-  const offsets = computeParallelEdgeOffsets(doc.edges, 44);
+  // Render-time narrowing only: dangling `row:<deletedCombination>` wires are
+  // ignored, collapsed question cards temporarily project row wires onto their
+  // visible `out` handle, and persisted `.foliomap` edges are never mutated.
+  const renderDoc = pruneDanglingWeekFlowRowEdges(doc, formulas);
+  const offsets = computeParallelEdgeOffsets(renderDoc.edges, 44);
+  const nodeById = new Map(renderDoc.nodes.map((n) => [n.id, n]));
   const hubIds = new Set(
-    doc.nodes.filter((n) => n.type === "hub").map((n) => n.id)
+    renderDoc.nodes.filter((n) => n.type === "hub").map((n) => n.id)
   );
-  return doc.edges.map((e) => {
+  const collapsedBeatIds = new Set(
+    renderDoc.nodes
+      .filter(
+        (n) =>
+          n.type === "questionBeat" &&
+          (n.data as FolioMapQuestionBeatData).collapsed === true
+      )
+      .map((n) => n.id)
+  );
+  return renderDoc.edges.map((e) => {
     const loopBack =
       e.isLoopBack === true || e.role === "loop_back" || hubIds.has(e.source);
+    const sourceNode = nodeById.get(e.source);
+    const targetNode = nodeById.get(e.target);
+    let sourceHandle = e.sourceHandle;
+    if (sourceNode?.type === "questionBeat") {
+      if (
+        typeof sourceHandle === "string" &&
+        sourceHandle.startsWith("row:") &&
+        collapsedBeatIds.has(sourceNode.id)
+      ) {
+        sourceHandle = "out";
+      } else if (!sourceHandle || sourceHandle === "right") {
+        sourceHandle = "out";
+      }
+    }
+    let targetHandle = e.targetHandle;
+    if (
+      targetNode?.type === "questionBeat" &&
+      (!targetHandle || targetHandle === "left")
+    ) {
+      targetHandle = "in";
+    }
     return {
       id: e.id,
       type: "mapEdge",
       source: e.source,
       target: e.target,
-      sourceHandle: e.sourceHandle,
-      targetHandle: e.targetHandle,
+      sourceHandle,
+      targetHandle,
       label: e.label,
       selected: selectedIds.has(e.id),
       animated: false,
@@ -508,10 +562,10 @@ function FolioMapCanvasInner({
   );
 
   const [nodes, setNodes, onNodesChange] = useNodesState(
-    docToNodes(doc, missingIds, selectedNodeIdsRef.current, weekFlow)
+    docToNodes(doc, missingIds, selectedNodeIdsRef.current, weekFlow, knownFiles)
   );
   const [edges, setEdges, onEdgesChange] = useEdgesState(
-    docToEdges(doc, selectedEdgeIdsRef.current)
+    docToEdges(doc, selectedEdgeIdsRef.current, formulas)
   );
 
   // Selection-loop immunity: sync selection refs + React state in the SAME
@@ -626,10 +680,10 @@ function FolioMapCanvasInner({
       sameIdListSet(prev, nextEdgeSel) ? prev : nextEdgeList
     );
 
-    setNodes(docToNodes(doc, missingIds, nextNodeSel, weekFlow));
-    setEdges(docToEdges(doc, nextEdgeSel));
+    setNodes(docToNodes(doc, missingIds, nextNodeSel, weekFlow, knownFiles));
+    setEdges(docToEdges(doc, nextEdgeSel, formulas));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc, missingIds, mapPath, weekFlow]);
+  }, [doc, missingIds, mapPath, weekFlow, knownFiles]);
 
   const handleSelectionChange = useCallback(
     ({ nodes: selNodes, edges: selEdges }: OnSelectionChangeParams) => {
@@ -1054,14 +1108,9 @@ function FolioMapCanvasInner({
     return { x, y };
   };
 
-  /** Create a live-projected question beat plus its auto-wired combo outcomes. */
+  /** Create one unified `questionBeat` card (stacked rows live in the card). */
   const addQuestionBeatAt = useCallback(
-    (
-      questionId: string,
-      startX: number,
-      startY: number,
-      opts?: { collapseAfter?: boolean }
-    ) => {
+    (questionId: string, startX: number, startY: number) => {
       const qid = questionId.trim();
       if (!qid) return;
       commit((d) => {
@@ -1076,46 +1125,10 @@ function FolioMapCanvasInner({
           position: { x: bx, y: by },
           data: { questionId: qid },
         };
-        let doc: FolioMapDocument = { ...d, nodes: [...d.nodes, beatNode] };
-        const proj = projectWeekFlowQuestion(formulas, qid, castEntries);
-        proj.rows.forEach((row, idx) => {
-          const comboId = nextFolioMapId(
-            doc.nodes.map((n) => n.id),
-            "node_combo"
-          );
-          const comboNode: FolioMapNode = {
-            id: comboId,
-            type: "comboOutcome",
-            position: { x: snap(bx + 320), y: snap(by + idx * 64) },
-            data: { questionId: qid, rowId: row.rowId },
-          };
-          doc = {
-            ...doc,
-            nodes: [...doc.nodes, comboNode],
-            edges: addFolioMapEdge(doc, {
-              source: beatId,
-              target: comboId,
-              role: "combo",
-            }).edges,
-          };
-        });
-        if (opts?.collapseAfter && proj.rows.length > 0) {
-          doc = {
-            ...doc,
-            nodes: doc.nodes.map((n) =>
-              n.id === beatId
-                ? {
-                    ...n,
-                    data: { questionId: qid, collapsed: true },
-                  }
-                : n
-            ),
-          };
-        }
-        return doc;
+        return { ...d, nodes: [...d.nodes, beatNode] };
       });
     },
-    [castEntries, commit, formulas]
+    [commit]
   );
 
   const onDrop = useCallback(
@@ -1801,8 +1814,8 @@ function FolioMapCanvasInner({
             aria-pressed={mode === "week_flow"}
             title={
               mode === "week_flow"
-                ? "Switch to the agnostic story map (notes + portals)"
-                : "Switch to the planning-only Week Flow Map"
+                ? "Switch to Normal Story Map (notes + dialogue portals)"
+                : "Switch to Week Template (game architecture flow, planning only)"
             }
             onClick={toggleMode}
             className="mss-pill min-h-[34px] sm:min-h-0 whitespace-nowrap border px-2.5 py-0.5 font-semibold"
@@ -1819,12 +1832,12 @@ function FolioMapCanvasInner({
                   }
             }
           >
-            {mode === "week_flow" ? "Week Flow" : "Agnostic"}
+            {mode === "week_flow" ? "Week Flow" : "Notes"}
           </button>
           <span className="hidden md:inline" style={{ color: "var(--mss-ink-muted)" }}>
             {mode === "week_flow"
               ? "drag Questions / gates from the palette"
-              : "drag scripts/folders from the sidebar here"}
+              : "add notes or drag scripts/folders from the sidebar here"}
           </span>
         </div>
 
@@ -1833,8 +1846,9 @@ function FolioMapCanvasInner({
           <aside
             data-testid="mss-map-week-palette"
             aria-label="Week Flow palette"
-            className="mss-pill absolute bottom-[4.5rem] left-3 top-16 z-20 w-[220px] overflow-y-auto rounded-lg border p-2 text-[11px] shadow-sm sm:top-14"
+            className="absolute bottom-[4.5rem] left-3 top-16 z-20 w-[220px] overflow-y-auto rounded-2xl border p-2.5 text-[11px] shadow-sm sm:top-14"
             style={{
+              borderRadius: 14,
               borderColor: "var(--mss-border)",
               background: "var(--mss-card-bg)",
               color: "var(--mss-ink)",
@@ -2247,9 +2261,20 @@ function FolioMapCanvasInner({
             style={{ color: "var(--mss-ink-muted)" }}
           >
             <p className="max-w-sm text-center text-sm leading-relaxed">
-              Plan the architecture of <b>{mapPath}</b>: add a note, or drag a
-              script / folder from the left sidebar to drop a portal onto the
-              map. Double-click a portal to jump straight to it.
+              {mode === "week_flow" ? (
+                <>
+                  Plan the Week Flow for <b>{mapPath}</b>: add a note, or drag
+                  Questions / gates / anchors from the Week Flow palette.
+                  Double-click a portal to jump straight to it.
+                </>
+              ) : (
+                <>
+                  Plan the story in <b>{mapPath}</b>: add a note, or drag a
+                  script / folder from the left sidebar to drop a portal onto
+                  the map. Connect notes and portals with labeled wires, and
+                  double-click a portal to jump straight to it.
+                </>
+              )}
             </p>
           </div>
         )}

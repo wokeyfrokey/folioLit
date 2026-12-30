@@ -10,9 +10,12 @@
  * identities arrive through FolioMapActions context (never through RF `data`)
  * so the memoized cards never invalidate on parent re-renders.
  */
-import React from "react";
-import { type NodeProps } from "@xyflow/react";
-import { Position } from "@xyflow/react";
+import React, { useEffect } from "react";
+import {
+  type NodeProps,
+  Position,
+  useUpdateNodeInternals,
+} from "@xyflow/react";
 import { MapSocketHandle } from "./MapSocketHandle";
 import { useFolioMapActions } from "./MapActionsContext";
 
@@ -33,6 +36,18 @@ export interface HubNodeData extends Record<string, unknown> {
   label: string;
 }
 
+export interface QuestionBeatRowData {
+  rowId: string;
+  label: string;
+  tier: string;
+  tokenDelta: number | null;
+  child: WeekFlowChild;
+  dialoguePath: string;
+  replySummary: string;
+  /** True when a dialogue path is assigned but no live `.dialogue` file exists. */
+  dialogueMissing: boolean;
+}
+
 export interface QuestionBeatNodeData extends Record<string, unknown> {
   nodeId: string;
   questionId: string;
@@ -44,6 +59,7 @@ export interface QuestionBeatNodeData extends Record<string, unknown> {
   speaker: string | null;
   collapsed: boolean;
   rowCount: number;
+  rows: QuestionBeatRowData[];
   min: number | null;
   max: number | null;
   unscoredCount: number;
@@ -268,19 +284,29 @@ export const QuestionBeatNode = React.memo(function QuestionBeatNode({
   data,
   selected,
 }: NodeProps) {
-  const { onOpenQuestion, onToggleBeatCollapse, isCutMode } =
+  const { onOpenQuestion, onOpenScript, onToggleBeatCollapse, isCutMode } =
     useFolioMapActions();
   const d = data as unknown as QuestionBeatNodeData;
   const nodeId = d.nodeId || id;
+  const updateNodeInternals = useUpdateNodeInternals();
+  const rowSignature = d.rows.map((r) => r.rowId).join("|");
+
+  // Per-row handles + collapse change the card's handle geometry; tell React
+  // Flow to re-measure so existing edges stay anchored to their row circles.
+  useEffect(() => {
+    updateNodeInternals(nodeId);
+  }, [nodeId, rowSignature, d.collapsed, updateNodeInternals]);
+
   const rangeText =
     d.min === null || d.max === null
       ? "unscored"
       : `${d.unscoredCount > 0 ? "~" : ""}${fmtSigned(d.min)} to ${fmtSigned(
           d.max
         )}`;
-  const summary = `${d.trackLabel ?? "Unmapped"}: ${d.questionName} · ${
-    d.rowCount
-  } combo${d.rowCount === 1 ? "" : "s"} (${rangeText})`;
+  const title = d.trackLabel
+    ? `${d.trackLabel}: ${d.questionName}`
+    : d.questionName;
+  const summary = `${d.rowCount} combo${d.rowCount === 1 ? "" : "s"} · ${rangeText}`;
   const open = () => {
     if (d.exists && !isCutMode) onOpenQuestion(d.questionId);
   };
@@ -290,7 +316,8 @@ export const QuestionBeatNode = React.memo(function QuestionBeatNode({
       data-question-id={d.questionId}
       data-collapsed={d.collapsed ? "true" : "false"}
       data-child={d.child ?? "none"}
-      className="w-[260px] rounded-xl border px-3 py-2 text-xs shadow-sm"
+      data-row-count={d.rowCount}
+      className="relative w-[360px] max-w-[85vw] rounded-xl border text-xs shadow-sm"
       style={{
         borderColor: d.exists
           ? selected
@@ -304,47 +331,99 @@ export const QuestionBeatNode = React.memo(function QuestionBeatNode({
         color: "var(--mss-ink)",
         opacity: d.exists ? 1 : 0.8,
       }}
-      title={d.exists ? summary : `Missing question: ${d.questionId}`}
-      onDoubleClick={(e) => {
-        e.stopPropagation();
-        open();
-      }}
     >
-      <MapSocketHandle id="left" type="target" position={Position.Left} />
-      <MapSocketHandle id="right" type="source" position={Position.Right} />
-      <div className="flex items-center gap-1.5">
-        <span aria-hidden className="shrink-0">
+      <MapSocketHandle id="in" type="target" position={Position.Left} />
+      <MapSocketHandle id="out" type="source" position={Position.Right} />
+
+      {/* Question-level header: title, speaker/child, range, collapse + teleport */}
+      <div
+        data-testid="mss-map-question-row-header"
+        className="flex items-start gap-2 px-3 py-2"
+        title={d.exists ? title : `Missing question: ${d.questionId}`}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          open();
+        }}
+      >
+        <span aria-hidden className="mt-0.5 shrink-0">
           ❓
         </span>
-        <span
-          className="min-w-0 flex-1 truncate text-[10px] font-bold uppercase tracking-wide"
-          style={{ color: childColor(d.child) }}
-        >
-          {d.trackLabel ?? d.questionId}
-        </span>
-        {!d.exists && <MissingBadge text="missing question" />}
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <span
+              className="min-w-0 flex-1 truncate text-xs font-bold"
+              style={{ color: d.exists ? "var(--mss-ink)" : "var(--mss-warning, #d97706)" }}
+            >
+              {title}
+            </span>
+            {!d.exists && <MissingBadge text="missing question" />}
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-1">
+            {d.speaker && (
+              <span
+                data-testid="mss-map-beat-speaker"
+                className="shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-semibold"
+                style={{
+                  borderColor: childColor(d.child),
+                  color: childColor(d.child),
+                }}
+              >
+                {d.speaker}
+              </span>
+            )}
+            <span
+              data-testid="mss-map-beat-child"
+              className="mss-pill shrink-0 border px-1.5 py-0.5 text-[9px] font-semibold"
+              style={{
+                borderColor: childColor(d.child),
+                color: childColor(d.child),
+              }}
+            >
+              {childLabel(d.child)}
+            </span>
+            <span
+              data-testid="mss-map-beat-summary"
+              className="min-w-0 truncate font-mono text-[10px] font-semibold"
+              style={{ color: "var(--mss-ink-muted)" }}
+            >
+              {summary}
+            </span>
+          </div>
+        </div>
         {d.exists && (
-          <>
+          <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
               data-testid="mss-map-beat-collapse"
-              aria-label={d.collapsed ? "Expand combo outcomes" : "Collapse combo outcomes"}
+              aria-label={
+                d.collapsed
+                  ? "Expand combination rows"
+                  : "Collapse combination rows"
+              }
               aria-expanded={!d.collapsed}
-              title={d.collapsed ? "Expand combo outcomes" : "Collapse combo outcomes"}
+              title={
+                d.collapsed
+                  ? "Expand combination rows"
+                  : "Collapse combination rows"
+              }
               onMouseDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
                 onToggleBeatCollapse(nodeId);
               }}
-              className="nodrag nopan mss-pill shrink-0 border px-1.5 py-0.5 text-[10px] font-semibold"
-              style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink-muted)" }}
+              className="nodrag nopan mss-pill shrink-0 border px-2 py-0.5 text-[10px] font-semibold"
+              style={{
+                borderColor: "var(--mss-border)",
+                color: "var(--mss-ink-muted)",
+              }}
             >
-              {d.collapsed ? "▸" : "▾"}
+              {d.collapsed ? "Expand ▸" : "Collapse ▾"}
             </button>
             <button
               type="button"
               data-testid="mss-map-beat-open"
-              aria-label={`Open question ${d.questionName}`}
+              aria-label={`Open question ${d.questionName} in Thought Connections`}
+              title="Open in Thought Connections"
               onMouseDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
@@ -357,35 +436,153 @@ export const QuestionBeatNode = React.memo(function QuestionBeatNode({
                 color: "var(--mss-cta)",
               }}
             >
-              Open ↗
+              ↗
             </button>
-          </>
+          </div>
         )}
       </div>
-      <div
-        data-testid="mss-map-beat-summary"
-        className="mt-1 truncate font-semibold"
-      >
-        {summary}
-      </div>
-      {d.exists && (
-        <div className="mt-1 flex items-center gap-1.5">
-          <span
-            data-testid="mss-map-beat-child"
-            className="mss-pill shrink-0 border px-1.5 py-0.5 text-[10px] font-semibold"
-            style={{
-              borderColor: childColor(d.child),
-              color: childColor(d.child),
-            }}
-          >
-            {childLabel(d.child)}
-          </span>
-          <span
-            className="min-w-0 flex-1 truncate text-[10px]"
-            style={{ color: "var(--mss-ink-muted)" }}
-          >
-            {d.speaker ? `Asked by ${d.speaker}` : "No speaker set"}
-          </span>
+
+      {/* Stacked combination cells: no internal scrollbar, grows naturally. */}
+      {!d.collapsed && d.exists && (
+        <div
+          data-testid="mss-map-question-rows"
+          className="border-t"
+          style={{ borderColor: "var(--mss-border)" }}
+        >
+          {d.rows.length === 0 ? (
+            <p
+              data-testid="mss-map-question-rows-empty"
+              className="px-3 py-2.5 text-[10px]"
+              style={{ color: "var(--mss-ink-muted)" }}
+            >
+              No thought combinations yet — click ↗ to author in Thoughts
+            </p>
+          ) : (
+            d.rows.map((row) => {
+              const badge = describeComboToken(row.tokenDelta, row.child);
+              const fileName =
+                row.dialoguePath.split("/").pop() || row.dialoguePath;
+              const hasPath = row.dialoguePath !== "";
+              const canTeleport =
+                hasPath && !row.dialogueMissing && !isCutMode;
+              const openScript = () => {
+                if (canTeleport) onOpenScript(row.dialoguePath);
+              };
+              return (
+                <div
+                  key={row.rowId}
+                  data-testid="mss-map-question-row"
+                  data-row-id={row.rowId}
+                  className="relative flex min-h-[48px] flex-col justify-center gap-0.5 border-b px-3 py-1.5 pr-5 last:border-b-0"
+                  style={{ borderColor: "var(--mss-border)" }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    openScript();
+                  }}
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span
+                      data-testid="mss-map-question-row-combo"
+                      className="min-w-0 flex-1 truncate text-[11px] font-medium"
+                      title={row.label}
+                    >
+                      {row.label}
+                    </span>
+                    {/^T[123]$/.test(row.tier) && (
+                      <span
+                        className="shrink-0 rounded px-1 py-0.5 text-[9px] font-bold"
+                        style={{
+                          background:
+                            "var(--mss-surface-elevated, rgba(127,127,127,0.12))",
+                          color: "var(--mss-ink-muted)",
+                        }}
+                      >
+                        {row.tier}
+                      </span>
+                    )}
+                    <span
+                      data-testid="mss-map-question-row-token"
+                      data-token-kind={badge.kind}
+                      className="mss-pill shrink-0 px-1.5 py-0.5 text-[10px] font-bold"
+                      style={tokenStyle(badge.kind)}
+                    >
+                      {badge.label}
+                    </span>
+                  </div>
+                  <div className="flex min-w-0 items-center gap-1.5 text-[10px]">
+                    <span
+                      data-testid="mss-map-question-row-reply"
+                      className="min-w-0 flex-1 truncate"
+                      style={{ color: "var(--mss-ink-muted)" }}
+                      title={row.replySummary || undefined}
+                    >
+                      {row.replySummary || "No reply summary yet"}
+                    </span>
+                    {hasPath ? (
+                      row.dialogueMissing ? (
+                        <span
+                          data-testid="mss-map-question-row-dialogue"
+                          data-state="missing"
+                          title={`Missing dialogue file: ${row.dialoguePath}`}
+                          className="shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold"
+                          style={{
+                            background: "var(--mss-pill-neg-bg, #fff1f2)",
+                            color: "var(--mss-pill-neg-ink, #be123c)",
+                          }}
+                        >
+                          Missing · {fileName}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid="mss-map-question-row-dialogue"
+                          data-state="linked"
+                          title={`Open ${row.dialoguePath} in Script view`}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openScript();
+                          }}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            openScript();
+                          }}
+                          className="nodrag nopan inline-flex shrink-0 items-center gap-0.5 rounded border px-1.5 py-0.5 text-[9px] font-semibold"
+                          style={{
+                            borderColor: "var(--mss-cta)",
+                            background: "var(--accent-soft)",
+                            color: "var(--mss-cta)",
+                          }}
+                        >
+                          <span className="max-w-[110px] truncate">
+                            {fileName}
+                          </span>
+                          ↗
+                        </button>
+                      )
+                    ) : (
+                      <span
+                        data-testid="mss-map-question-row-dialogue"
+                        data-state="unassigned"
+                        className="shrink-0 rounded border border-dashed px-1.5 py-0.5 text-[9px]"
+                        style={{
+                          borderColor: "var(--mss-border)",
+                          color: "var(--mss-ink-muted)",
+                        }}
+                      >
+                        Unassigned
+                      </span>
+                    )}
+                  </div>
+                  <MapSocketHandle
+                    id={`row:${row.rowId}`}
+                    type="source"
+                    position={Position.Right}
+                  />
+                </div>
+              );
+            })
+          )}
         </div>
       )}
     </div>

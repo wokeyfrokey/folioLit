@@ -63,11 +63,15 @@ export interface FolioMapMilestoneData {
   label: string;
   /** Which gate rollup badge to compute. Omitted = plain structural anchor. */
   gate?: "gab" | "jas" | "week";
+  /** Stable starter-template role (future Week runtime generator boundary). */
+  milestoneKind?: "week_start" | "gab_done" | "jas_done" | "week_done";
 }
 
 /** Week Flow condition/loop hub (e.g. "Not done"). */
 export interface FolioMapHubData {
   label: string;
+  /** Stable starter-template role for the loop hub. */
+  hubKind?: "not_done";
 }
 
 /** Live projection of a Question from `thought_formulas.folioformula`. */
@@ -150,16 +154,122 @@ function cloneFolioMapNodeData(
       : { questionId: raw.questionId };
   }
   if (raw.gate === "gab" || raw.gate === "jas" || raw.gate === "week") {
-    return { label: typeof raw.label === "string" ? raw.label : "Milestone", gate: raw.gate };
+    const out: FolioMapMilestoneData = {
+      label: typeof raw.label === "string" ? raw.label : "Milestone",
+      gate: raw.gate,
+    };
+    if (
+      raw.milestoneKind === "week_start" ||
+      raw.milestoneKind === "gab_done" ||
+      raw.milestoneKind === "jas_done" ||
+      raw.milestoneKind === "week_done"
+    ) {
+      out.milestoneKind = raw.milestoneKind;
+    }
+    return out;
+  }
+  if (
+    raw.milestoneKind === "week_start" ||
+    raw.milestoneKind === "gab_done" ||
+    raw.milestoneKind === "jas_done" ||
+    raw.milestoneKind === "week_done"
+  ) {
+    return {
+      label: typeof raw.label === "string" ? raw.label : "Milestone",
+      milestoneKind: raw.milestoneKind,
+    };
+  }
+  if (raw.hubKind === "not_done") {
+    return {
+      label: typeof raw.label === "string" ? raw.label : "Hub",
+      hubKind: "not_done",
+    };
   }
   return { label: typeof raw.label === "string" ? raw.label : "Hub" };
 }
 
+const WEEK_FLOW_STARTER_POSITIONS = {
+  weekStart: { x: 64, y: 352 },
+  gabDone: { x: 576, y: 192 },
+  jasDone: { x: 576, y: 512 },
+  notDone: { x: 576, y: 352 },
+  weekDone: { x: 1088, y: 352 },
+} as const;
+
+/**
+ * Empty graph for `agnostic` maps; for `week_flow` maps the starter skeleton
+ * (5 anchors + loop-safe starter wires) is pre-seeded on the 16px grid.
+ */
 export function createEmptyFolioMap(
   title = "Story Map",
-  mode: FolioMapMode = "week_flow"
+  mode: FolioMapMode = "agnostic"
 ): FolioMapDocument {
-  return { version: FOLIOMAP_FORMAT_VERSION, title, mode, nodes: [], edges: [] };
+  if (mode !== "week_flow") {
+    return { version: FOLIOMAP_FORMAT_VERSION, title, mode, nodes: [], edges: [] };
+  }
+  return {
+    version: FOLIOMAP_FORMAT_VERSION,
+    title,
+    mode: "week_flow",
+    nodes: [
+      {
+        id: "node_milestone_week_start",
+        type: "milestone",
+        position: { ...WEEK_FLOW_STARTER_POSITIONS.weekStart },
+        data: { label: "Week Start", milestoneKind: "week_start" },
+      },
+      {
+        id: "node_milestone_gab_done",
+        type: "milestone",
+        position: { ...WEEK_FLOW_STARTER_POSITIONS.gabDone },
+        data: { label: "Gab Done", gate: "gab", milestoneKind: "gab_done" },
+      },
+      {
+        id: "node_milestone_jas_done",
+        type: "milestone",
+        position: { ...WEEK_FLOW_STARTER_POSITIONS.jasDone },
+        data: { label: "Jas Done", gate: "jas", milestoneKind: "jas_done" },
+      },
+      {
+        id: "node_hub_not_done",
+        type: "hub",
+        position: { ...WEEK_FLOW_STARTER_POSITIONS.notDone },
+        data: { label: "Not done", hubKind: "not_done" },
+      },
+      {
+        id: "node_milestone_week_done",
+        type: "milestone",
+        position: { ...WEEK_FLOW_STARTER_POSITIONS.weekDone },
+        data: { label: "Week Done", gate: "week", milestoneKind: "week_done" },
+      },
+    ],
+    edges: [
+      {
+        id: "edge_gab_done_week_done",
+        source: "node_milestone_gab_done",
+        target: "node_milestone_week_done",
+      },
+      {
+        id: "edge_jas_done_week_done",
+        source: "node_milestone_jas_done",
+        target: "node_milestone_week_done",
+      },
+      {
+        id: "edge_gab_done_not_done",
+        source: "node_milestone_gab_done",
+        target: "node_hub_not_done",
+        isLoopBack: true,
+        role: "loop_back",
+      },
+      {
+        id: "edge_jas_done_not_done",
+        source: "node_milestone_jas_done",
+        target: "node_hub_not_done",
+        isLoopBack: true,
+        role: "loop_back",
+      },
+    ],
+  };
 }
 
 function numOr(value: unknown, fallback: number): number {
@@ -235,14 +345,24 @@ export function parseFolioMap(
     } else if (type === "milestone") {
       const label =
         typeof d.label === "string" && d.label !== "" ? d.label : "Milestone";
-      const data: FolioMapMilestoneData =
-        d.gate === "gab" || d.gate === "jas" || d.gate === "week"
-          ? { label, gate: d.gate }
-          : { label };
+      const data: FolioMapMilestoneData = { label };
+      if (d.gate === "gab" || d.gate === "jas" || d.gate === "week") {
+        data.gate = d.gate;
+      }
+      if (
+        d.milestoneKind === "week_start" ||
+        d.milestoneKind === "gab_done" ||
+        d.milestoneKind === "jas_done" ||
+        d.milestoneKind === "week_done"
+      ) {
+        data.milestoneKind = d.milestoneKind;
+      }
       nodes.push({ id: n.id, type, position, data });
     } else if (type === "hub") {
       const label = typeof d.label === "string" && d.label !== "" ? d.label : "Hub";
-      nodes.push({ id: n.id, type, position, data: { label } });
+      const data: FolioMapHubData = { label };
+      if (d.hubKind === "not_done") data.hubKind = "not_done";
+      nodes.push({ id: n.id, type, position, data });
     } else if (type === "questionBeat") {
       if (typeof d.questionId !== "string" || d.questionId.trim() === "") {
         continue;
@@ -944,6 +1064,55 @@ export function projectWeekFlowQuestion(
   };
 }
 
+/** Prefix for per-combination-row source handles on a `questionBeat` card. */
+export const WEEK_FLOW_ROW_HANDLE_PREFIX = "row:";
+
+export function isWeekFlowRowHandle(
+  handle: string | null | undefined
+): handle is string {
+  return (
+    typeof handle === "string" &&
+    handle.startsWith(WEEK_FLOW_ROW_HANDLE_PREFIX) &&
+    handle.length > WEEK_FLOW_ROW_HANDLE_PREFIX.length
+  );
+}
+
+/**
+ * Pure, render-safe pruning of edges whose `row:<comboId>` source handle no
+ * longer exists in `thought_formulas.folioformula` (deleted/reordered rows).
+ * Legacy/agnostic edges and edges from old `comboOutcome` nodes are untouched.
+ */
+export function pruneDanglingWeekFlowRowEdges(
+  doc: FolioMapDocument,
+  formulas: ThoughtFormulasDocument | null | undefined
+): FolioMapDocument {
+  if (!formulas) return doc;
+  const rowsByQuestion = new Map<string, Set<string>>();
+  const rowsFor = (questionId: string): Set<string> => {
+    const existing = rowsByQuestion.get(questionId);
+    if (existing) return existing;
+    const rows = new Set(
+      projectWeekFlowQuestion(formulas, questionId).rows.map((r) => r.rowId)
+    );
+    rowsByQuestion.set(questionId, rows);
+    return rows;
+  };
+  const nodeById = new Map(doc.nodes.map((n) => [n.id, n]));
+  let changed = false;
+  const edges = doc.edges.filter((edge) => {
+    if (!isWeekFlowRowHandle(edge.sourceHandle)) return true;
+    const source = nodeById.get(edge.source);
+    if (!source || source.type !== "questionBeat") return true;
+    const qid =
+      (source.data as { questionId?: string }).questionId ?? "";
+    const rowId = edge.sourceHandle.slice(WEEK_FLOW_ROW_HANDLE_PREFIX.length);
+    const alive = rowsFor(qid).has(rowId);
+    if (!alive) changed = true;
+    return alive;
+  });
+  return changed ? { ...doc, edges } : doc;
+}
+
 /** Resolves the rollup gate kind a milestone carries (explicit or label-based). */
 export function milestoneGateKind(
   data: FolioMapNode["data"]
@@ -1206,7 +1375,26 @@ export function computeWeekFlowArrangement(
         );
       });
     for (const n of ordered) {
-      const h = n.type === "milestone" ? 64 : n.type === "hub" ? 60 : n.type === "questionBeat" ? 112 : n.type === "comboOutcome" ? 56 : n.type === "note" ? 104 : 48;
+      let h: number;
+      if (n.type === "milestone") h = 64;
+      else if (n.type === "hub") h = 60;
+      else if (n.type === "comboOutcome") h = 56;
+      else if (n.type === "note") h = 104;
+      else if (n.type === "questionBeat") {
+        const qd = n.data as FolioMapQuestionBeatData;
+        if (qd.collapsed === true) {
+          h = 96;
+        } else {
+          const proj = projectWeekFlowQuestion(
+            formulas,
+            qd.questionId,
+            castEntries
+          );
+          const rows = proj.rows.length;
+          // Header + one compact stacked cell per live combination row.
+          h = 104 + (rows > 0 ? rows * 52 : 56);
+        }
+      } else h = 48;
       positions[n.id] = {
         x: WEEK_FLOW_X0 + col * WEEK_FLOW_COL_WIDTH,
         y: cursorY,

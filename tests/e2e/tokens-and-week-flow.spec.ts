@@ -80,11 +80,14 @@ async function assignPair(
 
 async function openWeekFlowMap(page: Page) {
   await page.getByRole("button", { name: "map", exact: true }).click();
-  await expect(page.getByTestId("mss-foliomap-canvas")).toBeVisible();
-  await expect(page.getByTestId("mss-foliomap-canvas")).toHaveAttribute(
-    "data-map-mode",
-    "week_flow"
-  );
+  const canvas = page.getByTestId("mss-foliomap-canvas");
+  await expect(canvas).toBeVisible();
+  // First map entry seeds a Normal Story Map (agnostic); opt into the
+  // planning-only Week Template explicitly before exercising Week Flow.
+  if ((await canvas.getAttribute("data-map-mode")) !== "week_flow") {
+    await page.getByTestId("mss-map-mode-toggle").click();
+  }
+  await expect(canvas).toHaveAttribute("data-map-mode", "week_flow");
   await expect(page.getByTestId("mss-map-week-palette")).toBeVisible();
 }
 
@@ -162,22 +165,26 @@ test.describe("Relationship Tokens & Week Flow Map E2E smoke", () => {
     );
 
     const beat = page.getByTestId("mss-map-question-beat");
-    const combo = page.getByTestId("mss-map-combo-outcome");
+    const rows = beat.getByTestId("mss-map-question-row");
     await expect(beat).toHaveCount(1);
-    await expect(combo).toHaveCount(1);
+    // Unified single node: no separate comboOutcome fan-out cards.
+    await expect(page.getByTestId("mss-map-combo-outcome")).toHaveCount(0);
+    await expect(rows).toHaveCount(1);
+    await expect(beat).toContainText(/New Question/);
     await expect(beat.getByTestId("mss-map-beat-summary")).toContainText(
-      /New Question/
+      /1 combo ·/
     );
-    await expect(combo).toBeVisible();
+    await expect(rows.first()).toBeVisible();
 
-    // Collapse/expand hides + restores the auto-wired combo outcome.
+    // Collapse hides the stacked rows; expand restores them live.
     const collapseBtn = beat.getByTestId("mss-map-beat-collapse");
     await collapseBtn.click();
     await expect(beat).toHaveAttribute("data-collapsed", "true");
-    await expect(combo).toBeHidden();
+    await expect(rows).toHaveCount(0);
     await collapseBtn.click();
     await expect(beat).toHaveAttribute("data-collapsed", "false");
-    await expect(combo).toBeVisible();
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toBeVisible();
 
     // Changes popover must render the map change rows (regression for the
     // Week Flow node changes-index crash).
@@ -189,7 +196,7 @@ test.describe("Relationship Tokens & Week Flow Map E2E smoke", () => {
       .filter({ hasText: "story.foliomap" });
     await expect(mapGroup).toHaveCount(1);
     await expect(mapGroup).toContainText(/question beat/i);
-    await expect(mapGroup).toContainText(/combo outcome/i);
+    await expect(mapGroup).not.toContainText(/combo outcome/i);
 
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
@@ -229,10 +236,17 @@ test.describe("Relationship Tokens & Week Flow Map E2E smoke", () => {
     );
     const beat = page.getByTestId("mss-map-question-beat");
     await expect(beat).toHaveCount(1);
-    await expect(beat.getByTestId("mss-map-beat-summary")).toContainText(
-      "Gab 1: New Question · 2 combos (~-3 to -3)"
+    await expect(beat).toContainText("Gab 1: New Question");
+    await expect(beat.getByTestId("mss-map-beat-summary")).toHaveText(
+      /2 combos · ~-3 to -3/
     );
-    await expect(page.getByTestId("mss-map-combo-outcome")).toHaveCount(2);
+    const beatRows = beat.getByTestId("mss-map-question-row");
+    await expect(beatRows).toHaveCount(2);
+    await expect(beatRows.first().locator("[data-handleid^='row:']")).toHaveCount(1);
+    await expect(
+      beatRows.first().getByTestId("mss-map-question-row-dialogue")
+    ).toHaveAttribute("data-state", "unassigned");
+    await expect(page.getByTestId("mss-map-combo-outcome")).toHaveCount(0);
 
     // Gab Done gate starts empty, then rolls up the scored beat.
     await dropPaletteItemOnCanvas(
@@ -248,7 +262,7 @@ test.describe("Relationship Tokens & Week Flow Map E2E smoke", () => {
     );
     await connectSockets(
       page,
-      beat.locator("[data-handleid='right']"),
+      beat.locator("[data-handleid='out']"),
       gate.locator("[data-handleid='left']")
     );
     await expect(gate.getByTestId("mss-map-gate-rollup")).toHaveText(
@@ -272,7 +286,7 @@ test.describe("Relationship Tokens & Week Flow Map E2E smoke", () => {
     await connectSockets(
       page,
       hub.locator("[data-handleid='right']"),
-      beat.locator("[data-handleid='left']")
+      beat.locator("[data-handleid='in']")
     );
     await expect(
       page.locator("path.mss-map-edge-path[data-loop-back='true']")
@@ -408,9 +422,9 @@ test.describe("Relationship Tokens & Week Flow Map E2E smoke", () => {
       360
     );
     const beat = page.getByTestId("mss-map-question-beat");
-    const combo = page.getByTestId("mss-map-combo-outcome");
     await expect(beat).toHaveCount(1);
-    await expect(combo).toHaveCount(1);
+    await expect(beat.getByTestId("mss-map-question-row")).toHaveCount(1);
+    await expect(page.getByTestId("mss-map-combo-outcome")).toHaveCount(0);
 
     await page.getByTestId("mss-sidebar-pill-thoughts").click();
     const qRow = page
@@ -425,20 +439,16 @@ test.describe("Relationship Tokens & Week Flow Map E2E smoke", () => {
     await page.getByTestId("mss-confirm-destructive").click();
     await expect(confirm).toHaveCount(0);
 
-    // Beat + combo degrade to missing-question badges.
+    // Unified beat degrades to a missing-question badge and drops live rows.
     await expect(beat.getByTestId("mss-map-missing-badge")).toHaveText(
       /missing question/i
     );
-    await expect(combo.getByTestId("mss-map-missing-badge")).toHaveText(
-      /missing question/i
-    );
-    await expect(beat.getByTestId("mss-map-beat-summary")).toContainText(
-      /Missing Question/i
-    );
+    await expect(beat).toContainText(/Missing Question/i);
+    await expect(beat.getByTestId("mss-map-question-row")).toHaveCount(0);
+    await expect(beat.getByTestId("mss-map-question-rows")).toHaveCount(0);
 
-    // Double-clicking missing beat/combo is inert (no throw, no teleport).
+    // Double-clicking the missing beat is inert (no throw, no teleport).
     await beat.dblclick();
-    await combo.dblclick();
     await expect(page.getByTestId("mss-foliomap-canvas")).toBeVisible();
     await expect(page.getByTestId("mss-formula-workspace")).toHaveCount(0);
 

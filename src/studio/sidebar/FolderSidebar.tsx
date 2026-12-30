@@ -20,9 +20,10 @@ import {
 import type { NarrativeProjectAST, ScriptFileAST } from "@core/ast/narrative-ast";
 import type { ProjectSchema } from "@core/ast/schema-contract";
 import type { CharacterRegistryFile } from "@core/characters";
-import type { FolioMapDocument } from "@core/foliomap";
+import type { FolioMapDocument, FolioMapMode } from "@core/foliomap";
 import { SidebarConfirmDialog } from "./SidebarConfirmDialog";
 import { CastRegistryModal } from "../cast/CastRegistryModal";
+import { MapCreateControl } from "../foliomap/MapCreateControl";
 import { useViewportMode } from "../hooks/useViewportMode";
 import { BottomSheet } from "../ui/BottomSheet";
 import { setDialogueDragPayload } from "../utils/dialogue-drag";
@@ -95,8 +96,8 @@ export interface FolderSidebarProps {
   folioMaps?: Array<{ path: string; title: string; dirty: boolean; nodes: number }>;
   activeMapPath?: string | null;
   onOpenMap?: (path: string) => void;
-  /** Create a new map from a human name (slugified by App). */
-  onCreateMap?: (name: string) => void;
+  /** Create a new map from a human name + explicit template mode. */
+  onCreateMap?: (name: string, mode: FolioMapMode) => void;
   /** Renames a map's display title (path stays stable for refs/diffs). */
   onRenameMap?: (path: string, newTitle: string) => void;
   onDeleteMap?: (path: string) => void;
@@ -208,8 +209,6 @@ export function FolderSidebar({
 
   /* Story Maps create/rename state + folder-reveal focus. */
   const [mapCreating, setMapCreating] = useState(false);
-  const [mapDraft, setMapDraft] = useState("");
-  const [mapError, setMapError] = useState<string | null>(null);
   const [mapRenamingPath, setMapRenamingPath] = useState<string | null>(null);
   const [mapRenameDraft, setMapRenameDraft] = useState("");
   const [highlightedFolder, setHighlightedFolder] = useState<string | null>(null);
@@ -248,8 +247,6 @@ export function FolderSidebar({
 
   const cancelMapCreate = () => {
     setMapCreating(false);
-    setMapDraft("");
-    setMapError(null);
   };
 
   const cancelFormulaCreate = () => {
@@ -298,17 +295,6 @@ export function FolderSidebar({
       );
       cancelCreate();
     }
-  };
-
-  const submitMapCreate = () => {
-    const clean = mapDraft.trim();
-    if (!clean) return;
-    if (/^[^/\\:*?"<>|.]+$/.test(clean) === false) {
-      setMapError("Use letters, numbers, spaces or - only.");
-      return;
-    }
-    onCreateMap?.(clean);
-    cancelMapCreate();
   };
 
   const submitFormulaCreate = () => {
@@ -362,6 +348,15 @@ export function FolderSidebar({
       );
     });
   }, [folioMaps, normalizedQuery]);
+
+  const existingMapNames = useMemo(
+    () =>
+      (folioMaps ?? []).flatMap((m) => [
+        m.title,
+        (m.path.split("/").pop() ?? m.path).replace(/\.foliomap$/i, ""),
+      ]),
+    [folioMaps]
+  );
 
   const filteredQuestions = useMemo(() => {
     const questions = thoughtFormulasQuestions ?? [];
@@ -717,10 +712,10 @@ export function FolderSidebar({
                 type="button"
                 data-testid="mss-map-create"
                 onClick={() => {
-                  setMapCreating(true);
-                  setMapDraft("");
-                  setMapError(null);
+                  if (mapCreating) cancelMapCreate();
+                  else setMapCreating(true);
                 }}
+                aria-expanded={mapCreating}
                 className="inline-flex min-h-[32px] w-full items-center justify-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-opacity hover:opacity-75"
                 style={{
                   borderColor: "var(--mss-cta)",
@@ -730,40 +725,11 @@ export function FolderSidebar({
                 + New Map
               </button>
               {mapCreating && (
-                <div>
-                  <input
-                    autoFocus
-                    data-testid="mss-map-name-input"
-                    aria-label="New story map name"
-                    value={mapDraft}
-                    onChange={(e) => {
-                      setMapDraft(e.target.value);
-                      setMapError(null);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        submitMapCreate();
-                      }
-                      if (e.key === "Escape") cancelMapCreate();
-                    }}
-                    placeholder="act-2 (no extension)"
-                    className="w-full rounded-lg border px-2.5 py-1.5 text-[16px] outline-none sm:text-xs"
-                    style={{
-                      background: "var(--mss-canvas-bg)",
-                      borderColor: mapError ? "#E11D48" : "var(--mss-border)",
-                    }}
-                  />
-                  {mapError && (
-                    <p
-                      data-testid="mss-map-create-error"
-                      className="mt-0.5 px-0.5 text-[10px] leading-snug"
-                      style={{ color: "#E11D48" }}
-                    >
-                      {mapError}
-                    </p>
-                  )}
-                </div>
+                <MapCreateControl
+                  existingNames={existingMapNames}
+                  onCreate={(name, mode) => onCreateMap?.(name, mode)}
+                  onCancel={cancelMapCreate}
+                />
               )}
             </>
           )}
@@ -1235,7 +1201,7 @@ export function FolderSidebar({
                     const isActive = m.path === activeMapPath;
                     const doc = project.folioMaps?.[m.path];
                     const modeLabel =
-                      doc?.mode === "week_flow" ? "Week Flow" : "Agnostic";
+                      doc?.mode === "week_flow" ? "Week Flow" : "Notes";
                     const questionCount = countMapQuestions(doc);
                     const title = m.title || fileName;
                     const isRenaming = mapRenamingPath === m.path;

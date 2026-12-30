@@ -85,6 +85,7 @@ import {
   renameQuestionRefInFolioMap,
   serializeFolioMap,
   type FolioMapDocument,
+  type FolioMapMode,
 } from "@core/foliomap";
 import {
   createEmptyQuestionCanvas,
@@ -889,7 +890,7 @@ function AppInner() {
     }
     const rootDir = source.targetDialogueDir.replace(/\/+$/, "");
     const path = rootDir ? `${rootDir}/story.foliomap` : "story.foliomap";
-    const doc = createEmptyFolioMap("Story Map");
+    const doc = createEmptyFolioMap("Story Map", "agnostic");
     setProject((p) =>
       p ? { ...p, folioMaps: { ...(p.folioMaps ?? {}), [path]: doc } } : p
     );
@@ -1011,28 +1012,37 @@ function AppInner() {
     );
   }, [redoMapSnapshot]);
 
-  const handleCreateMap = useCallback((rawName: string) => {
-    const source = projectRef.current;
-    if (!source) return;
-    const clean = rawName.trim().replace(/\.foliomap$/i, "");
-    if (!clean || /[\\/:*?"<>|]/.test(clean)) return;
-    const rootDir = source.targetDialogueDir.replace(/\/+$/, "");
-    const slugFile = `${clean.toLowerCase().replace(/\s+/g, "-")}.foliomap`;
-    const path = rootDir ? `${rootDir}/${slugFile}` : slugFile;
-    if (source.folioMaps?.[path]) return;
-    setProject((p) =>
-      p
-        ? {
-            ...p,
-            folioMaps: {
-              ...(p.folioMaps ?? {}),
-              [path]: createEmptyFolioMap(clean),
-            },
-          }
-        : p
-    );
-    setActiveMapPathRaw(path);
-  }, []);
+  const handleCreateMap = useCallback(
+    (rawName: string, mode: FolioMapMode = "agnostic") => {
+      const source = projectRef.current;
+      if (!source) return;
+      const clean = rawName.trim().replace(/\.foliomap$/i, "");
+      if (!clean || /[\\/:*?"<>|]/.test(clean)) return;
+      const rootDir = source.targetDialogueDir.replace(/\/+$/, "");
+      const slugFile = `${clean.toLowerCase().replace(/\s+/g, "-")}.foliomap`;
+      const path = rootDir ? `${rootDir}/${slugFile}` : slugFile;
+      if (source.folioMaps?.[path]) return;
+      const nextMode: FolioMapMode =
+        mode === "week_flow" ? "week_flow" : "agnostic";
+      setProject((p) =>
+        p
+          ? {
+              ...p,
+              folioMaps: {
+                ...(p.folioMaps ?? {}),
+                [path]: createEmptyFolioMap(clean, nextMode),
+              },
+            }
+          : p
+      );
+      setActiveMapPathRaw(path);
+      // Choosing a map type confirms creation immediately and opens the new map.
+      lastAppliedRouteRef.current = "map";
+      setViewMode("map");
+      navigateRoute("map");
+    },
+    [navigateRoute]
+  );
 
   const handleRenameMap = useCallback(
     (path: string, rawTitle: string) => {

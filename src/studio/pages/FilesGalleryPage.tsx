@@ -33,9 +33,10 @@ import {
 } from "@core/ast/folder-model";
 import type { NarrativeProjectAST, ScriptFileAST } from "@core/ast/narrative-ast";
 import type { CharacterRegistryFile } from "@core/characters";
-import type { FolioMapDocument } from "@core/foliomap";
+import type { FolioMapDocument, FolioMapMode } from "@core/foliomap";
 import { findQuestionsReferencingDialogue } from "@core/thought-formulas";
 import { CastRegistryModal } from "../cast/CastRegistryModal";
+import { MapCreateControl } from "../foliomap/MapCreateControl";
 import { SidebarConfirmDialog } from "../sidebar/SidebarConfirmDialog";
 import { setDialogueDragPayload } from "../utils/dialogue-drag";
 import {
@@ -82,7 +83,7 @@ export interface FilesGalleryPageProps {
   }>;
   activeMapPath: string | null;
   onOpenMap: (path: string) => void;
-  onCreateMap: (name: string) => void;
+  onCreateMap: (name: string, mode: FolioMapMode) => void;
   onRenameMap: (path: string, newTitle: string) => void;
   onDeleteMap: (path: string) => void;
   thoughtFormulasQuestions: Array<{
@@ -375,6 +376,15 @@ export function FilesGalleryPage({
     });
   }, [folioMaps, normalizedQuery]);
 
+  const existingMapNames = useMemo(
+    () =>
+      folioMaps.flatMap((m) => [
+        m.title,
+        (m.path.split("/").pop() ?? m.path).replace(/\.foliomap$/i, ""),
+      ]),
+    [folioMaps]
+  );
+
   const filteredQuestions = useMemo(() => {
     const questions = thoughtFormulasQuestions.slice().sort((a, b) => {
       const an = a.question_name || a.question_id;
@@ -420,22 +430,8 @@ export function FilesGalleryPage({
   const submitCreate = () => {
     if (!createState) return;
     const value = createState.value.trim();
-    if (createState.kind === "map") {
-      if (!value) {
-        setCreateState({ ...createState, error: "Map name can't be empty." });
-        return;
-      }
-      if (/^[^/\\:*?"<>|.]+$/.test(value) === false) {
-        setCreateState({
-          ...createState,
-          error: "Use letters, numbers, spaces or - only.",
-        });
-        return;
-      }
-      onCreateMap(value);
-      setCreateState(null);
-      return;
-    }
+    // Map creation uses the shared inline confirm-dropdown control.
+    if (createState.kind === "map") return;
     if (createState.kind === "question") {
       if (!value) {
         setCreateState({
@@ -1137,7 +1133,7 @@ export function FilesGalleryPage({
     FilesGalleryPageProps["thoughtFormulasQuestions"][number];
 
   const mapModeLabel = (path: string): string =>
-    project.folioMaps?.[path]?.mode === "week_flow" ? "Week Flow" : "Agnostic";
+    project.folioMaps?.[path]?.mode === "week_flow" ? "Week Flow" : "Notes";
 
   const renderMapMenu = (m: MapEntry) => {
     if (!menu || menu.kind !== "map" || menu.id !== m.path) return null;
@@ -1846,86 +1842,103 @@ export function FilesGalleryPage({
                     ? "New story map"
                     : "New Thought Connection question"}
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                autoFocus
-                type="text"
-                data-testid="mss-gallery-create-input"
-                aria-label={
-                  createState.kind === "file"
-                    ? "New script name"
-                    : createState.kind === "folder"
-                      ? "New folder name"
-                      : createState.kind === "map"
-                        ? "New map name"
-                        : "New question name"
-                }
-                value={createState.value}
-                onChange={(e) =>
-                  setCreateState({
-                    ...createState,
-                    value: e.target.value,
-                    error: null,
-                  })
-                }
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    submitCreate();
-                  } else if (e.key === "Escape") {
-                    e.preventDefault();
-                    setCreateState(null);
-                  }
+            {createState.kind === "map" ? (
+              <MapCreateControl
+                existingNames={existingMapNames}
+                onCreate={(name, mode) => {
+                  onCreateMap(name, mode);
+                  setCreateState(null);
                 }}
-                placeholder={
-                  createState.kind === "file"
-                    ? "ScriptName (.dialogue)"
-                    : createState.kind === "folder"
-                      ? "Folder name"
-                      : createState.kind === "map"
-                        ? "act-2 (no extension)"
-                        : "How Are You?"
-                }
-                className="min-w-0 flex-1 rounded-lg border bg-transparent px-2.5 py-1.5 text-[16px] outline-none sm:text-xs"
-                style={{
-                  borderColor: createState.error
-                    ? "#E11D48"
-                    : "var(--mss-border)",
+                onCancel={() => setCreateState(null)}
+                testIds={{
+                  input: "mss-gallery-create-input",
+                  confirm: "mss-gallery-create-save",
+                  menu: "mss-gallery-map-create-menu",
+                  error: "mss-gallery-create-error",
+                  optionAgnostic: "mss-gallery-map-create-normal",
+                  optionWeekFlow: "mss-gallery-map-create-week",
                 }}
               />
-              <button
-                type="button"
-                data-testid="mss-gallery-create-save"
-                onClick={submitCreate}
-                className="min-h-[40px] rounded-lg px-3 text-xs font-semibold sm:min-h-[32px]"
-                style={{
-                  background: "var(--mss-cta)",
-                  color: "var(--mss-cta-ink)",
-                }}
-              >
-                Create
-              </button>
-              <button
-                type="button"
-                data-testid="mss-gallery-create-cancel"
-                onClick={() => setCreateState(null)}
-                className="min-h-[40px] rounded-lg border px-3 text-xs font-medium sm:min-h-[32px]"
-                style={{
-                  borderColor: "var(--mss-border)",
-                  color: "var(--mss-ink-muted)",
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-            {createState.error && (
-              <p
-                data-testid="mss-gallery-create-error"
-                className="mt-1 text-[11px]"
-                style={{ color: "#E11D48" }}
-              >
-                {createState.error}
-              </p>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    autoFocus
+                    type="text"
+                    data-testid="mss-gallery-create-input"
+                    aria-label={
+                      createState.kind === "file"
+                        ? "New script name"
+                        : createState.kind === "folder"
+                          ? "New folder name"
+                          : "New question name"
+                    }
+                    value={createState.value}
+                    onChange={(e) =>
+                      setCreateState({
+                        ...createState,
+                        value: e.target.value,
+                        error: null,
+                      })
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        submitCreate();
+                      } else if (e.key === "Escape") {
+                        e.preventDefault();
+                        setCreateState(null);
+                      }
+                    }}
+                    placeholder={
+                      createState.kind === "file"
+                        ? "ScriptName (.dialogue)"
+                        : createState.kind === "folder"
+                          ? "Folder name"
+                          : "How Are You?"
+                    }
+                    className="min-w-0 flex-1 rounded-lg border bg-transparent px-2.5 py-1.5 text-[16px] outline-none sm:text-xs"
+                    style={{
+                      borderColor: createState.error
+                        ? "#E11D48"
+                        : "var(--mss-border)",
+                    }}
+                  />
+                  <button
+                    type="button"
+                    data-testid="mss-gallery-create-save"
+                    onClick={submitCreate}
+                    className="min-h-[40px] rounded-lg px-3 text-xs font-semibold sm:min-h-[32px]"
+                    style={{
+                      background: "var(--mss-cta)",
+                      color: "var(--mss-cta-ink)",
+                    }}
+                  >
+                    Create
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="mss-gallery-create-cancel"
+                    onClick={() => setCreateState(null)}
+                    className="min-h-[40px] rounded-lg border px-3 text-xs font-medium sm:min-h-[32px]"
+                    style={{
+                      borderColor: "var(--mss-border)",
+                      color: "var(--mss-ink-muted)",
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+                {createState.error && (
+                  <p
+                    data-testid="mss-gallery-create-error"
+                    className="mt-1 text-[11px]"
+                    style={{ color: "#E11D48" }}
+                  >
+                    {createState.error}
+                  </p>
+                )}
+              </>
             )}
           </div>
         )}

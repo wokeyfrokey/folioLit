@@ -14,6 +14,7 @@ import {
   nextFolioMapId,
   parseFolioMap,
   projectWeekFlowQuestion,
+  pruneDanglingWeekFlowRowEdges,
   renameQuestionRefInFolioMap,
   renameRefInFolioMap,
   serializeFolioMap,
@@ -236,10 +237,89 @@ describe("foliomap core", () => {
     expect(isFolioMapPath("A\\B\\MAP.FOLIOMAP")).toBe(true);
     expect(isFolioMapPath("intro.dialogue")).toBe(false);
     const empty = createEmptyFolioMap();
-    expect(empty.mode).toBe("week_flow");
+    expect(empty.mode).toBe("agnostic");
     expect(serializeFolioMap(empty)).toBe(
-      '{\n  "version": 1,\n  "title": "Story Map",\n  "mode": "week_flow",\n  "nodes": [],\n  "edges": []\n}\n'
+      '{\n  "version": 1,\n  "title": "Story Map",\n  "nodes": [],\n  "edges": []\n}\n'
     );
+  });
+
+  it("FM-12b: createEmptyFolioMap keeps explicit agnostic/week_flow modes distinct", () => {
+    const normal = createEmptyFolioMap("act-2", "agnostic");
+    expect(normal.mode).toBe("agnostic");
+    expect(serializeFolioMap(normal)).toBe(
+      '{\n  "version": 1,\n  "title": "act-2",\n  "nodes": [],\n  "edges": []\n}\n'
+    );
+    expect(serializeFolioMap(normal)).not.toContain('"mode"');
+    const parsedNormal = parseFolioMap(serializeFolioMap(normal));
+    expect(parsedNormal.mode).toBeUndefined();
+    expect(parsedNormal.mode ?? "agnostic").toBe("agnostic");
+
+    const week = createEmptyFolioMap("week-1", "week_flow");
+    expect(week.mode).toBe("week_flow");
+    expect(week.nodes.map((n) => (n.data as { label?: string }).label)).toEqual(
+      ["Week Start", "Gab Done", "Jas Done", "Not done", "Week Done"]
+    );
+    const byLabel = new Map(
+      week.nodes.map((n) => [
+        (n.data as { label?: string }).label ?? "",
+        n,
+      ])
+    );
+    expect(byLabel.get("Week Start")!.data).toMatchObject({
+      label: "Week Start",
+      milestoneKind: "week_start",
+    });
+    expect(byLabel.get("Gab Done")!.data).toMatchObject({
+      gate: "gab",
+      milestoneKind: "gab_done",
+    });
+    expect(byLabel.get("Jas Done")!.data).toMatchObject({
+      gate: "jas",
+      milestoneKind: "jas_done",
+    });
+    expect(byLabel.get("Week Done")!.data).toMatchObject({
+      gate: "week",
+      milestoneKind: "week_done",
+    });
+    expect(byLabel.get("Not done")!.type).toBe("hub");
+    expect(byLabel.get("Not done")!.data).toMatchObject({ hubKind: "not_done" });
+    // Every starter anchor snaps to the 16px canvas grid, left-to-right.
+    for (const n of week.nodes) {
+      expect(n.position.x % 16).toBe(0);
+      expect(n.position.y % 16).toBe(0);
+    }
+    expect(byLabel.get("Week Start")!.position.x).toBeLessThan(
+      byLabel.get("Gab Done")!.position.x
+    );
+    expect(byLabel.get("Gab Done")!.position.x).toBeLessThan(
+      byLabel.get("Week Done")!.position.x
+    );
+    expect(byLabel.get("Gab Done")!.position.y).toBeLessThan(
+      byLabel.get("Not done")!.position.y
+    );
+    expect(byLabel.get("Not done")!.position.y).toBeLessThan(
+      byLabel.get("Jas Done")!.position.y
+    );
+    expect(week.edges).toHaveLength(4);
+    expect(
+      week.edges.filter((e) => !e.isLoopBack).map((e) => [e.source, e.target])
+    ).toEqual([
+      ["node_milestone_gab_done", "node_milestone_week_done"],
+      ["node_milestone_jas_done", "node_milestone_week_done"],
+    ]);
+    expect(
+      week.edges
+        .filter((e) => e.target === "node_hub_not_done")
+        .every((e) => e.isLoopBack === true && e.role === "loop_back")
+    ).toBe(true);
+
+    const weekJson = serializeFolioMap(week);
+    expect(weekJson).toContain('"mode": "week_flow"');
+    expect(weekJson).toContain('"milestoneKind": "week_start"');
+    expect(weekJson).toContain('"hubKind": "not_done"');
+    const roundTripped = parseFolioMap(weekJson);
+    expect(roundTripped).toEqual(week);
+    expect(serializeFolioMap(roundTripped)).toBe(weekJson);
   });
 
   it("FM-13: foliomap data cannot affect .dialogue parse/emit fidelity", () => {
@@ -346,7 +426,7 @@ describe("Week Flow Map schema, live projections & gate math", () => {
     expect(serializeFolioMap(explicit)).not.toContain('"mode"');
   });
 
-  it("WF-08: corrupt/empty .foliomap parse recovery stays legacy agnostic while new maps default to week_flow", () => {
+  it("WF-08: corrupt/empty .foliomap parse recovery and new maps default safely to agnostic", () => {
     for (const raw of ["", "   ", "{not-json", "[]", "null"]) {
       const fallback = parseFolioMap(raw, "Recovered");
       expect(fallback.mode).toBeUndefined();
@@ -357,8 +437,8 @@ describe("Week Flow Map schema, live projections & gate math", () => {
         '{\n  "version": 1,\n  "title": "Recovered",\n  "nodes": [],\n  "edges": []\n}\n'
       );
     }
-    // A brand-new map created for + New Map still defaults to Week Flow.
-    expect(createEmptyFolioMap("Fresh").mode).toBe("week_flow");
+    // A brand-new empty map defaults safely to Normal Story Map (agnostic).
+    expect(createEmptyFolioMap("Fresh").mode).toBe("agnostic");
   });
 
   it("WF-02: Week Flow node types + loop-back edges round-trip deterministically and tolerate junk", () => {
@@ -610,6 +690,128 @@ describe("Week Flow Map schema, live projections & gate math", () => {
     expect(a.start!.y).toBeLessThan(a.b1!.y);
     // Every node receives a position.
     for (const n of map.nodes) expect(a[n.id]).toBeDefined();
+  });
+
+  it("WF-09: gate math traverses out + row:* wires while deduplicating a 10-row Question once", () => {
+    const tenRows = Array.from({ length: 10 }, (_, i) => ({
+      id: `r${i + 1}`,
+      a: "psp",
+      b: "tired",
+      delta: i % 2 === 0 ? -3 : 1,
+    }));
+    const formulas = wfDoc([
+      wfQuestion("q1", "Gabriel", tenRows),
+      wfQuestion("q2", "Jasmine", [{ id: "j1", a: "psp", b: "mom", delta: 2 }]),
+    ]);
+    const map: FolioMapDocument = {
+      version: 1,
+      title: "Row handles",
+      mode: "week_flow",
+      nodes: [
+        wfNode("b1", "questionBeat", { questionId: "q1" }),
+        wfNode("b2", "questionBeat", { questionId: "q2" }),
+        wfNode("gabDone", "milestone", { label: "Gab Done", gate: "gab" }),
+        wfNode("jasDone", "milestone", { label: "Jas Done", gate: "jas" }),
+        wfNode("weekDone", "milestone", { label: "Week Done", gate: "week" }),
+        wfNode("notDone", "hub", { label: "Not done" }),
+      ],
+      edges: [
+        // 10 separate per-row wires from the same Question into b2.
+        ...Array.from({ length: 10 }, (_, i) => ({
+          id: `row_edge_${i + 1}`,
+          source: "b1",
+          target: "b2",
+          sourceHandle: `row:r${i + 1}`,
+        })),
+        { id: "b2_gab", source: "b2", target: "gabDone", sourceHandle: "out" },
+        { id: "b2_jas", source: "b2", target: "jasDone", sourceHandle: "out" },
+        { id: "gab_week", source: "gabDone", target: "weekDone", sourceHandle: "out" },
+        { id: "jas_week", source: "jasDone", target: "weekDone", sourceHandle: "out" },
+        // Hub outgoing edge loops back toward b1; traversal must terminate and ignore it.
+        { id: "gab_loop", source: "gabDone", target: "notDone", isLoopBack: true, role: "loop_back" },
+        { id: "hub_loop", source: "notDone", target: "b1" },
+      ],
+    };
+    const rollups = computeWeekFlowGates(map, formulas, CAST);
+    const gabDone = rollups.gabDone!;
+    expect(gabDone.beatIds.sort()).toEqual(["b1", "b2"]);
+    expect(gabDone.gab.min).toBe(-3);
+    expect(gabDone.gab.max).toBe(1);
+    expect(gabDone.gab.beatIds).toEqual(["b1"]); // 10 row wires => counted once
+    expect(gabDone.incomplete).toBe(false);
+    const weekDone = rollups.weekDone!;
+    expect(weekDone.beatIds.filter((id) => id === "b1")).toHaveLength(1);
+    expect(weekDone.gab.min).toBe(-3);
+    expect(weekDone.gab.max).toBe(1);
+    expect(weekDone.jas.min).toBe(2);
+    expect(weekDone.jas.max).toBe(2);
+    expect(weekDone.incomplete).toBe(false);
+  });
+
+  it("WF-10: week-flow arrangement scales questionBeat height to stacked row count (no overlap)", () => {
+    const tenRows = Array.from({ length: 10 }, (_, i) => ({
+      id: `r${i + 1}`,
+      a: "psp",
+      b: "tired",
+      delta: 1,
+    }));
+    const formulas = wfDoc([
+      wfQuestion("q1", "Gabriel", tenRows),
+      wfQuestion("q2", "Gabriel", [{ id: "r1", a: "psp", b: "mom", delta: 1 }]),
+    ]);
+    const map: FolioMapDocument = {
+      version: 1,
+      title: "Tall cards",
+      mode: "week_flow",
+      nodes: [
+        wfNode("b1", "questionBeat", { questionId: "q1" }),
+        wfNode("b2", "questionBeat", { questionId: "q2" }),
+      ],
+      edges: [],
+    };
+    const pos = computeWeekFlowArrangement(map, formulas, CAST);
+    // Both beats share the same (gab, rank 0) bucket; the 10-row card reserves
+    // header 104 + 10*52 = 624px + 28px gap before the next card starts.
+    expect(pos.b2!.y - pos.b1!.y).toBeGreaterThanOrEqual(104 + 10 * 52 + 28);
+
+    const collapsed: FolioMapDocument = {
+      ...map,
+      nodes: map.nodes.map((n) =>
+        n.id === "b1"
+          ? { ...n, data: { questionId: "q1", collapsed: true } }
+          : n
+      ),
+    };
+    const collapsedPos = computeWeekFlowArrangement(collapsed, formulas, CAST);
+    expect(pos.b2!.y - pos.b1!.y).toBeGreaterThan(
+      collapsedPos.b2!.y - collapsedPos.b1!.y
+    );
+  });
+
+  it("WF-11: dangling row:<deletedComboId> edges are pruned purely without mutating the input", () => {
+    const formulas = wfDoc([
+      wfQuestion("q1", "Gabriel", [{ id: "r1", a: "psp", b: "tired", delta: 1 }]),
+    ]);
+    const map: FolioMapDocument = {
+      version: 1,
+      title: "Prune",
+      mode: "week_flow",
+      nodes: [
+        wfNode("b1", "questionBeat", { questionId: "q1" }),
+        wfNode("done", "milestone", { label: "Week Done", gate: "week" }),
+      ],
+      edges: [
+        { id: "e_row_alive", source: "b1", target: "done", sourceHandle: "row:r1" },
+        { id: "e_row_dead", source: "b1", target: "done", sourceHandle: "row:r_deleted" },
+        { id: "e_out", source: "b1", target: "done", sourceHandle: "out" },
+      ],
+    };
+    const snapshot = JSON.stringify(map);
+    const pruned = pruneDanglingWeekFlowRowEdges(map, formulas);
+    expect(pruned.edges.map((e) => e.id)).toEqual(["e_row_alive", "e_out"]);
+    expect(JSON.stringify(map)).toBe(snapshot);
+    // Without a formulas document we cannot prove a row is gone: keep as-is.
+    expect(pruneDanglingWeekFlowRowEdges(map, null)).toBe(map);
   });
 
   it("WF-07: question-id rename cascade rewrites beats + combo outcomes only", () => {

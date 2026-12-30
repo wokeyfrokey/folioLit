@@ -191,22 +191,61 @@ test.describe("3-pill sidebar carousel + shared Cast modal + gallery domains", (
     await expect(page.getByTestId("mss-files-new-folder")).toBeVisible();
     await expect(page.getByTestId("mss-files-new-map")).toHaveCount(0);
 
-    // Maps domain: create a map projection card.
+    // Maps domain: the confirm-dropdown creates a Normal Story Map (agnostic)
+    // and immediately opens it; the Week Flow palette stays hidden.
     await page.getByTestId("mss-gallery-domain-maps").click();
     await expect(page.getByTestId("mss-files-new-map")).toBeVisible();
     await expect(page.getByTestId("mss-files-new-script")).toHaveCount(0);
     await page.getByTestId("mss-files-new-map").click();
     await page.getByTestId("mss-gallery-create-input").fill("Planning Map");
     await page.getByTestId("mss-gallery-create-save").click();
-    const mapCard = page
+    await expect(page.getByTestId("mss-gallery-map-create-menu")).toBeVisible();
+    await page.getByTestId("mss-gallery-map-create-normal").click();
+    await expect(page).toHaveURL(/#\/map$/);
+    await expect(page.getByTestId("mss-foliomap-canvas")).toHaveAttribute(
+      "data-map-mode",
+      "agnostic"
+    );
+    await expect(page.getByTestId("mss-map-week-palette")).toHaveCount(0);
+    await expect(page.getByText(/drag a script \/ folder/i)).toBeVisible();
+
+    // Create a Week Template the same way; it opens with the palette visible.
+    await openGallery(page);
+    await page.getByTestId("mss-gallery-domain-maps").click();
+    await page.getByTestId("mss-files-new-map").click();
+    await page.getByTestId("mss-gallery-create-input").fill("Week Plan");
+    await page.getByTestId("mss-gallery-create-input").press("Enter");
+    await expect(page.getByTestId("mss-gallery-map-create-menu")).toBeVisible();
+    await page.getByTestId("mss-gallery-map-create-week").click();
+    await expect(page.getByTestId("mss-foliomap-canvas")).toHaveAttribute(
+      "data-map-mode",
+      "week_flow"
+    );
+    await expect(page.getByTestId("mss-map-week-palette")).toBeVisible();
+    // Week Template is pre-seeded with the 5 starter anchors + starter wires.
+    await expect(page.getByTestId("mss-map-milestone-node")).toHaveCount(4);
+    await expect(page.getByTestId("mss-map-hub-node")).toHaveCount(1);
+    await expect(page.locator("path.mss-map-edge-path")).toHaveCount(4);
+
+    // Both projections appear as cards with clear mode badges and no sidecars.
+    await openGallery(page);
+    await page.getByTestId("mss-gallery-domain-maps").click();
+    const normalCard = page
       .getByTestId("mss-gallery-map-card")
       .filter({ hasText: "Planning Map" });
-    await expect(mapCard).toHaveCount(1);
-    await expect(mapCard.getByTestId("mss-gallery-map-mode")).toHaveText(
-      "Week Flow"
+    await expect(normalCard).toHaveCount(1);
+    await expect(normalCard.getByTestId("mss-gallery-map-mode")).toHaveText(
+      "Notes"
     );
-    await expect(mapCard.getByTestId("mss-gallery-map-count")).toContainText(
+    await expect(normalCard.getByTestId("mss-gallery-map-count")).toContainText(
       "0 nodes"
+    );
+    const weekCard = page
+      .getByTestId("mss-gallery-map-card")
+      .filter({ hasText: "Week Plan" });
+    await expect(weekCard).toHaveCount(1);
+    await expect(weekCard.getByTestId("mss-gallery-map-mode")).toHaveText(
+      "Week Flow"
     );
     await expect(page.getByText(/\.foliomap\b/)).toHaveCount(0);
 
@@ -289,6 +328,92 @@ test.describe("3-pill sidebar carousel + shared Cast modal + gallery domains", (
     expect(await noOverflow()).toBe(true);
     await page.getByTestId("mss-gallery-domain-thoughts").click();
     expect(await noOverflow()).toBe(true);
+
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test("CAR-05: sidebar + New Map requires confirm-dropdown choice, guards duplicates/empty, and opens the chosen mode", async ({
+    page,
+  }) => {
+    const { consoleErrors, pageErrors } = trackErrors(page);
+    await enterSandbox(page);
+    await page.getByTestId("mss-sidebar-pill-maps").click();
+    await page.getByTestId("mss-map-create").click();
+
+    const input = page.getByTestId("mss-map-name-input");
+    const confirm = page.getByTestId("mss-map-create-confirm");
+    await expect(input).toBeFocused();
+    await expect(confirm).toBeDisabled();
+
+    // Enter never silently creates: it opens + focuses the 2-option dropdown.
+    await input.fill("act-2");
+    await expect(confirm).toBeEnabled();
+    await input.press("Enter");
+    await expect(page.getByTestId("mss-map-create-menu")).toBeVisible();
+    await expect(page.getByTestId("mss-map-create-normal")).toBeFocused();
+    await expect(page.getByTestId("mss-map-create-normal")).toContainText(
+      "Pure planning notes & dialogue portals"
+    );
+    await expect(page.getByTestId("mss-map-create-week")).toContainText(
+      "Pre-seeded Week architecture (planning only)"
+    );
+
+    // ArrowDown moves to Week Template; Enter confirms and opens it.
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByTestId("mss-map-create-week")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/#\/map$/);
+    const canvas = page.getByTestId("mss-foliomap-canvas");
+    await expect(canvas).toHaveAttribute("data-map-mode", "week_flow");
+    await expect(page.getByTestId("mss-map-week-palette")).toBeVisible();
+    const paletteRadius = await page
+      .getByTestId("mss-map-week-palette")
+      .evaluate((el) => getComputedStyle(el).borderRadius);
+    expect(paletteRadius).toBe("14px");
+    const weekRow = page
+      .getByTestId("mss-map-row")
+      .filter({ hasText: "act-2" });
+    await expect(weekRow.getByTestId("mss-map-mode-badge")).toHaveText(
+      "Week Flow"
+    );
+
+    // Duplicate and blank names disable the confirm trigger with inline hint.
+    await page.getByTestId("mss-map-create").click();
+    await page.getByTestId("mss-map-name-input").fill("act-2");
+    await expect(page.getByTestId("mss-map-create-confirm")).toBeDisabled();
+    await expect(page.getByTestId("mss-map-create-error")).toContainText(
+      /already exists/i
+    );
+    await page.getByTestId("mss-map-name-input").fill("   ");
+    await expect(page.getByTestId("mss-map-create-confirm")).toBeDisabled();
+
+    // Escape closes the inline bar with no side effects.
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("mss-map-name-input")).toHaveCount(0);
+    await expect(page.getByTestId("mss-map-row")).toHaveCount(1);
+
+    // Outside click closes the inline bar without creating a map.
+    await page.getByTestId("mss-map-create").click();
+    await page.getByTestId("mss-map-name-input").fill("unsaved-map");
+    await page.mouse.click(900, 650);
+    await expect(page.getByTestId("mss-map-name-input")).toHaveCount(0);
+    await expect(page.getByTestId("mss-map-row")).toHaveCount(1);
+
+    // Normal Story Map creates with agnostic mode and hides Week Flow chrome.
+    await page.getByTestId("mss-map-create").click();
+    await page.getByTestId("mss-map-name-input").fill("normal-notes");
+    await page.getByTestId("mss-map-create-confirm").click();
+    await page.getByTestId("mss-map-create-normal").click();
+    await expect(canvas).toHaveAttribute("data-map-mode", "agnostic");
+    await expect(page.getByTestId("mss-map-week-palette")).toHaveCount(0);
+    await expect(page.getByText(/drag a script \/ folder/i)).toBeVisible();
+    await expect(
+      page
+        .getByTestId("mss-map-row")
+        .filter({ hasText: "normal-notes" })
+        .getByTestId("mss-map-mode-badge")
+    ).toHaveText("Notes");
 
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
