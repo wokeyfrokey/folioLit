@@ -10,6 +10,7 @@ export type StudioOverlayId =
   | "changes"
   | "branch"
   | "functions"
+  | "contents"
   | "bbcode"
   | "more"
   | "map-add"

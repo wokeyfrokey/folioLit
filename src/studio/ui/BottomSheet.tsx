@@ -65,7 +65,7 @@ export function BottomSheet({
     <div
       className={
         dockBetweenChrome
-          ? "fixed inset-x-0 top-12 bottom-[calc(56px+env(safe-area-inset-bottom,0px))] z-[60] flex flex-col justify-end"
+          ? "fixed inset-x-0 top-[92px] bottom-[calc(56px+env(safe-area-inset-bottom,0px))] z-[60] flex flex-col justify-end"
           : "fixed inset-0 z-[70] flex flex-col justify-end"
       }
       style={{

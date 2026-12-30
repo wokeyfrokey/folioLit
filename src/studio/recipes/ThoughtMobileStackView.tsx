@@ -11,7 +11,7 @@
  *   - Priority `↑ / ↓` steppers (`44×44px`) & delete button
  *   - Linked `.dialogue` pill + `+ Link .dialogue` / `Change` + `Open ↗` teleport
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowDown,
@@ -35,6 +35,7 @@ import {
   type ThoughtRecipeRow,
 } from "@core/thought-formulas";
 import type { CastSpeakerOption } from "./FormulaActionsContext";
+import { usePageViewportCache } from "../navigation/PageViewportContext";
 import { SlotPillPicker } from "./SlotPillPicker";
 
 export interface ThoughtMobileStackViewProps {
@@ -46,6 +47,10 @@ export interface ThoughtMobileStackViewProps {
   knownDialoguePaths: ReadonlySet<string>;
   lintByRowId: ReadonlyMap<string, FormulaLintDiagnostic[]>;
   lintByQuestionId: ReadonlyMap<string, FormulaLintDiagnostic[]>;
+  diagnosticsCount?: number;
+  hasLintErrors?: boolean;
+  onOpenLinter?: () => void;
+  onOpenTresPreview?: () => void;
   onUpdateQuestion: (patch: {
     question_id?: string;
     question_name?: string;
@@ -202,6 +207,10 @@ export function ThoughtMobileStackView({
   knownDialoguePaths,
   lintByRowId,
   lintByQuestionId,
+  diagnosticsCount = 0,
+  hasLintErrors = false,
+  onOpenLinter,
+  onOpenTresPreview,
   onUpdateQuestion,
   onAddMix,
   onUpdateMixSlot,
@@ -214,6 +223,19 @@ export function ThoughtMobileStackView({
   onClearMixDialogue,
   onOpenScript,
 }: ThoughtMobileStackViewProps) {
+  const { getScrollTop, setScrollTop } = usePageViewportCache();
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const scrollKey = `thoughts-stack:${question.question_id}`;
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const saved = getScrollTop(scrollKey);
+    if (saved > 0) {
+      el.scrollTop = saved;
+    }
+  }, [scrollKey, getScrollTop]);
+
   const [headerExpanded, setHeaderExpanded] = useState(true);
   const [idDraft, setIdDraft] = useState<string | null>(null);
 
@@ -250,7 +272,9 @@ export function ThoughtMobileStackView({
 
   return (
     <div
+      ref={scrollRef}
       data-testid="mss-mobile-recipe-stack"
+      onScroll={(e) => setScrollTop(scrollKey, e.currentTarget.scrollTop)}
       className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 pb-24 pt-2"
     >
       {/* Collapsible Question Header Card */}
@@ -428,15 +452,62 @@ export function ThoughtMobileStackView({
         )}
       </section>
 
-      {/* Top quick-add */}
-      <div className="flex items-center justify-between gap-2">
-        <span
-          className="text-xs font-semibold"
-          style={{ color: "var(--mss-ink-muted)" }}
-        >
-          {question.combinations.length}{" "}
-          {question.combinations.length === 1 ? "recipe" : "recipes"}
-        </span>
+      {/* Recipe section bar: count + Linter + .tres + Add Mix */}
+      <div
+        data-testid="mss-mobile-stack-recipe-bar"
+        className="flex flex-wrap items-center justify-between gap-2"
+      >
+        <div className="flex items-center gap-1.5">
+          <span
+            className="text-xs font-semibold"
+            style={{ color: "var(--mss-ink-muted)" }}
+          >
+            {question.combinations.length}{" "}
+            {question.combinations.length === 1 ? "recipe" : "recipes"}
+          </span>
+          {onOpenLinter && (
+            <button
+              type="button"
+              data-testid="mss-formula-mobile-linter-btn"
+              aria-label={`Formula linter (${diagnosticsCount} issues)`}
+              onClick={onOpenLinter}
+              className="mss-pill inline-flex min-h-[34px] items-center gap-1 border px-2 text-[11px] font-semibold"
+              style={{
+                borderColor: hasLintErrors
+                  ? "#e11d48"
+                  : diagnosticsCount > 0
+                    ? "#d97706"
+                    : "var(--mss-border)",
+                color: hasLintErrors
+                  ? "#e11d48"
+                  : diagnosticsCount > 0
+                    ? "#d97706"
+                    : "var(--mss-ink-muted)",
+                background: "var(--mss-card-bg)",
+              }}
+            >
+              <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+              <span>{diagnosticsCount}</span>
+            </button>
+          )}
+          {onOpenTresPreview && (
+            <button
+              type="button"
+              data-testid="mss-formula-tres-preview-btn"
+              aria-label=".tres Preview and Settings"
+              onClick={onOpenTresPreview}
+              className="mss-pill inline-flex min-h-[34px] items-center gap-1 border px-2 text-[11px] font-semibold"
+              style={{
+                borderColor: "var(--mss-border)",
+                color: "var(--mss-ink)",
+                background: "var(--mss-card-bg)",
+              }}
+            >
+              <FileCode2 className="h-3 w-3" aria-hidden="true" />
+              <span>.tres</span>
+            </button>
+          )}
+        </div>
         <button
           type="button"
           data-testid="mss-mobile-stack-add-mix"

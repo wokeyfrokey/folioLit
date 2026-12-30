@@ -68,6 +68,7 @@ import {
 } from "../ui/motion-tokens";
 import { useViewportMode } from "../hooks/useViewportMode";
 import { useStudioOverlay } from "../hooks/useStudioOverlay";
+import { usePageViewportCache } from "../navigation/PageViewportContext";
 import { BottomSheet } from "../ui/BottomSheet";
 
 export interface WhiteboardCanvasProps {
@@ -312,8 +313,10 @@ function WhiteboardCanvasInner({
   arrivalBeat,
   teleportRequest,
 }: WhiteboardCanvasProps) {
-  const { screenToFlowPosition, zoomTo, getZoom, setCenter, setViewport } =
+  const { screenToFlowPosition, zoomTo, getZoom, setCenter, setViewport, getViewport } =
     useReactFlow();
+  const pageViewportCache = usePageViewportCache();
+  const [dockMoreOpen, setDockMoreOpen] = useState(false);
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const flashTimer = useRef<number | null>(null);
   const flashRaf = useRef<number | null>(null);
@@ -454,6 +457,9 @@ function WhiteboardCanvasInner({
   // #13 Focus / Zen mode: hides canvas-overlay chrome ONLY. Strictly ephemeral
   // React state — never persisted, never touches the AST or `.dialogue` bytes.
   const [zenMode, setZenMode] = useState(false);
+  useEffect(() => {
+    if (zenMode || activeOverlay !== "none") setDockMoreOpen(false);
+  }, [zenMode, activeOverlay]);
   useEffect(() => {
     const host = canvasHostRef.current;
     if (!host) {
@@ -817,6 +823,14 @@ function WhiteboardCanvasInner({
       lastFramedFileIdRef.current === null ||
       lastFramedFileIdRef.current === fileId;
     lastFramedFileIdRef.current = fileId;
+    const savedVp = fileId ? pageViewportCache.getViewport(`script:${fileId}`) : null;
+    if (isInitialOrSame && savedVp) {
+      void setViewport(savedVp, { duration: 0 });
+      const frame = requestAnimationFrame(() => {
+        void setViewport(savedVp, { duration: 0 });
+      });
+      return () => cancelAnimationFrame(frame);
+    }
     if (isInitialOrSame) {
       frameGraph(0);
       // Ensure framing also catches any late layout resize on first paint.
@@ -831,6 +845,15 @@ function WhiteboardCanvasInner({
     // Only on file switches: beat-level edits relayout in place.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fileId, frameGraph]);
+
+  useEffect(() => {
+    const key = fileId ? `script:${fileId}` : null;
+    return () => {
+      if (key) {
+        pageViewportCache.setViewport(key, getViewport());
+      }
+    };
+  }, [fileId, pageViewportCache, getViewport]);
 
   useEffect(
     () => () => {
@@ -2544,7 +2567,7 @@ function WhiteboardCanvasInner({
         to a chip so it never sits on top of the dialogue cards.
       */}
       <AnimatePresence initial={false} mode="wait">
-        {zenMode ? null : railNarrow && !railForced ? (
+        {zenMode || isMobile ? null : railNarrow && !railForced ? (
           <m.button
             key="rail-collapsed"
             type="button"
@@ -2632,6 +2655,27 @@ function WhiteboardCanvasInner({
         </BottomSheet>
       )}
 
+      {isMobile && activeOverlay === "contents" && (
+        <BottomSheet
+          ariaLabel="Table of Contents"
+          testId="mss-contents-sheet"
+          dockBetweenChrome
+          onClose={() => closeOverlay("contents")}
+        >
+          <div className="p-3">
+            <TableOfContentsPanel
+              sections={tocSections}
+              activeNodeId={activeNodeId}
+              isSectionExpanded={(sectionUid) => !collapsedSections.has(sectionUid)}
+              onSelect={(target) => {
+                handleTocSelect(target);
+                closeOverlay("contents");
+              }}
+            />
+          </div>
+        </BottomSheet>
+      )}
+
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -2664,6 +2708,9 @@ function WhiteboardCanvasInner({
         onMoveStart={() => setGestureActive(true)}
         onMoveEnd={() => {
           setGestureActive(false);
+          if (fileId) {
+            pageViewportCache.setViewport(`script:${fileId}`, getViewport());
+          }
           // Keeps the outline honest when the writer pans or picks a card.
           syncActiveFromCamera();
         }}
@@ -2789,173 +2836,377 @@ function WhiteboardCanvasInner({
         {!zenMode && (
           <m.div
             key="canvas-dock"
+            data-testid="mss-canvas-dock"
             initial={{ y: 36, x: "-50%", opacity: 0 }}
             animate={{ y: 0, x: "-50%", opacity: 1 }}
             exit={{ y: 36, x: "-50%", opacity: 0 }}
             transition={{ duration: 0.22, ease: EASE_OUT_EXPO }}
-            className="mss-frosted mss-pill absolute bottom-4 left-1/2 z-20 flex max-w-[calc(100%-2rem)] items-center gap-1.5 overflow-x-auto border px-3 py-1.5 shadow-lg whitespace-nowrap"
+            className={
+              isMobile
+                ? "mss-frosted mss-pill absolute bottom-3 left-1/2 z-20 flex max-w-[calc(100%-1rem)] items-center gap-1 overflow-visible border px-1.5 py-1 shadow-lg whitespace-nowrap"
+                : "mss-frosted mss-pill absolute bottom-4 left-1/2 z-20 flex max-w-[calc(100%-2rem)] items-center gap-1.5 overflow-x-auto border px-3 py-1.5 shadow-lg whitespace-nowrap"
+            }
             style={{
               borderColor: "var(--mss-border)",
               color: "var(--mss-ink)",
             }}
           >
-        <m.button
-          type="button"
-          aria-label="Select tool"
-          data-testid="mss-tool-select"
-          title="Click or press V again to cycle Box / Lasso"
-          onClick={handleSelectToolClick}
-          whileHover={HOVER_LIFT}
-          whileTap={TAP_DETENT}
-          transition={SPRING_TACTILE}
-          className="mss-pill inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium"
-          style={
-            toolMode === "select"
-              ? { background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }
-              : undefined
-          }
-        >
-          {selectionMode === "box" ? (
-            <svg
-              width="12"
-              height="12"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              strokeDasharray="3 2"
-              aria-hidden="true"
-            >
-              <rect x="2.5" y="2.5" width="11" height="11" rx="1.5" />
-            </svg>
-          ) : (
-            <svg
-              width="12"
-              height="12"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              aria-hidden="true"
-            >
-              <path d="M8 2.5C4.5 2.5 2 4.7 2 7.5c0 2.5 2.1 4.5 5 4.5 1.8 0 3.2-.7 4.2-1.8 1.5-1.6 1.5-4.3-.3-6C9.9 3.1 8.9 2.5 8 2.5Z" />
-              <circle cx="9.5" cy="12.5" r="1.4" />
-            </svg>
-          )}
-          <span>
-            {isTouchMode
-              ? selectionMode === "box"
-                ? "Select · Box"
-                : "Select · Lasso"
-              : selectionMode === "box"
-                ? "Select · Box (V)"
-                : "Select · Lasso (V)"}
-          </span>
-          <span className="inline-flex items-center gap-0.5" aria-hidden="true">
-            <span
-              className={`h-1.5 w-1.5 rounded-full transition-opacity ${
-                selectionMode === "box" ? "bg-current opacity-100" : "bg-current opacity-35"
-              }`}
-            />
-            <span
-              className={`h-1.5 w-1.5 rounded-full transition-opacity ${
-                selectionMode === "lasso" ? "bg-current opacity-100" : "bg-current opacity-35"
-              }`}
-            />
-          </span>
-        </m.button>
-        <m.button
-          type="button"
-          aria-label="Pan tool"
-          data-testid="mss-tool-pan"
-          onClick={() => setToolMode("pan")}
-          whileHover={HOVER_LIFT}
-          whileTap={TAP_DETENT}
-          transition={SPRING_TACTILE}
-          className="mss-pill px-2.5 py-1 text-xs font-medium"
-          style={
-            toolMode === "pan"
-              ? { background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }
-              : undefined
-          }
-        >
-          {isTouchMode ? "Pan / Edit" : "Pan (H)"}
-        </m.button>
-        <m.button
-          type="button"
-          aria-label="Fit dialogue tree to view"
-          onClick={handleFit}
-          whileHover={HOVER_LIFT}
-          whileTap={TAP_DETENT}
-          transition={SPRING_TACTILE}
-          className="mss-pill px-2.5 py-1 text-xs font-medium"
-        >
-          ⤢ Fit View
-        </m.button>
-        <m.button
-          type="button"
-          aria-label="Rearranger: auto-arrange graph with Sugiyama layered layout"
-          title="Rearranger — Auto-arrange graph (Sugiyama + Port Constraints)"
-          data-testid="mss-rearranger"
-          disabled={rearranging}
-          onClick={() => void handleRearrange()}
-          whileHover={rearranging ? undefined : HOVER_LIFT}
-          whileTap={rearranging ? undefined : TAP_DETENT}
-          transition={SPRING_TACTILE}
-          className="mss-pill px-2.5 py-1 text-xs font-medium"
-          style={rearranging ? { opacity: 0.55, cursor: "progress" } : undefined}
-        >
-          {rearranging ? "✦ Rearranging…" : "✦ Rearranger"}
-        </m.button>
-        <m.button
-          type="button"
-          aria-label="Expand all sections"
-          onClick={() => setCollapsedSections(new Set())}
-          whileHover={HOVER_LIFT}
-          whileTap={TAP_DETENT}
-          transition={SPRING_TACTILE}
-          className="mss-pill px-2.5 py-1 text-xs font-medium"
-        >
-          ⤵ Expand All
-        </m.button>
-        <m.button
-          type="button"
-          aria-label="Add sticky note"
-          onClick={handleAddSticky}
-          whileHover={HOVER_LIFT}
-          whileTap={TAP_DETENT}
-          transition={SPRING_TACTILE}
-          className="mss-pill px-2.5 py-1 text-xs font-medium"
-        >
-          📝 Sticky Note
-        </m.button>
-        <m.button
-          type="button"
-          onClick={onTestStoryLogic}
-          whileHover={HOVER_LIFT}
-          whileTap={TAP_DETENT}
-          transition={SPRING_TACTILE}
-          className="mss-pill px-3 py-1 text-xs font-semibold"
-          style={{
-            background: "var(--mss-pill-pos-bg)",
-            color: "var(--mss-pill-pos-ink)",
-          }}
-        >
-          ▶ Test Story Logic
-        </m.button>
-        <m.button
-          type="button"
-          aria-label="Focus mode: hide canvas UI"
-          title="Focus Mode — Hide canvas UI (Ctrl+\)"
-          data-testid="mss-zen-toggle"
-          onClick={() => setZenMode(true)}
-          whileHover={HOVER_LIFT}
-          whileTap={TAP_DETENT}
-          transition={SPRING_TACTILE}
-          className="mss-pill px-2.5 py-1 text-xs font-medium"
-        >
-          ◎ Focus
-        </m.button>
+            {isMobile ? (
+              <>
+                <m.button
+                  type="button"
+                  aria-label="Pan tool"
+                  data-testid="mss-tool-pan"
+                  onClick={() => {
+                    setToolMode("pan");
+                    setDockMoreOpen(false);
+                  }}
+                  whileTap={TAP_DETENT}
+                  transition={SPRING_TACTILE}
+                  className="mss-pill inline-flex shrink-0 items-center px-2 py-1 text-[11px] font-medium"
+                  style={
+                    toolMode === "pan"
+                      ? { background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }
+                      : undefined
+                  }
+                >
+                  Pan / Edit
+                </m.button>
+                <m.button
+                  type="button"
+                  aria-label="Select tool"
+                  data-testid="mss-tool-select"
+                  title="Click or press V again to cycle Box / Lasso"
+                  onClick={() => {
+                    handleSelectToolClick();
+                    setDockMoreOpen(false);
+                  }}
+                  whileTap={TAP_DETENT}
+                  transition={SPRING_TACTILE}
+                  className="mss-pill inline-flex shrink-0 items-center gap-1 px-2 py-1 text-[11px] font-medium"
+                  style={
+                    toolMode === "select"
+                      ? { background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }
+                      : undefined
+                  }
+                >
+                  {selectionMode === "box" ? (
+                    <svg
+                      width="12"
+                      height="12"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeDasharray="3 2"
+                      aria-hidden="true"
+                    >
+                      <rect x="2.5" y="2.5" width="11" height="11" rx="1.5" />
+                    </svg>
+                  ) : (
+                    <svg
+                      width="12"
+                      height="12"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      aria-hidden="true"
+                    >
+                      <path d="M8 2.5C4.5 2.5 2 4.7 2 7.5c0 2.5 2.1 4.5 5 4.5 1.8 0 3.2-.7 4.2-1.8 1.5-1.6 1.5-4.3-.3-6C9.9 3.1 8.9 2.5 8 2.5Z" />
+                      <circle cx="9.5" cy="12.5" r="1.4" />
+                    </svg>
+                  )}
+                  <span>Select</span>
+                </m.button>
+                <m.button
+                  type="button"
+                  aria-label="Fit dialogue tree to view"
+                  onClick={() => {
+                    handleFit();
+                    setDockMoreOpen(false);
+                  }}
+                  whileTap={TAP_DETENT}
+                  transition={SPRING_TACTILE}
+                  className="mss-pill inline-flex shrink-0 items-center px-2 py-1 text-[11px] font-medium"
+                >
+                  ⤢ Fit
+                </m.button>
+                <m.button
+                  type="button"
+                  aria-label="Rearranger: auto-arrange graph with Sugiyama layered layout"
+                  title="Rearranger — Auto-arrange graph (Sugiyama + Port Constraints)"
+                  data-testid="mss-rearranger"
+                  disabled={rearranging}
+                  onClick={() => {
+                    setDockMoreOpen(false);
+                    void handleRearrange();
+                  }}
+                  whileTap={rearranging ? undefined : TAP_DETENT}
+                  transition={SPRING_TACTILE}
+                  className="mss-pill inline-flex shrink-0 items-center px-2 py-1 text-[11px] font-medium"
+                  style={rearranging ? { opacity: 0.55, cursor: "progress" } : undefined}
+                >
+                  {rearranging ? "✦ …" : "✦ Arrange"}
+                </m.button>
+                <div className="relative shrink-0">
+                  <m.button
+                    type="button"
+                    data-testid="mss-canvas-dock-more"
+                    aria-label="More canvas tools"
+                    aria-expanded={dockMoreOpen}
+                    onClick={() => setDockMoreOpen((v) => !v)}
+                    whileTap={TAP_DETENT}
+                    transition={SPRING_TACTILE}
+                    className="mss-pill inline-flex min-w-[30px] items-center justify-center px-2 py-1 text-xs font-semibold"
+                    style={
+                      dockMoreOpen
+                        ? { background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }
+                        : undefined
+                    }
+                  >
+                    ⋯
+                  </m.button>
+                  {dockMoreOpen && (
+                    <div
+                      data-testid="mss-canvas-dock-more-menu"
+                      className="mss-frosted absolute bottom-full right-0 mb-2 flex w-44 flex-col gap-1 rounded-xl border p-1.5 shadow-xl"
+                      style={{
+                        borderColor: "var(--mss-border)",
+                        background: "var(--mss-card-bg)",
+                        color: "var(--mss-ink)",
+                      }}
+                    >
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectionMode("box");
+                            setToolMode("select");
+                            setDockMoreOpen(false);
+                          }}
+                          className="mss-pill flex-1 px-2 py-1.5 text-[11px] font-semibold"
+                          style={
+                            toolMode === "select" && selectionMode === "box"
+                              ? { background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }
+                              : { color: "var(--mss-ink-muted)" }
+                          }
+                        >
+                          Box
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectionMode("lasso");
+                            setToolMode("select");
+                            setDockMoreOpen(false);
+                          }}
+                          className="mss-pill flex-1 px-2 py-1.5 text-[11px] font-semibold"
+                          style={
+                            toolMode === "select" && selectionMode === "lasso"
+                              ? { background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }
+                              : { color: "var(--mss-ink-muted)" }
+                          }
+                        >
+                          Lasso
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCollapsedSections(new Set());
+                          setDockMoreOpen(false);
+                        }}
+                        className="rounded-lg px-2.5 py-1.5 text-left text-xs font-medium hover:opacity-85"
+                      >
+                        ⤵ Expand All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleAddSticky();
+                          setDockMoreOpen(false);
+                        }}
+                        className="rounded-lg px-2.5 py-1.5 text-left text-xs font-medium hover:opacity-85"
+                      >
+                        📝 Sticky Note
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="mss-zen-toggle"
+                        onClick={() => {
+                          setDockMoreOpen(false);
+                          setZenMode(true);
+                        }}
+                        className="rounded-lg px-2.5 py-1.5 text-left text-xs font-medium hover:opacity-85"
+                      >
+                        ◎ Focus Mode
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                <m.button
+                  type="button"
+                  aria-label="Select tool"
+                  data-testid="mss-tool-select"
+                  title="Click or press V again to cycle Box / Lasso"
+                  onClick={handleSelectToolClick}
+                  whileHover={HOVER_LIFT}
+                  whileTap={TAP_DETENT}
+                  transition={SPRING_TACTILE}
+                  className="mss-pill inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium"
+                  style={
+                    toolMode === "select"
+                      ? { background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }
+                      : undefined
+                  }
+                >
+                  {selectionMode === "box" ? (
+                    <svg
+                      width="12"
+                      height="12"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeDasharray="3 2"
+                      aria-hidden="true"
+                    >
+                      <rect x="2.5" y="2.5" width="11" height="11" rx="1.5" />
+                    </svg>
+                  ) : (
+                    <svg
+                      width="12"
+                      height="12"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      aria-hidden="true"
+                    >
+                      <path d="M8 2.5C4.5 2.5 2 4.7 2 7.5c0 2.5 2.1 4.5 5 4.5 1.8 0 3.2-.7 4.2-1.8 1.5-1.6 1.5-4.3-.3-6C9.9 3.1 8.9 2.5 8 2.5Z" />
+                      <circle cx="9.5" cy="12.5" r="1.4" />
+                    </svg>
+                  )}
+                  <span>
+                    {isTouchMode
+                      ? selectionMode === "box"
+                        ? "Select · Box"
+                        : "Select · Lasso"
+                      : selectionMode === "box"
+                        ? "Select · Box (V)"
+                        : "Select · Lasso (V)"}
+                  </span>
+                  <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full transition-opacity ${
+                        selectionMode === "box" ? "bg-current opacity-100" : "bg-current opacity-35"
+                      }`}
+                    />
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full transition-opacity ${
+                        selectionMode === "lasso" ? "bg-current opacity-100" : "bg-current opacity-35"
+                      }`}
+                    />
+                  </span>
+                </m.button>
+                <m.button
+                  type="button"
+                  aria-label="Pan tool"
+                  data-testid="mss-tool-pan"
+                  onClick={() => setToolMode("pan")}
+                  whileHover={HOVER_LIFT}
+                  whileTap={TAP_DETENT}
+                  transition={SPRING_TACTILE}
+                  className="mss-pill px-2.5 py-1 text-xs font-medium"
+                  style={
+                    toolMode === "pan"
+                      ? { background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }
+                      : undefined
+                  }
+                >
+                  {isTouchMode ? "Pan / Edit" : "Pan (H)"}
+                </m.button>
+                <m.button
+                  type="button"
+                  aria-label="Fit dialogue tree to view"
+                  onClick={handleFit}
+                  whileHover={HOVER_LIFT}
+                  whileTap={TAP_DETENT}
+                  transition={SPRING_TACTILE}
+                  className="mss-pill px-2.5 py-1 text-xs font-medium"
+                >
+                  ⤢ Fit View
+                </m.button>
+                <m.button
+                  type="button"
+                  aria-label="Rearranger: auto-arrange graph with Sugiyama layered layout"
+                  title="Rearranger — Auto-arrange graph (Sugiyama + Port Constraints)"
+                  data-testid="mss-rearranger"
+                  disabled={rearranging}
+                  onClick={() => void handleRearrange()}
+                  whileHover={rearranging ? undefined : HOVER_LIFT}
+                  whileTap={rearranging ? undefined : TAP_DETENT}
+                  transition={SPRING_TACTILE}
+                  className="mss-pill px-2.5 py-1 text-xs font-medium"
+                  style={rearranging ? { opacity: 0.55, cursor: "progress" } : undefined}
+                >
+                  {rearranging ? "✦ Rearranging…" : "✦ Rearranger"}
+                </m.button>
+                <m.button
+                  type="button"
+                  aria-label="Expand all sections"
+                  onClick={() => setCollapsedSections(new Set())}
+                  whileHover={HOVER_LIFT}
+                  whileTap={TAP_DETENT}
+                  transition={SPRING_TACTILE}
+                  className="mss-pill px-2.5 py-1 text-xs font-medium"
+                >
+                  ⤵ Expand All
+                </m.button>
+                <m.button
+                  type="button"
+                  aria-label="Add sticky note"
+                  onClick={handleAddSticky}
+                  whileHover={HOVER_LIFT}
+                  whileTap={TAP_DETENT}
+                  transition={SPRING_TACTILE}
+                  className="mss-pill px-2.5 py-1 text-xs font-medium"
+                >
+                  📝 Sticky Note
+                </m.button>
+                <m.button
+                  type="button"
+                  onClick={onTestStoryLogic}
+                  whileHover={HOVER_LIFT}
+                  whileTap={TAP_DETENT}
+                  transition={SPRING_TACTILE}
+                  className="mss-pill px-3 py-1 text-xs font-semibold"
+                  style={{
+                    background: "var(--mss-pill-pos-bg)",
+                    color: "var(--mss-pill-pos-ink)",
+                  }}
+                >
+                  ▶ Test Story Logic
+                </m.button>
+                <m.button
+                  type="button"
+                  aria-label="Focus mode: hide canvas UI"
+                  title="Focus Mode — Hide canvas UI (Ctrl+\)"
+                  data-testid="mss-zen-toggle"
+                  onClick={() => setZenMode(true)}
+                  whileHover={HOVER_LIFT}
+                  whileTap={TAP_DETENT}
+                  transition={SPRING_TACTILE}
+                  className="mss-pill px-2.5 py-1 text-xs font-medium"
+                >
+                  ◎ Focus
+                </m.button>
+              </>
+            )}
           </m.div>
         )}
       </AnimatePresence>

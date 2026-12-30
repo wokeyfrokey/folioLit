@@ -6,7 +6,7 @@ import { BranchMenu } from "./BranchMenu";
 import { ChangesPopover, type TeleportTarget } from "./ChangesPopover";
 import type { WorkspaceChangesIndex } from "../utils/workspace-changes";
 import type { BranchInfo } from "@core/ports/repository-driver.port";
-import { TAP_DETENT, SPRING_TACTILE } from "../ui/motion-tokens";
+import { TAP_DETENT, SPRING_TACTILE, prefersReducedMotion } from "../ui/motion-tokens";
 import { useViewportMode } from "../hooks/useViewportMode";
 import { useStudioOverlay } from "../hooks/useStudioOverlay";
 import { BottomSheet } from "../ui/BottomSheet";
@@ -474,59 +474,67 @@ export function TopBar({
           )}
         </button>
 
-        {/* Sync dot + count → Changes Bottom Sheet */}
-        <m.button
-          type="button"
-          data-testid="mss-changes-pill"
-          aria-expanded={changesOpen}
-          aria-haspopup="dialog"
-          aria-label={syncStatusHint}
-          onClick={() => setChangesOpen(!changesOpen)}
-          whileTap={TAP_DETENT}
-          transition={SPRING_TACTILE}
-          className="mss-pill relative flex h-10 min-w-[40px] shrink-0 items-center justify-center gap-1 border px-2 text-xs font-semibold"
+        {/* Unified Sync Split-Pill: [● N | ↑ Push] */}
+        <div
+          data-testid="mss-mobile-sync-split"
+          className="mss-pill flex h-10 shrink-0 items-stretch overflow-hidden border shadow-sm"
           style={{
             borderColor:
               editedCount > 0 || remoteAhead ? "var(--mss-cta)" : "var(--mss-border)",
             background: "var(--mss-card-bg)",
-            color: "var(--mss-ink)",
           }}
         >
+          <m.button
+            type="button"
+            data-testid="mss-changes-pill"
+            aria-expanded={changesOpen}
+            aria-haspopup="dialog"
+            aria-label={syncStatusHint}
+            onClick={() => setChangesOpen(!changesOpen)}
+            whileTap={TAP_DETENT}
+            transition={SPRING_TACTILE}
+            className="flex min-h-[40px] min-w-[40px] items-center justify-center gap-1 px-2 text-xs font-semibold"
+            style={{ color: "var(--mss-ink)" }}
+          >
+            <span
+              aria-hidden
+              className="inline-block h-2.5 w-2.5 rounded-full"
+              style={{
+                background:
+                  editedCount > 0
+                    ? "var(--mss-cta)"
+                    : remoteAhead
+                      ? "#d97706"
+                      : "#10b981",
+              }}
+            />
+            {editedCount > 0 && <span className="tabular-nums">{editedCount}</span>}
+          </m.button>
           <span
             aria-hidden
-            className="inline-block h-2.5 w-2.5 rounded-full"
-            style={{
-              background:
-                editedCount > 0
-                  ? "var(--mss-cta)"
-                  : remoteAhead
-                    ? "#d97706"
-                    : "#10b981",
-            }}
+            className="w-px shrink-0 self-stretch"
+            style={{ background: "var(--mss-border)" }}
           />
-          {editedCount > 0 && <span className="tabular-nums">{editedCount}</span>}
-        </m.button>
-
-        {/* Compact Push trigger */}
-        <m.button
-          type="button"
-          onClick={onPublishClick}
-          data-testid="mss-publish-button"
-          aria-label={
-            isSandbox
-              ? `Push ${editedCount} file(s) to ${branch} (disabled in Sandbox)`
-              : `Push ${editedCount} file(s) to ${branch} on GitHub`
-          }
-          whileTap={TAP_DETENT}
-          transition={SPRING_TACTILE}
-          className="mss-pill inline-flex h-10 shrink-0 items-center gap-1 px-2.5 text-xs font-semibold shadow-sm"
-          style={{
-            background: "var(--mss-cta)",
-            color: "var(--mss-cta-ink)",
-          }}
-        >
-          ↑ Push
-        </m.button>
+          <m.button
+            type="button"
+            onClick={onPublishClick}
+            data-testid="mss-publish-button"
+            aria-label={
+              isSandbox
+                ? `Push ${editedCount} file(s) to ${branch} (disabled in Sandbox)`
+                : `Push ${editedCount} file(s) to ${branch} on GitHub`
+            }
+            whileTap={TAP_DETENT}
+            transition={SPRING_TACTILE}
+            className="inline-flex min-h-[40px] min-w-[40px] items-center gap-1 px-2.5 text-xs font-semibold"
+            style={{
+              background: "var(--mss-cta)",
+              color: "var(--mss-cta-ink)",
+            }}
+          >
+            ↑ Push
+          </m.button>
+        </div>
 
         {/* Overflow menu trigger */}
         <button
@@ -1058,25 +1066,40 @@ export function TopBar({
         className={`mss-pill flex ${CTRL_H} shrink-0 items-center border p-0.5 text-xs`}
         style={{ borderColor: "var(--mss-border)" }}
       >
-        {(["script", "map", "thoughts"] as const).map((ws) => (
-          <m.button
-            key={ws}
-            type="button"
-            data-testid={`mss-workspace-${ws}`}
-            aria-pressed={activeWorkspace === ws}
-            onClick={() => handleWorkspaceClick(ws)}
-            whileTap={TAP_DETENT}
-            transition={SPRING_TACTILE}
-            className="mss-pill h-full whitespace-nowrap px-2.5 text-xs font-medium capitalize"
-            style={
-              activeWorkspace === ws
-                ? { background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }
-                : { color: "var(--mss-ink-muted)" }
-            }
-          >
-            {ws}
-          </m.button>
-        ))}
+        {(["script", "map", "thoughts"] as const).map((ws) => {
+          const active = activeWorkspace === ws;
+          const reduced = prefersReducedMotion();
+          return (
+            <m.button
+              key={ws}
+              type="button"
+              data-testid={`mss-workspace-${ws}`}
+              aria-pressed={active}
+              onClick={() => handleWorkspaceClick(ws)}
+              whileTap={TAP_DETENT}
+              transition={SPRING_TACTILE}
+              className="mss-pill relative h-full whitespace-nowrap px-2.5 text-xs font-medium capitalize"
+              style={{
+                color: active ? "var(--mss-cta-ink)" : "var(--mss-ink-muted)",
+              }}
+            >
+              {active && (
+                <m.span
+                  layoutId={reduced ? undefined : "mss-desktop-workspace-pill"}
+                  transition={
+                    reduced
+                      ? { duration: 0 }
+                      : { type: "spring", stiffness: 440, damping: 36 }
+                  }
+                  aria-hidden="true"
+                  className="mss-pill pointer-events-none absolute inset-0"
+                  style={{ background: "var(--mss-cta)" }}
+                />
+              )}
+              <span className="relative z-10">{ws}</span>
+            </m.button>
+          );
+        })}
       </div>
 
       {/* ══ Cluster 4 — Utility (Theme/Accent on Desktop + Overflow ⋯) ══ */}

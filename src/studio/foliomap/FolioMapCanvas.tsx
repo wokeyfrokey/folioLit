@@ -35,6 +35,7 @@ import {
   Copy,
   Hand,
   Lasso,
+  MoreHorizontal,
   MousePointer2,
   Redo2,
   Scissors,
@@ -71,6 +72,7 @@ import type { ThoughtFormulasDocument } from "@core/thought-formulas";
 import { isEditableTarget } from "../utils/is-editable-target";
 import { useViewportMode } from "../hooks/useViewportMode";
 import { useStudioOverlay } from "../hooks/useStudioOverlay";
+import { usePageViewportCache } from "../navigation/PageViewportContext";
 import { BottomSheet } from "../ui/BottomSheet";
 import { LassoSelectionOverlay } from "../whiteboard/LassoSelectionOverlay";
 import { findNodesInLasso, type Point2D } from "../whiteboard/lasso-geometry";
@@ -432,11 +434,30 @@ function FolioMapCanvasInner({
   canRedo = false,
 }: FolioMapCanvasProps) {
   const mode: FolioMapMode = doc.mode ?? "agnostic";
-  const { screenToFlowPosition, flowToScreenPosition, fitView, getNodes } =
+  const { screenToFlowPosition, flowToScreenPosition, fitView, getNodes, getViewport, setViewport } =
     useReactFlow();
   const { isMobile, isTouchDevice: isTouch } = useViewportMode();
-  const { activeOverlay, closeOverlay } = useStudioOverlay();
+  const { activeOverlay, closeOverlay, toggleOverlay } = useStudioOverlay();
+  const pageViewportCache = usePageViewportCache();
   const defaultToolMode: MapToolMode = isTouch ? "pan" : "select";
+  const initialSavedViewport = useRef(pageViewportCache.getViewport(`map:${mapPath}`));
+
+  useEffect(() => {
+    const key = `map:${mapPath}`;
+    const saved = pageViewportCache.getViewport(key);
+    if (saved) {
+      const raf = requestAnimationFrame(() => {
+        void setViewport(saved, { duration: 0 });
+      });
+      return () => {
+        cancelAnimationFrame(raf);
+        pageViewportCache.setViewport(key, getViewport());
+      };
+    }
+    return () => {
+      pageViewportCache.setViewport(key, getViewport());
+    };
+  }, [mapPath, pageViewportCache, setViewport, getViewport]);
 
   const [toolMode, setToolMode] = useState<MapToolMode>(defaultToolMode);
   const [portalSearch, setPortalSearch] = useState("");
@@ -1608,7 +1629,10 @@ function FolioMapCanvasInner({
           onNodesDelete={onNodesDelete}
           onEdgesDelete={onEdgesDelete}
           onMoveStart={() => setGestureActive(true)}
-          onMoveEnd={() => setGestureActive(false)}
+          onMoveEnd={() => {
+            setGestureActive(false);
+            pageViewportCache.setViewport(`map:${mapPath}`, getViewport());
+          }}
           onEdgeClick={(_, edge) => {
             if (toolMode === "cut" && !justSlicedRef.current) {
               onCutEdge(edge.id);
@@ -1643,7 +1667,7 @@ function FolioMapCanvasInner({
           edgesFocusable
           snapToGrid
           snapGrid={[GRID, GRID]}
-          fitView
+          fitView={!initialSavedViewport.current}
           fitViewOptions={{ padding: 0.25 }}
           minZoom={0.2}
           maxZoom={2}
@@ -1741,7 +1765,7 @@ function FolioMapCanvasInner({
         {/* Top-left floating bar: title, add-note, drop hint. */}
         <div
           data-testid="mss-map-top-bar"
-          className="mss-pill absolute left-3 top-3 z-20 flex max-w-[calc(100%-7.25rem)] sm:max-w-[calc(100%-1.5rem)] items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs shadow-sm"
+          className="mss-pill absolute left-3 top-3 z-20 flex max-w-[calc(100%-1.5rem)] items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs shadow-sm"
           style={{
             borderColor: "var(--mss-border)",
             background: "var(--mss-card-bg)",
@@ -1967,6 +1991,80 @@ function FolioMapCanvasInner({
         )}
 
         {/* Bottom-center consolidated Story Map editing toolbar */}
+        {isMobile ? (
+          <div
+            data-testid="mss-map-toolbar"
+            role="toolbar"
+            aria-label="Story map editing tools"
+            className="mss-frosted mss-pill absolute bottom-3 left-1/2 z-20 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-1 border px-2 py-1 text-xs shadow-lg whitespace-nowrap"
+            style={{
+              borderColor: "var(--mss-border)",
+              background: "var(--mss-card-bg)",
+              color: "var(--mss-ink)",
+            }}
+          >
+            <button
+              type="button"
+              data-testid="mss-map-tool-pan"
+              aria-label="Pan tool"
+              aria-pressed={toolMode === "pan"}
+              onClick={() => setToolMode("pan")}
+              className="mss-pill inline-flex min-h-[36px] shrink-0 items-center gap-1 px-2.5 py-1 font-medium"
+              style={modeBtnStyle(toolMode === "pan")}
+            >
+              <Hand className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Pan</span>
+            </button>
+            <button
+              type="button"
+              data-testid="mss-map-tool-select"
+              aria-label="Select tool"
+              aria-pressed={toolMode === "select"}
+              onClick={() => setToolMode("select")}
+              className="mss-pill inline-flex min-h-[36px] shrink-0 items-center gap-1 px-2.5 py-1 font-medium"
+              style={modeBtnStyle(toolMode === "select")}
+            >
+              <MousePointer2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Select</span>
+            </button>
+            <button
+              type="button"
+              data-testid="mss-map-tool-cut"
+              aria-label="Cut connection tool"
+              aria-pressed={toolMode === "cut"}
+              onClick={() =>
+                setToolMode((prev) => (prev === "cut" ? defaultToolMode : "cut"))
+              }
+              className="mss-pill inline-flex min-h-[36px] shrink-0 items-center gap-1 px-2.5 py-1 font-medium"
+              style={modeBtnStyle(toolMode === "cut", true)}
+            >
+              <Scissors className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Cut</span>
+            </button>
+            <button
+              type="button"
+              data-testid="mss-map-arrange"
+              aria-label="Auto-arrange story map"
+              disabled={doc.nodes.length === 0 || arranging}
+              onClick={() => void handleAutoArrange()}
+              className="mss-pill inline-flex min-h-[36px] shrink-0 items-center gap-1 px-2 py-1 font-medium disabled:opacity-35"
+            >
+              <Workflow className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Arrange</span>
+            </button>
+            <button
+              type="button"
+              data-testid="mss-map-toolbar-more"
+              aria-label="More map tools"
+              aria-pressed={activeOverlay === "map-tools"}
+              onClick={() => toggleOverlay("map-tools")}
+              className="mss-pill inline-flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center px-2 py-1 font-medium"
+              style={modeBtnStyle(activeOverlay === "map-tools")}
+            >
+              <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        ) : (
         <div
           data-testid="mss-map-toolbar"
           role="toolbar"
@@ -2141,6 +2239,7 @@ function FolioMapCanvasInner({
             <Redo2 className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
+        )}
 
         {doc.nodes.length === 0 && (
           <div

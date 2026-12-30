@@ -34,7 +34,6 @@ import {
   FileCode2,
   Hand,
   Lasso,
-  List,
   Maximize2,
   Minimize2,
   MoreHorizontal,
@@ -78,6 +77,7 @@ import { isEditableTarget } from "../utils/is-editable-target";
 import { FormulaErrorBoundary } from "./FormulaErrorBoundary";
 import { useViewportMode } from "../hooks/useViewportMode";
 import { useStudioOverlay } from "../hooks/useStudioOverlay";
+import { usePageViewportCache } from "../navigation/PageViewportContext";
 import { BottomSheet } from "../ui/BottomSheet";
 import { LassoSelectionOverlay } from "../whiteboard/LassoSelectionOverlay";
 import { findNodesInLasso, type Point2D } from "../whiteboard/lasso-geometry";
@@ -495,7 +495,9 @@ function ThoughtConnectionsWorkspaceInner({
   const { activeOverlay, openOverlay, closeOverlay, toggleOverlay } =
     useStudioOverlay();
 
-  const { screenToFlowPosition, fitView, setCenter, getNodes } = useReactFlow();
+  const { screenToFlowPosition, fitView, setCenter, getNodes, getViewport, setViewport } =
+    useReactFlow();
+  const pageViewportCache = usePageViewportCache();
   const wrapperRef = useRef<HTMLDivElement | null>(null);
 
   const activeQuestion = useMemo<QuestionEntry | null>(() => {
@@ -508,7 +510,8 @@ function ThoughtConnectionsWorkspaceInner({
   }, [doc.questions, activeQuestionId]);
 
   const [toolMode, setToolMode] = useState<FormulaToolMode>("select");
-  const [mobileView, setMobileView] = useState<"stack" | "graph">("stack");
+  const mobileView = pageViewportCache.thoughtsMobileView;
+  const setMobileView = pageViewportCache.setThoughtsMobileView;
   const [branchPickerRowId, setBranchPickerRowId] = useState<string | null>(null);
   const [desktopBenchmarkOpen, setDesktopBenchmarkOpen] = useState(false);
   const [desktopCatalogOpen, setDesktopCatalogOpen] = useState<boolean>(() => {
@@ -742,6 +745,35 @@ function ThoughtConnectionsWorkspaceInner({
   const nodeDataCacheRef = useRef<NodeDataCache>(new Map());
   const pendingFocusNodeIdRef = useRef<string | null>(null);
   const pendingRevealMixRef = useRef<string | null>(null);
+
+  const viewportKey = activeQuestion ? `thoughts:${activeQuestion.question_id}` : null;
+  const isCanvasMounted = Boolean(activeQuestion) && !(isMobile && mobileView === "stack");
+  const initialSavedViewportRef = useRef(
+    viewportKey ? pageViewportCache.getViewport(viewportKey) : null
+  );
+  const prevCanvasKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isCanvasMounted || !viewportKey) return;
+    const isFirstMount = prevCanvasKeyRef.current === null;
+    prevCanvasKeyRef.current = viewportKey;
+    const saved = pageViewportCache.getViewport(viewportKey);
+    let raf = 0;
+    if (!pendingFocusNodeIdRef.current && !pendingRevealMixRef.current) {
+      if (saved) {
+        raf = requestAnimationFrame(() => {
+          void setViewport(saved, { duration: 0 });
+        });
+      } else if (!isFirstMount) {
+        raf = requestAnimationFrame(() => {
+          void fitView({ padding: 0.2, duration: 0 });
+        });
+      }
+    }
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      pageViewportCache.setViewport(viewportKey, getViewport());
+    };
+  }, [isCanvasMounted, viewportKey, pageViewportCache, setViewport, getViewport, fitView]);
 
   // Gesture-scoped paint relief (`mss-panning`) covering both drag-pan and wheel-zoom.
   const gestureTimer = useRef<number | null>(null);
@@ -2141,85 +2173,6 @@ function ThoughtConnectionsWorkspaceInner({
           )}
         </div>
       )}
-      {isMobile && activeQuestion && (
-        <div
-          data-testid="mss-formula-mobile-bar"
-          className="flex shrink-0 items-center gap-1.5 border-b px-2.5 py-1.5 pr-[104px]"
-          style={{
-            background: "var(--mss-surface-elevated)",
-            borderColor: "var(--mss-border)",
-          }}
-        >
-          <div
-            className="mss-pill flex shrink-0 items-center border p-0.5 text-[11px] font-semibold"
-            style={{ borderColor: "var(--mss-border)" }}
-          >
-            <button
-              type="button"
-              data-testid="mss-formula-mobile-view-stack"
-              aria-pressed={mobileView === "stack"}
-              onClick={() => setMobileView("stack")}
-              className="mss-pill inline-flex min-h-[34px] items-center gap-1 px-2.5"
-              style={
-                mobileView === "stack"
-                  ? { background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }
-                  : { color: "var(--mss-ink-muted)" }
-              }
-            >
-              <List className="h-3.5 w-3.5" aria-hidden="true" />
-              Stack
-            </button>
-            <button
-              type="button"
-              data-testid="mss-formula-mobile-view-graph"
-              aria-pressed={mobileView === "graph"}
-              onClick={() => setMobileView("graph")}
-              className="mss-pill inline-flex min-h-[34px] items-center gap-1 px-2.5"
-              style={
-                mobileView === "graph"
-                  ? { background: "var(--mss-cta)", color: "var(--mss-cta-ink)" }
-                  : { color: "var(--mss-ink-muted)" }
-              }
-            >
-              <Workflow className="h-3.5 w-3.5" aria-hidden="true" />
-              Graph
-            </button>
-          </div>
-          <button
-            type="button"
-            data-testid="mss-formula-mobile-linter-btn"
-            aria-label={`Formula linter (${diagnostics.length} issues)`}
-            onClick={() => toggleOverlay("linter")}
-            className="mss-pill inline-flex min-h-[38px] shrink-0 items-center gap-1 border px-2 text-[11px] font-semibold"
-            style={{
-              borderColor: diagnostics.some((d) => d.severity === "error")
-                ? "#e11d48"
-                : diagnostics.length > 0
-                  ? "#d97706"
-                  : "var(--mss-border)",
-              color: diagnostics.some((d) => d.severity === "error")
-                ? "#e11d48"
-                : diagnostics.length > 0
-                  ? "#d97706"
-                  : "var(--mss-ink-muted)",
-            }}
-          >
-            <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{diagnostics.length}</span>
-          </button>
-          <button
-            type="button"
-            data-testid="mss-formula-tres-preview-btn"
-            aria-label=".tres Preview and Settings"
-            onClick={() => setPreviewOpen(true)}
-            className="mss-pill inline-flex min-h-[38px] shrink-0 items-center gap-1 border px-2 text-[11px] font-semibold"
-            style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink)" }}
-          >
-            <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>.tres</span>
-          </button>
-        </div>
-      )}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Center pane: Vertical Recipe Stack on mobile default, 3-column canvas otherwise */}
         {isMobile && mobileView === "stack" && activeQuestion ? (
@@ -2232,6 +2185,10 @@ function ThoughtConnectionsWorkspaceInner({
             knownDialoguePaths={knownDialoguePaths}
             lintByRowId={lintByRowId}
             lintByQuestionId={lintByQuestionId}
+            diagnosticsCount={diagnostics.length}
+            hasLintErrors={diagnostics.some((d) => d.severity === "error")}
+            onOpenLinter={() => toggleOverlay("linter")}
+            onOpenTresPreview={() => setPreviewOpen(true)}
             onUpdateQuestion={onUpdateQuestion}
             onAddMix={() => handleAddMix()}
             onUpdateMixSlot={onUpdateMixSlot}
@@ -2265,7 +2222,10 @@ function ThoughtConnectionsWorkspaceInner({
                 onSelectionChange={handleSelectionChange}
                 onEdgeClick={handleEdgeClick}
                 onMoveStart={() => setGestureActive(true)}
-                onMoveEnd={() => setGestureActive(false)}
+                onMoveEnd={(_evt, vp) => {
+                  setGestureActive(false);
+                  if (viewportKey) pageViewportCache.setViewport(viewportKey, vp);
+                }}
                 connectionMode={ConnectionMode.Loose}
                 connectionRadius={52}
                 onlyRenderVisibleElements={nodes.length > 40}
@@ -2286,7 +2246,7 @@ function ThoughtConnectionsWorkspaceInner({
                 }
                 nodesConnectable={toolMode !== "cut" && toolMode !== "lasso"}
                 elementsSelectable={toolMode !== "cut" && toolMode !== "lasso"}
-                fitView
+                fitView={!initialSavedViewportRef.current}
                 fitViewOptions={{ padding: 0.2 }}
                 minZoom={0.25}
                 maxZoom={2}
@@ -2510,7 +2470,24 @@ function ThoughtConnectionsWorkspaceInner({
                   disabled={!hasSelection}
                   danger
                 />
-                {!isMobile && (
+                {isMobile ? (
+                  <>
+                    <Divider />
+                    <ToolBtn
+                      label={`Formula linter (${diagnostics.length} issues)`}
+                      icon={<AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />}
+                      onClick={() => toggleOverlay("linter")}
+                      danger={diagnostics.some((d) => d.severity === "error")}
+                      testId="mss-formula-mobile-linter-btn"
+                    />
+                    <ToolBtn
+                      label=".tres Preview & Settings"
+                      icon={<FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />}
+                      onClick={() => setPreviewOpen(true)}
+                      testId="mss-formula-tres-preview-btn"
+                    />
+                  </>
+                ) : (
                   <>
                     <Divider />
                     <ToolBtn

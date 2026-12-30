@@ -52,10 +52,7 @@ import { ConnectRepoModal } from "./studio/onboarding/ConnectRepoModal";
 import { TopBar } from "./studio/topbar/TopBar";
 import { MobileBottomNav } from "./studio/topbar/MobileBottomNav";
 import { FolderSidebar } from "./studio/sidebar/FolderSidebar";
-import {
-  WhiteboardCanvas,
-  type TeleportRequest as WhiteboardTeleportRequest,
-} from "./studio/whiteboard/WhiteboardCanvas";
+import type { TeleportRequest as WhiteboardTeleportRequest } from "./studio/whiteboard/WhiteboardCanvas";
 import { ScriptSheetDrawer } from "./studio/screenplay/ScriptSheetDrawer";
 import {
   useBeatMutations,
@@ -66,6 +63,12 @@ import { useScriptHistory } from "./studio/hooks/useScriptHistory";
 import { useFolioMapHistory } from "./studio/hooks/useFolioMapHistory";
 import { useViewportMode } from "./studio/hooks/useViewportMode";
 import { StudioOverlayProvider, useStudioOverlay } from "./studio/hooks/useStudioOverlay";
+import { PageViewportProvider } from "./studio/navigation/PageViewportContext";
+import { useStudioRoute, type StudioPage } from "./studio/navigation/useStudioRoute";
+import { MobileWorkspaceSubHeader } from "./studio/navigation/WorkspaceSubHeader";
+import { ScriptPage } from "./studio/pages/ScriptPage";
+import { StoryMapPage } from "./studio/pages/StoryMapPage";
+import { ThoughtConnectionsPage } from "./studio/pages/ThoughtConnectionsPage";
 import { buildConditionHints } from "@core/reflection/condition-hints";
 import {
   applyPublishedBaseline,
@@ -94,18 +97,15 @@ import {
   type ThoughtFormulasDocument,
 } from "@core/thought-formulas";
 import { useThoughtFormulasHistory } from "./studio/recipes/useThoughtFormulasHistory";
-import { ThoughtConnectionsWorkspace } from "./studio/recipes/ThoughtConnectionsWorkspace";
 import type { CastSpeakerOption } from "./studio/recipes/FormulaActionsContext";
-import { FolioMapCanvas } from "./studio/foliomap/FolioMapCanvas";
 import { isEditableTarget } from "./studio/utils/is-editable-target";
 import type { TeleportTarget } from "./studio/topbar/ChangesPopover";
-import { DebugDiffWorkspace } from "./studio/debug/DebugDiffWorkspace";
 import { FeaturesTutorialPage } from "./studio/guide/FeaturesTutorialPage";
 import { SimulatorDrawer } from "./studio/simulator/SimulatorDrawer";
 import { PublishModal } from "./studio/topbar/PublishModal";
 import { useChangeNotifications } from "./studio/notifications/useChangeNotifications";
-import { AnimatePresence, m } from "motion/react";
-import { SPRING_GENTLE } from "./studio/ui/motion-tokens";
+import { m } from "motion/react";
+import { prefersReducedMotion } from "./studio/ui/motion-tokens";
 import {
   ChangeToastStack,
   type TeleportRequest,
@@ -269,7 +269,9 @@ function findAffectedBeatUid(
 export function App() {
   return (
     <StudioOverlayProvider>
-      <AppInner />
+      <PageViewportProvider>
+        <AppInner />
+      </PageViewportProvider>
     </StudioOverlayProvider>
   );
 }
@@ -289,7 +291,7 @@ function AppInner() {
   const [authExpiredNotice, setAuthExpiredNotice] = useState(false);
   const { isMobile, isTablet } = useViewportMode();
   const isCompact = isMobile || isTablet;
-  const { activeOverlay, openOverlay, closeOverlay, toggleOverlay } = useStudioOverlay();
+  const { activeOverlay, openOverlay, closeOverlay } = useStudioOverlay();
   const [activeFileId, setActiveFileId] = useState<string | null>(null);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1024 : true
@@ -316,6 +318,11 @@ function AppInner() {
   const [viewMode, setViewMode] = useState<
     "diagram" | "debug" | "split" | "map" | "formulas"
   >("diagram");
+  const { page: routePage, direction: routeDirection, navigate: navigateRoute } =
+    useStudioRoute(Boolean(project && schema));
+  const activePage: StudioPage =
+    viewMode === "map" ? "map" : viewMode === "formulas" ? "thoughts" : "script";
+  const lastAppliedRouteRef = useRef<StudioPage>("script");
   const lastScriptViewModeRef = useRef<"diagram" | "split" | "debug">("diagram");
   useEffect(() => {
     if (viewMode === "diagram" || viewMode === "split" || viewMode === "debug") {
@@ -388,7 +395,6 @@ function AppInner() {
   const [activeQuestionId, setActiveQuestionId] = useState<string | null>(null);
   const [previewWidthPx, setPreviewWidthPx] = useState(460);
   const [isResizingPreview, setIsResizingPreview] = useState(false);
-  const previewDragRef = useRef<{ startX: number; startWidth: number } | null>(null);
   /** Beat touched by Undo/Redo or notification teleport; nonce replays the arrival ring. */
   const [arrivalBeat, setArrivalBeat] = useState<{
     uid: string;
@@ -550,6 +556,8 @@ function AppInner() {
     setSimulatorOpen(false);
     setPublishOpen(false);
     setAuthExpiredNotice(false);
+    lastAppliedRouteRef.current = "script";
+    setViewMode("diagram");
     clearAllHistory();
   }, [clearAllHistory]);
 
@@ -626,12 +634,20 @@ function AppInner() {
   const teleportToTarget = useCallback(
     (req: TeleportRequest) => {
       if (req.openView) {
+        lastAppliedRouteRef.current = "script";
+        navigateRoute("script");
         setViewMode((prev) => {
           if (req.openView === "split" || req.openView === "debug") {
-            return prev === "diagram" ? req.openView : prev;
+            return prev === "diagram" || prev === "map" || prev === "formulas"
+              ? req.openView
+              : prev;
           }
-          return prev === "debug" ? "diagram" : prev;
+          return "diagram";
         });
+      } else if (viewMode === "map" || viewMode === "formulas") {
+        lastAppliedRouteRef.current = "script";
+        navigateRoute("script");
+        setViewMode("diagram");
       }
       if (req.lineNumber != null) {
         setFocusDebugLine({ lineNumber: req.lineNumber, nonce: Date.now() });
@@ -662,7 +678,7 @@ function AppInner() {
         setArrivalBeat({ uid, nonce: Date.now(), centerCamera: true });
       }
     },
-    [project, activeFileId]
+    [project, activeFileId, viewMode, navigateRoute]
   );
 
   useEffect(() => {
@@ -852,6 +868,22 @@ function AppInner() {
     return path;
   }, []);
 
+  useEffect(() => {
+    if (!project || !schema) return;
+    if (routePage === lastAppliedRouteRef.current) return;
+    lastAppliedRouteRef.current = routePage;
+    if (isCompact) closeOverlay();
+    if (routePage === "script") {
+      const target = lastScriptViewModeRef.current;
+      setViewMode(isMobile && target === "split" ? "diagram" : target);
+    } else if (routePage === "map") {
+      ensureFolioMap();
+      setViewMode("map");
+    } else {
+      setViewMode("formulas");
+    }
+  }, [project, schema, routePage, isCompact, isMobile, closeOverlay, ensureFolioMap]);
+
   const handleMapChange = useCallback(
     (next: FolioMapDocument) => {
       const source = projectRef.current;
@@ -993,17 +1025,20 @@ function AppInner() {
       );
       // Deleting the map you're standing on: fall back to the next one, or
       // leave Map view entirely when the workspace runs out of maps.
-      setActiveMapPathRaw((current) => {
-        if (current !== path) return current;
+      if (activeMapPathRef.current === path) {
         const survivors = Object.keys(rest).sort();
         if (survivors.length === 0) {
+          setActiveMapPathRaw(null);
+          lastScriptViewModeRef.current = "diagram";
+          lastAppliedRouteRef.current = "script";
           setViewMode("diagram");
-          return null;
+          navigateRoute("script");
+        } else {
+          setActiveMapPathRaw(survivors[0]!);
         }
-        return survivors[0]!;
-      });
+      }
     },
-    [clearMapHistory]
+    [clearMapHistory, navigateRoute]
   );
 
   /** Sync `.foliomap` portal refs across all maps after a rename/delete. */
@@ -1017,9 +1052,12 @@ function AppInner() {
       );
       if (!hit) return;
       setActiveFileId(hit.fileId);
+      lastScriptViewModeRef.current = "diagram";
+      lastAppliedRouteRef.current = "script";
       setViewMode("diagram");
+      navigateRoute("script");
     },
-    []
+    [navigateRoute]
   );
 
   const handlePlayDialogueBranch = useCallback((repoPath: string) => {
@@ -1067,11 +1105,17 @@ function AppInner() {
     path: string;
     nonce: number;
   } | null>(null);
-  const focusFolderFromMap = useCallback((path: string) => {
-    setSidebarOpen(true);
-    setFolderFocus((prev) => ({ path, nonce: (prev?.nonce ?? 0) + 1 }));
-    setViewMode("diagram");
-  }, []);
+  const focusFolderFromMap = useCallback(
+    (path: string) => {
+      setSidebarOpen(true);
+      setFolderFocus((prev) => ({ path, nonce: (prev?.nonce ?? 0) + 1 }));
+      lastScriptViewModeRef.current = "diagram";
+      lastAppliedRouteRef.current = "script";
+      setViewMode("diagram");
+      navigateRoute("script");
+    },
+    [setSidebarOpen, navigateRoute]
+  );
 
   /* Thought Connections (`thought_formulas.folioformula`) handlers. */
   const handleFormulasChange = useCallback(
@@ -1106,7 +1150,9 @@ function AppInner() {
   const handleCreateQuestion = useCallback(
     (name: string) => {
       if (projectRef.current?.thoughtFormulasParseError) {
+        lastAppliedRouteRef.current = "thoughts";
         setViewMode("formulas");
+        navigateRoute("thoughts");
         return;
       }
       const doc = ensureThoughtFormulas();
@@ -1133,9 +1179,11 @@ function AppInner() {
       };
       handleFormulasChange(next);
       setActiveQuestionId(qId);
+      lastAppliedRouteRef.current = "thoughts";
       setViewMode("formulas");
+      navigateRoute("thoughts");
     },
-    [ensureThoughtFormulas, handleFormulasChange]
+    [ensureThoughtFormulas, handleFormulasChange, navigateRoute]
   );
 
   const handleResetCorruptFormulas = useCallback(() => {
@@ -1174,10 +1222,13 @@ function AppInner() {
         prev === questionId ? (nextQuestions[0]?.question_id ?? null) : prev
       );
       if (nextQuestions.length === 0 && viewMode === "formulas") {
+        lastScriptViewModeRef.current = "diagram";
+        lastAppliedRouteRef.current = "script";
         setViewMode("diagram");
+        navigateRoute("script");
       }
     },
-    [handleFormulasChange, viewMode]
+    [handleFormulasChange, viewMode, navigateRoute]
   );
 
   const dialoguePathsMissingStart = useMemo(() => {
@@ -1679,6 +1730,7 @@ function AppInner() {
   const handleSelectWorkspace = useCallback(
     (ws: "script" | "map" | "thoughts") => {
       if (isCompact) closeOverlay();
+      lastAppliedRouteRef.current = ws;
       if (ws === "script") {
         const target = lastScriptViewModeRef.current;
         setViewMode(isMobile && target === "split" ? "diagram" : target);
@@ -1688,8 +1740,9 @@ function AppInner() {
       } else {
         setViewMode("formulas");
       }
+      navigateRoute(ws);
     },
-    [isCompact, isMobile, closeOverlay, ensureFolioMap]
+    [isCompact, isMobile, closeOverlay, ensureFolioMap, navigateRoute]
   );
 
   const activeContextLabel = useMemo(() => {
@@ -1778,8 +1831,11 @@ function AppInner() {
       );
       if (!match) return;
       setActiveFileId(match.fileId);
-      if (viewMode === "debug") {
+      if (viewMode === "debug" || viewMode === "map" || viewMode === "formulas") {
+        lastScriptViewModeRef.current = "diagram";
+        lastAppliedRouteRef.current = "script";
         setViewMode("diagram");
+        navigateRoute("script");
       }
       teleportNonceRef.current += 1;
       setTeleportRequest({
@@ -1790,7 +1846,7 @@ function AppInner() {
         nonce: teleportNonceRef.current,
       });
     },
-    [project, viewMode]
+    [project, viewMode, navigateRoute]
   );
 
   const handleRevertFile = useCallback(
@@ -1844,8 +1900,11 @@ function AppInner() {
           setActiveMapPathRaw((cur) =>
             cur === null || cur === mapPath ? (survivors[0] ?? null) : cur
           );
-          if (survivors.length === 0) {
-            setViewMode((prev) => (prev === "map" ? "diagram" : prev));
+          if (survivors.length === 0 && viewMode === "map") {
+            lastScriptViewModeRef.current = "diagram";
+            lastAppliedRouteRef.current = "script";
+            setViewMode("diagram");
+            navigateRoute("script");
           }
           return;
         }
@@ -1903,7 +1962,7 @@ function AppInner() {
         };
       });
     },
-    [recordSnapshot, recordFormulasSnapshot]
+    [recordSnapshot, recordFormulasSnapshot, viewMode, navigateRoute]
   );
 
   /**
@@ -2279,7 +2338,7 @@ function AppInner() {
         window.history.replaceState(
           null,
           "",
-          `${window.location.pathname}?${params.toString()}`
+          `${window.location.pathname}?${params.toString()}${window.location.hash}`
         );
         notify({
           kind: "info",
@@ -2332,7 +2391,7 @@ function AppInner() {
         window.history.replaceState(
           null,
           "",
-          `${window.location.pathname}?${params.toString()}`
+          `${window.location.pathname}?${params.toString()}${window.location.hash}`
         );
         notify({
           kind: "info",
@@ -2423,7 +2482,7 @@ function AppInner() {
                 window.history.replaceState(
                   null,
                   "",
-                  `${window.location.pathname}?${params.toString()}`
+                  `${window.location.pathname}?${params.toString()}${window.location.hash}`
                 );
               }
               const firstId = Object.keys(payload.project.files)[0] ?? null;
@@ -2448,8 +2507,21 @@ function AppInner() {
                 onRevertFile={handleRevertFile}
                 viewMode={viewMode}
                 onChangeViewMode={(mode) => {
-                  if (mode === "map") ensureFolioMap();
-                  setViewMode(mode);
+                  if (mode === "map") {
+                    ensureFolioMap();
+                    lastAppliedRouteRef.current = "map";
+                    setViewMode("map");
+                    navigateRoute("map");
+                  } else if (mode === "formulas") {
+                    lastAppliedRouteRef.current = "thoughts";
+                    setViewMode("formulas");
+                    navigateRoute("thoughts");
+                  } else {
+                    lastScriptViewModeRef.current = mode;
+                    lastAppliedRouteRef.current = "script";
+                    setViewMode(mode);
+                    navigateRoute("script");
+                  }
                 }}
                 onSelectWorkspace={handleSelectWorkspace}
                 onOpenTresPreview={() => {
@@ -2550,6 +2622,19 @@ function AppInner() {
                 </div>
               )}
 
+              {isMobile && (
+                <MobileWorkspaceSubHeader
+                  activePage={activePage}
+                  hasActiveQuestion={
+                    (project.thoughtFormulas?.questions?.length ?? 0) > 0
+                  }
+                  canUndo={canUndo}
+                  canRedo={canRedo}
+                  onUndo={handleActiveUndo}
+                  onRedo={handleActiveRedo}
+                />
+              )}
+
               <div className="relative flex min-h-0 flex-1 overflow-hidden">
                 <FolderSidebar
                   isOpen={sidebarOpen}
@@ -2580,7 +2665,9 @@ function AppInner() {
                   activeMapPath={activeMapPath}
                   onOpenMap={(path) => {
                     setActiveMapPathRaw(path);
+                    lastAppliedRouteRef.current = "map";
                     setViewMode("map");
+                    navigateRoute("map");
                   }}
                   onCreateMap={handleCreateMap}
                   onDeleteMap={handleDeleteMap}
@@ -2589,7 +2676,9 @@ function AppInner() {
                   activeQuestionId={activeQuestionId}
                   onOpenQuestion={(qId) => {
                     setActiveQuestionId(qId);
+                    lastAppliedRouteRef.current = "thoughts";
                     setViewMode("formulas");
+                    navigateRoute("thoughts");
                   }}
                   onCreateQuestion={handleCreateQuestion}
                   onRenameQuestion={handleRenameQuestion}
@@ -2657,328 +2746,147 @@ function AppInner() {
                   }}
                 />
 
-                {(viewMode === "diagram" ||
-                  viewMode === "split" ||
-                  viewMode === "debug") && (
-                  <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                    {!isMobile && (
-                      <div
-                        data-testid="mss-script-submode-bar"
-                        className={
-                          viewMode === "debug"
-                            ? "flex shrink-0 items-center justify-center border-b px-3 py-1"
-                            : "pointer-events-none absolute inset-x-0 top-3 z-20 flex justify-center"
-                        }
-                        style={
-                          viewMode === "debug"
-                            ? {
-                                background: "var(--mss-surface-elevated)",
-                                borderColor: "var(--mss-border)",
-                              }
-                            : undefined
-                        }
-                      >
-                        <div
-                          className={
-                            viewMode === "debug"
-                              ? "mss-pill flex items-center border p-0.5 text-xs"
-                              : "pointer-events-auto mss-frosted mss-pill flex items-center border p-0.5 text-xs shadow-sm"
-                          }
-                          style={{
-                            borderColor: "var(--mss-border)",
-                            background:
-                              viewMode === "debug" ? undefined : "var(--mss-card-bg)",
-                          }}
-                        >
-                          {(
-                            isTablet
-                              ? (["diagram", "split"] as const)
-                              : (["diagram", "split", "debug"] as const)
-                          ).map((mode) => (
-                            <button
-                              key={mode}
-                              type="button"
-                              data-testid={`mss-submode-${mode}`}
-                              aria-pressed={viewMode === mode}
-                              onClick={() => setViewMode(mode)}
-                              className="mss-pill whitespace-nowrap px-2.5 py-0.5 text-xs font-medium capitalize"
-                              style={
-                                viewMode === mode
-                                  ? {
-                                      background: "var(--mss-cta)",
-                                      color: "var(--mss-cta-ink)",
-                                    }
-                                  : { color: "var(--mss-ink-muted)" }
-                              }
-                            >
-                              {mode}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                    <div className="flex min-h-0 flex-1 overflow-hidden">
-                      {(viewMode === "diagram" || viewMode === "split") && (
-                        <WhiteboardCanvas
-                          activeFile={activeFile}
-                          onFolioNotesChange={handleFolioNotesChange}
-                          reflectedFunctions={schema.apiContract?.functions ?? []}
-                          stateSingletons={schema.apiContract?.singletons ?? []}
-                          beatActions={beatActions}
-                          conditionHints={conditionHints}
-                          knownSpeakers={knownSpeakers}
-                          characterRegistry={project.characterRegistry}
-                          registerCharacter={registerCharacter}
-                          knownExpressions={knownExpressions}
-                          onOpenScriptSheet={handleOpenScriptSheet}
-                          onJumpPortal={handleJumpPortal}
-                          onTestStoryLogic={() => setSimulatorOpen((p) => !p)}
-                          onUndo={handleUndo}
-                          onRedo={handleRedo}
-                          canUndo={canUndo}
-                          canRedo={canRedo}
-                          stagedNodes={activeStagedNodes}
-                          manualPositions={activeManualPositions}
-                          onPruneManualPositions={handlePruneManualPositions}
-                          onUpdateManualPositions={handleUpdateManualPositions}
-                          onClearManualPositions={handleClearManualPositions}
-                          onDetachNode={handleDetachNode}
-                          onPromoteStagedNode={handlePromoteStagedNode}
-                          onUpdateStagedNode={handleUpdateStagedNode}
-                          onRemoveStagedNode={handleRemoveStagedNode}
-                          onClearStagedNodes={handleClearStagedNodes}
-                          onMoveStagedNode={handleMoveStagedNode}
-                          onBatchDuplicate={handleBatchDuplicate}
-                          onBatchDetach={handleBatchDetach}
-                          onBatchDelete={handleBatchDelete}
-                          arrivalBeat={arrivalBeat}
-                          teleportRequest={teleportRequest}
-                        />
-                      )}
-
-                      <AnimatePresence initial={false}>
-                        {viewMode === "split" && (
-                          <m.div
-                            key="split-preview-pane"
-                            data-testid="mss-preview-pane"
-                            initial={{ width: 0, opacity: 0 }}
-                            animate={{ width: previewWidthPx, opacity: 1 }}
-                            exit={{ width: 0, opacity: 0 }}
-                            transition={
-                              isResizingPreview ? { duration: 0 } : SPRING_GENTLE
-                            }
-                            className="relative flex h-full shrink-0 overflow-hidden"
-                            style={{
-                              borderLeft: "1.5px solid var(--mss-pane-divider)",
-                            }}
-                          >
-                            <div
-                              role="separator"
-                              aria-orientation="vertical"
-                              aria-label="Resize dialogue preview pane"
-                              data-testid="mss-preview-resize-handle"
-                              title="Drag to resize · Double-click to reset"
-                              onDoubleClick={() => setPreviewWidthPx(460)}
-                              onPointerDown={(e) => {
-                                e.preventDefault();
-                                try {
-                                  e.currentTarget.setPointerCapture(e.pointerId);
-                                } catch {
-                                  /* ignore synthetic pointer capture errors */
-                                }
-                                const startX = e.clientX;
-                                const startWidth = previewWidthPx;
-                                previewDragRef.current = { startX, startWidth };
-                                setIsResizingPreview(true);
-
-                                const onMove = (ev: PointerEvent) => {
-                                  const delta = startX - ev.clientX;
-                                  const maxW = Math.max(
-                                    320,
-                                    Math.min(900, window.innerWidth - 360)
-                                  );
-                                  const next = Math.max(
-                                    320,
-                                    Math.min(maxW, startWidth + delta)
-                                  );
-                                  setPreviewWidthPx(next);
-                                };
-                                const onUp = () => {
-                                  previewDragRef.current = null;
-                                  setIsResizingPreview(false);
-                                  window.removeEventListener("pointermove", onMove);
-                                  window.removeEventListener("pointerup", onUp);
-                                  window.removeEventListener("pointercancel", onUp);
-                                };
-                                window.addEventListener("pointermove", onMove);
-                                window.addEventListener("pointerup", onUp);
-                                window.addEventListener("pointercancel", onUp);
-                              }}
-                              className="group absolute inset-y-0 left-0 z-20 flex w-2 cursor-col-resize touch-none select-none items-center justify-start"
-                            >
-                              <span
-                                className={`h-full w-[2px] transition-colors ${
-                                  isResizingPreview
-                                    ? "opacity-100"
-                                    : "opacity-0 group-hover:opacity-100"
-                                }`}
-                                style={{ background: "var(--mss-cta)" }}
-                              />
-                            </div>
-
-                            <DebugDiffWorkspace
-                              file={activeFile}
-                              baseRawText={
-                                activeFile?.baselineText ??
-                                draftTexts[activeFile?.fileId ?? ""] ??
-                                ""
-                              }
-                              compiledRawText={
-                                activeFile ? draftTexts[activeFile.fileId] ?? "" : ""
-                              }
-                              diagnostics={diagnostics}
-                              focusLine={focusDebugLine}
-                              onJumpToLine={() => setViewMode("diagram")}
-                              onRevertFile={handleRevertFile}
-                              onQuickFix={handleQuickFix}
-                              onCollapseToDiagram={() => setViewMode("diagram")}
-                            />
-                          </m.div>
-                        )}
-                      </AnimatePresence>
-
-                      {viewMode === "debug" && (
-                        <DebugDiffWorkspace
-                          file={activeFile}
-                          baseRawText={
-                            activeFile?.baselineText ??
-                            draftTexts[activeFile?.fileId ?? ""] ??
-                            ""
-                          }
-                          compiledRawText={
-                            activeFile ? draftTexts[activeFile.fileId] ?? "" : ""
-                          }
-                          diagnostics={diagnostics}
-                          focusLine={focusDebugLine}
-                          onJumpToLine={() => setViewMode("diagram")}
-                          onRevertFile={handleRevertFile}
-                          onQuickFix={handleQuickFix}
-                          onCollapseToDiagram={() => setViewMode("diagram")}
-                        />
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {viewMode === "map" &&
-                  activeMapPath &&
-                  project.folioMaps?.[activeMapPath] && (
-                    <FolioMapCanvas
-                      mapPath={activeMapPath}
-                      doc={project.folioMaps[activeMapPath]}
-                      knownFiles={mapKnownFiles}
-                      knownFolders={mapKnownFolders}
-                      formulas={project.thoughtFormulas}
-                      castEntries={castTokenEntries}
-                      onOpenQuestion={(qId) => {
-                        setActiveQuestionId(qId);
-                        setViewMode("formulas");
+                <m.div
+                  key={activePage}
+                  data-testid={`mss-page-${activePage}`}
+                  initial={
+                    prefersReducedMotion()
+                      ? false
+                      : { opacity: 0, x: routeDirection * 10 }
+                  }
+                  animate={{ opacity: 1, x: 0 }}
+                  transition={{
+                    duration: prefersReducedMotion() ? 0 : 0.15,
+                    ease: "easeOut",
+                  }}
+                  className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+                >
+                  {activePage === "script" && (
+                    <ScriptPage
+                      viewMode={
+                        viewMode === "split" || viewMode === "debug"
+                          ? viewMode
+                          : "diagram"
+                      }
+                      onChangeViewMode={(mode) => {
+                        lastScriptViewModeRef.current = mode;
+                        lastAppliedRouteRef.current = "script";
+                        setViewMode(mode);
+                        navigateRoute("script");
                       }}
-                      onChange={handleMapChange}
-                      onOpenScript={openScriptFromMap}
-                      onFocusFolder={focusFolderFromMap}
-                      onUndo={handleMapUndo}
-                      onRedo={handleMapRedo}
-                      canUndo={canUndoMap}
-                      canRedo={canRedoMap}
+                      isMobile={isMobile}
+                      isTablet={isTablet}
+                      previewWidthPx={previewWidthPx}
+                      onPreviewWidthChange={setPreviewWidthPx}
+                      isResizingPreview={isResizingPreview}
+                      onResizingPreviewChange={setIsResizingPreview}
+                      whiteboardProps={{
+                        activeFile,
+                        onFolioNotesChange: handleFolioNotesChange,
+                        reflectedFunctions: schema.apiContract?.functions ?? [],
+                        stateSingletons: schema.apiContract?.singletons ?? [],
+                        beatActions,
+                        conditionHints,
+                        knownSpeakers,
+                        characterRegistry: project.characterRegistry,
+                        registerCharacter,
+                        knownExpressions,
+                        onOpenScriptSheet: handleOpenScriptSheet,
+                        onJumpPortal: handleJumpPortal,
+                        onTestStoryLogic: () => setSimulatorOpen((p) => !p),
+                        onUndo: handleUndo,
+                        onRedo: handleRedo,
+                        canUndo,
+                        canRedo,
+                        stagedNodes: activeStagedNodes,
+                        manualPositions: activeManualPositions,
+                        onPruneManualPositions: handlePruneManualPositions,
+                        onUpdateManualPositions: handleUpdateManualPositions,
+                        onClearManualPositions: handleClearManualPositions,
+                        onDetachNode: handleDetachNode,
+                        onPromoteStagedNode: handlePromoteStagedNode,
+                        onUpdateStagedNode: handleUpdateStagedNode,
+                        onRemoveStagedNode: handleRemoveStagedNode,
+                        onClearStagedNodes: handleClearStagedNodes,
+                        onMoveStagedNode: handleMoveStagedNode,
+                        onBatchDuplicate: handleBatchDuplicate,
+                        onBatchDetach: handleBatchDetach,
+                        onBatchDelete: handleBatchDelete,
+                        arrivalBeat,
+                        teleportRequest,
+                      }}
+                      debugProps={{
+                        file: activeFile,
+                        baseRawText:
+                          activeFile?.baselineText ??
+                          draftTexts[activeFile?.fileId ?? ""] ??
+                          "",
+                        compiledRawText: activeFile
+                          ? draftTexts[activeFile.fileId] ?? ""
+                          : "",
+                        diagnostics,
+                        focusLine: focusDebugLine,
+                        onRevertFile: handleRevertFile,
+                        onQuickFix: handleQuickFix,
+                      }}
                     />
                   )}
 
-                {viewMode === "formulas" && (
-                  <ThoughtConnectionsWorkspace
-                    doc={project.thoughtFormulas ?? createEmptyThoughtFormulas()}
-                    activeQuestionId={activeQuestionId}
-                    knownDialoguePaths={mapKnownFiles}
-                    dialoguePathsMissingStart={dialoguePathsMissingStart}
-                    castSpeakers={castSpeakerOptions}
-                    dialogueContentsByPath={dialogueContentsByPath}
-                    focusMode={focusMode}
-                    onFocusModeChange={setFocusMode}
-                    existingTresMeta={project.existingTresMeta}
-                    parseError={project.thoughtFormulasParseError}
-                    onResetParseError={handleResetCorruptFormulas}
-                    onChange={handleFormulasChange}
-                    onActiveQuestionIdChange={setActiveQuestionId}
-                    onQuestionIdRename={handleQuestionIdRename}
-                    onCreateQuestion={handleCreateQuestion}
-                    onOpenScript={openScriptFromMap}
-                    onPlayDialogueBranch={handlePlayDialogueBranch}
-                    onUndo={handleFormulasUndo}
-                    onRedo={handleFormulasRedo}
-                    canUndo={canUndoFormulas}
-                    canRedo={canRedoFormulas}
-                    externalTresRequest={tresRequestNonce}
-                  />
-                )}
+                  {activePage === "map" &&
+                    activeMapPath &&
+                    project.folioMaps?.[activeMapPath] && (
+                      <StoryMapPage
+                        mapProps={{
+                          mapPath: activeMapPath,
+                          doc: project.folioMaps[activeMapPath],
+                          knownFiles: mapKnownFiles,
+                          knownFolders: mapKnownFolders,
+                          formulas: project.thoughtFormulas,
+                          castEntries: castTokenEntries,
+                          onOpenQuestion: (qId) => {
+                            setActiveQuestionId(qId);
+                            lastAppliedRouteRef.current = "thoughts";
+                            setViewMode("formulas");
+                            navigateRoute("thoughts");
+                          },
+                          onChange: handleMapChange,
+                          onOpenScript: openScriptFromMap,
+                          onFocusFolder: focusFolderFromMap,
+                          onUndo: handleMapUndo,
+                          onRedo: handleMapRedo,
+                          canUndo: canUndoMap,
+                          canRedo: canRedoMap,
+                        }}
+                      />
+                    )}
 
-                {isMobile && (
-                  <div
-                    data-testid="mss-mobile-history-pill"
-                    className="mss-frosted mss-pill absolute right-2 top-2 z-20 flex items-center gap-0.5 border p-0.5 shadow-md"
-                    style={{
-                      borderColor: "var(--mss-border)",
-                      background: "var(--mss-card-bg)",
-                      color: "var(--mss-ink)",
-                    }}
-                  >
-                    <button
-                      type="button"
-                      data-testid="mss-undo"
-                      aria-label="Undo"
-                      disabled={!canUndo}
-                      onClick={handleActiveUndo}
-                      className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full disabled:opacity-35"
-                    >
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        aria-hidden="true"
-                      >
-                        <path d="M9 14 4 9l5-5" />
-                        <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5 5.5 5.5 0 0 1-5.5 5.5H11" />
-                      </svg>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="mss-redo"
-                      aria-label="Redo"
-                      disabled={!canRedo}
-                      onClick={handleActiveRedo}
-                      className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full disabled:opacity-35"
-                    >
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        aria-hidden="true"
-                      >
-                        <path d="m15 14 5-5-5-5" />
-                        <path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5 5.5 5.5 0 0 0 9.5 20H13" />
-                      </svg>
-                    </button>
-                  </div>
-                )}
+                  {activePage === "thoughts" && (
+                    <ThoughtConnectionsPage
+                      doc={project.thoughtFormulas ?? createEmptyThoughtFormulas()}
+                      activeQuestionId={activeQuestionId}
+                      knownDialoguePaths={mapKnownFiles}
+                      dialoguePathsMissingStart={dialoguePathsMissingStart}
+                      castSpeakers={castSpeakerOptions}
+                      dialogueContentsByPath={dialogueContentsByPath}
+                      focusMode={focusMode}
+                      onFocusModeChange={setFocusMode}
+                      existingTresMeta={project.existingTresMeta}
+                      parseError={project.thoughtFormulasParseError}
+                      onResetParseError={handleResetCorruptFormulas}
+                      onChange={handleFormulasChange}
+                      onActiveQuestionIdChange={setActiveQuestionId}
+                      onQuestionIdRename={handleQuestionIdRename}
+                      onCreateQuestion={handleCreateQuestion}
+                      onOpenScript={openScriptFromMap}
+                      onPlayDialogueBranch={handlePlayDialogueBranch}
+                      onUndo={handleFormulasUndo}
+                      onRedo={handleFormulasRedo}
+                      canUndo={canUndoFormulas}
+                      canRedo={canRedoFormulas}
+                      externalTresRequest={tresRequestNonce}
+                    />
+                  )}
+                </m.div>
 
                 <SimulatorDrawer
                   isOpen={simulatorOpen}
@@ -3005,18 +2913,8 @@ function AppInner() {
 
               {isMobile && (
                 <MobileBottomNav
-                  viewMode={viewMode}
-                  activeOverlay={activeOverlay}
-                  onChangeWorkspace={handleSelectWorkspace}
-                  onContextSlot4={() => {
-                    if (viewMode === "map") toggleOverlay("map-add");
-                    else if (viewMode === "formulas") toggleOverlay("words");
-                    else toggleOverlay("functions");
-                  }}
-                  onContextSlot5={() => {
-                    if (viewMode === "map") toggleOverlay("map-tools");
-                    else toggleOverlay("simulator");
-                  }}
+                  activePage={activePage}
+                  onSelectPage={handleSelectWorkspace}
                 />
               )}
 
