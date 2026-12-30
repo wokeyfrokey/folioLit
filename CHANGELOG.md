@@ -4,6 +4,66 @@ All notable changes to FolioLit (Master Script Studio) are documented here.
 Versions follow semantic release numbering; GitHub is the source of truth for
 issue threads.
 
+## v3.2.0 — Thought Connections, 1:1 Godot Benchmark & Consolidated Mobile Studio (2026-12-30)
+
+### Added — Thought Connections Word-Mixing Engine & Godot 4.7 `.tres` Emitter
+- **Git-tracked JSON sidecar (`thought_formulas.folioformula`, `schema_version: 1`).**
+  Stored deterministically at the repo root and hidden from the `.dialogue` script
+  list, with non-destructive parse-error guards so malformed JSON never overwrites
+  data on push.
+- **Pure domain engine (`src/core/thought-formulas.ts`).** Implements `{ kind, value }`
+  slot pills, canonical slot ordering, Tier 1/2/3/Draft derivation, explicit
+  in-tier priority reordering, cross-question ID/tag rename cascades, shadowing and
+  coverage analysis, `MISSING_START_TITLE` / `REPLY_SUMMARY_BBCODE_BRACKETS` /
+  `THOUGHT_TAG_NAME_COLLISION` linting, and deterministic Godot 4.7 `format=3`
+  `.tres` emission preserving existing `uid://` headers and safely pruning only
+  FolioLit-generated files.
+- **3-column Sugiyama authoring workspace (`src/studio/recipes/`).** Question
+  Anchor → Mix Cards → Dialogue Branch Portals with floating sidecar notes,
+  collapsible/resizable Words & Categories table, shared viewport-aware
+  `SlotPillPicker`, `.tres` Preview & Export Settings drawer, and isolated
+  undo/redo history (`useThoughtFormulasHistory`).
+
+### Added — Playable 1:1 Godot Gameplay Benchmark Simulator
+- **Exact runtime replica (`src/core/thought-simulator.ts`,
+  `ThoughtBenchmarkSimulator.tsx`).** Shares `compileQuestionReferenceTiers`
+  verbatim with the `.tres` emitter and mirrors `ThoughtsBubble`,
+  `ThoughtUIManager`, `ThoughtSystemManager`, and `QuestionReference` — including
+  chip conservation, `left_input` / `right_input` drop/tap/right-click return,
+  `EventBus.hovered_thought` telemetry, `Patched (Symmetric)` vs.
+  `Legacy (Left=ID, Right=Tag)` Tier 2 toggle, execution trace, N×N Pair Coverage
+  Matrix, and direct Play Reply Branch integration with `SimulatorDrawer`.
+
+### Changed — Consolidated 2-Tier Workspace UI & Smartphone/Tablet Ergonomics
+- **Single-row TopBar (`Script | Map | Thoughts`).** Moved contextual Script layout
+  modes (`Diagram | Split | Debug` desktop, `Diagram | Split` tablet) into a
+  floating frosted sub-mode pill (in-flow strip in `Debug`), collapsed secondary
+  utilities (`Features & Guide`, `Refresh API`, `Copy Writer Invite Link`,
+  `Disconnect Repository`, plus compact `Theme` / `Debug`) into the `⋯` overflow
+  menu, and preserved the `Sandbox Mode (Local Only)` indicator.
+- **Mutually-exclusive overlay coordinator (`StudioOverlayProvider`).** Routes
+  mobile and tablet drawers/sheets through a single `activeOverlay` state so
+  opening the Left Sidebar, Words Bank, Simulator, Linter, Changes, Branch, or
+  Functions sheet automatically dismisses any sibling.
+- **Chrome-aware `BottomSheet` system (`dockBetweenChrome`).** Workspace tool
+  sheets dock cleanly between the 48px mobile TopBar and 56px 5-slot thumb bar
+  (`Script | Map | Thoughts` + contextual actions), keeping navigation tappable
+  in 1 tap, while modals/pickers cover the full viewport.
+- **Smartphone Vertical Recipe Stack & 1-tap touch parity.** Thought Connections
+  opens in a grouped `T1` / `T2` / `T3` / `Draft` Vertical Recipe Stack on
+  `< 768px` with a 1-tap `Graph` toggle; sidebar expanded to 4 segmented mobile
+  tabs (`Files | Cast | Thoughts | Maps`) with touch-visible `⋯` action sheets;
+  and every drag/hover/right-click workflow has a `≥ 44px` tap equivalent
+  (`DialogueBranchPickerSheet`, `SlotPillPicker` sheet, tap-to-return benchmark
+  chips, Map `+ Add` / `Tools` sheets, floating Undo/Redo pill, `Open ↗` teleport).
+
+### Included since v3.1.0
+- Full Story Map (`.foliomap`) graph-editing tools, multi-edge parallel offsets,
+  Cut Connection mode (`X`), copy/paste/duplicate, isolated map undo/redo, and
+  hardening pass (`c0ec918`).
+- Team-readiness hardening, touch UX, and smart dialogue folder auto-detection
+  (`ce870bf`).
+
 ## v3.1.0 — Canvas Performance & Authoring UX (2026-12-19)
 
 ### Performance — Canvas pan/zoom (measured, not guessed)
