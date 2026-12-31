@@ -1,13 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DEFAULT_FOLDER_ID,
-  createCustomFolder,
+  createDefaultFolder,
+  createFolder,
   deleteCustomFolder,
   deleteScriptFile,
+  duplicateFile,
+  enforceDialogueExtension,
+  ensureFolderPath,
   isLocallyCreatedScript,
   moveFileToFolder,
+  moveFolder,
   renameCustomFolder,
   renameScriptFile,
+  resolveScriptFileRepoPath,
+  validateScriptFileName,
 } from "@core/ast/folder-model";
 import type { FolioNoteFile } from "@core/folionote";
 import {
@@ -97,6 +104,7 @@ import {
   deleteTagType,
   extractDialogueTagsByFile,
   formatLineTag,
+  parseLineTag,
   parseLineTags,
   removeTagInFile,
   renameTagInFile,
@@ -128,6 +136,7 @@ import {
   renameQuestionSpeaker,
   setBranchNextQuestion,
   slugifyFormulaId,
+  syncKeywordTagsToThoughts,
   type ThoughtFormulasDocument,
 } from "@core/thought-formulas";
 import { useThoughtFormulasHistory } from "./studio/recipes/useThoughtFormulasHistory";
@@ -972,6 +981,45 @@ function AppInner() {
       project?.thoughtFormulas ?? null
     );
   }, [effectiveLineTags, project?.files, project?.thoughtFormulas]);
+
+  /* All `keyword:` values from `tags.foliotags` presets + live script scans.
+   * Intentionally excludes `thoughtFormulas` from the dependency list so
+   * deleting a synced Thought does not immediately re-add it on the same
+   * project state; only script/tag loads or edits re-trigger the sync. */
+  const keywordTagValues = useMemo(() => {
+    const values: string[] = [];
+    for (const preset of effectiveLineTags.tags) {
+      if ((preset.typeKey ?? "").trim().toLowerCase() === "keyword") {
+        values.push(preset.value);
+      }
+    }
+    const byFile = project ? extractDialogueTagsByFile(project.files) : {};
+    for (const occurrences of Object.values(byFile)) {
+      for (const occ of occurrences) {
+        const parsed = parseLineTag(occ.rawTag);
+        if (
+          (parsed.typeKey ?? "").trim().toLowerCase() === "keyword" &&
+          parsed.value.trim()
+        ) {
+          values.push(parsed.value);
+        }
+      }
+    }
+    return values;
+  }, [effectiveLineTags, project?.files]);
+
+  // Auto-sync `keyword:` tags into Words & Categories as Thoughts. No-op when
+  // every keyword is already represented (same doc reference → no state churn).
+  useEffect(() => {
+    if (keywordTagValues.length === 0) return;
+    setProject((prev) => {
+      if (!prev || prev.thoughtFormulasParseError) return prev;
+      const base = prev.thoughtFormulas ?? createEmptyThoughtFormulas();
+      const next = syncKeywordTagsToThoughts(base, keywordTagValues);
+      if (next === base) return prev;
+      return { ...prev, thoughtFormulas: next };
+    });
+  }, [keywordTagValues]);
 
   const handleAddTagType = useCallback(
     (input: { key: string; label: string; color?: string; description?: string }) => {
@@ -2274,7 +2322,15 @@ function AppInner() {
     (fileId: string) => {
       flushLiveDraftsSync();
       setActiveFileId(fileId);
-      if (routePage === "files") {
+      // Clicking a script row from ANY workspace (map/thoughts/files) jumps
+      // straight to `#/script`; already-on-script clicks only select the file
+      // so split/debug sub-modes stay intact. Sidebar pill switching remains
+      // independent so files can still be dragged onto a map/thought canvas.
+      const onScriptRoute =
+        routePage === "script" &&
+        viewMode !== "map" &&
+        viewMode !== "formulas";
+      if (!onScriptRoute) {
         const target = lastScriptViewModeRef.current;
         setViewMode(isMobile && target === "split" ? "diagram" : target);
         lastAppliedRouteRef.current = "script";
@@ -2282,7 +2338,7 @@ function AppInner() {
         if (isCompact) closeOverlay();
       }
     },
-    [routePage, isMobile, isCompact, closeOverlay, navigateRoute]
+    [routePage, viewMode, isMobile, isCompact, closeOverlay, navigateRoute]
   );
 
   const activeContextLabel = useMemo(() => {
@@ -2846,16 +2902,19 @@ function AppInner() {
     []
   );
 
-  const handleCreateFolder = useCallback((name: string) => {
-    setProject((p) => {
-      if (!p) return p;
-      try {
-        return createCustomFolder(p, name);
-      } catch {
-        return p;
-      }
-    });
-  }, []);
+  const handleCreateFolder = useCallback(
+    (name: string, parentFolderId?: string | null) => {
+      setProject((p) => {
+        if (!p) return p;
+        try {
+          return createFolder(p, name, parentFolderId ?? null);
+        } catch {
+          return p;
+        }
+      });
+    },
+    []
+  );
 
   const handleRenameFolder = useCallback((id: string, name: string) => {
     setProject((p) => {
@@ -2868,42 +2927,157 @@ function AppInner() {
     });
   }, []);
 
-  const handleMoveFile = useCallback((fileId: string, targetFolderId: string) => {
+  const handleMoveFile = useCallback(
+    (fileId: string, targetFolderId: string | null) => {
+      setProject((p) => {
+        if (!p) return p;
+        try {
+          return moveFileToFolder(p, fileId, targetFolderId);
+        } catch {
+          // Stale/malformed drag payload or folder vanished mid-drag: keep state.
+          return p;
+        }
+      });
+    },
+    []
+  );
+
+  const handleMoveFolder = useCallback(
+    (folderId: string, targetParentFolderId: string | null) => {
+      setProject((p) => {
+        if (!p) return p;
+        try {
+          return moveFolder(p, folderId, targetParentFolderId);
+        } catch {
+          return p;
+        }
+      });
+    },
+    []
+  );
+
+  const handleDuplicateFile = useCallback((fileId: string) => {
     setProject((p) => {
       if (!p) return p;
       try {
-        return moveFileToFolder(p, fileId, targetFolderId);
+        return duplicateFile(p, fileId);
       } catch {
-        // Stale/malformed drag payload or folder vanished mid-drag: keep state.
         return p;
       }
     });
   }, []);
 
+  /**
+   * Creates a new `.dialogue` file inside `folderId`. Accepts GitHub-style
+   * slash paths (`week_1/jas/intro.dialogue`) by ensuring every missing
+   * intermediate folder first, then placing the script in the deepest folder.
+   */
   const handleCreateFile = useCallback((folderId: string, fileName: string) => {
     const source = projectRef.current;
     if (!source) return;
     const dialect = driverRegistry.getActiveDialect();
-    const fileId = `file_${Date.now()}`;
-    const folder = source.folders.find((f) => f.id === folderId);
-    const folderSlug = folder && !folder.isDefault ? folder.slug : "";
-    const baseDir = source.targetDialogueDir.replace(/\/+$/, "");
-    const repoPath = [baseDir, folderSlug, fileName].filter(Boolean).join("/");
+
+    let working = source;
+    let targetFolderId = folderId || DEFAULT_FOLDER_ID;
+    let leafName = fileName.trim();
+    const cleanedInput = leafName.replace(/^\/+|\/+$/g, "");
+    if (cleanedInput.includes("/")) {
+      const segments = cleanedInput.split("/");
+      const leaf = segments.pop()?.trim() ?? "";
+      if (!leaf) return;
+      try {
+        const ensured = ensureFolderPath(
+          working,
+          segments,
+          folderId || DEFAULT_FOLDER_ID
+        );
+        working = ensured.project;
+        targetFolderId = ensured.folder.id;
+      } catch {
+        return;
+      }
+      leafName = leaf;
+    }
+    const finalName = enforceDialogueExtension(leafName);
+    const folder =
+      working.folders.find((f) => f.id === targetFolderId) ??
+      working.folders.find((f) => f.isDefault || f.id === DEFAULT_FOLDER_ID) ??
+      createDefaultFolder();
+    const taken = Object.values(working.files)
+      .filter((f) => f.folderId === folder.id && !f.pendingDelete)
+      .map((f) => f.fileName);
+    if (validateScriptFileName(finalName, taken)) return;
+
+    const folderSlug = folder.isDefault ? "" : folder.slug;
+    const repoPath = resolveScriptFileRepoPath(
+      working.targetDialogueDir,
+      folder,
+      finalName
+    );
+    let fileId = `file_${Date.now()}`;
+    let suffix = 1;
+    while (working.files[fileId]) {
+      fileId = `file_${Date.now()}_${suffix++}`;
+    }
     const newFile = dialect.parseFile({
       fileId,
-      folderId: folder?.id ?? DEFAULT_FOLDER_ID,
+      folderId: folder.id,
       folderSlug,
-      fileName,
+      fileName: finalName,
       repoPath,
       baseBlobSha: null,
       rawText: "~ start\n\tNarrator: New scene.\n\t=> END\n",
       baselineText: "",
     });
-    setProject((prev) =>
-      prev ? { ...prev, files: { ...prev.files, [fileId]: newFile } } : prev
-    );
+    const next: NarrativeProjectAST = {
+      ...working,
+      files: { ...working.files, [fileId]: newFile },
+    };
+    setProject((prev) => (prev ? next : prev));
     setActiveFileId(fileId);
   }, []);
+
+  /** Imports a `.dialogue` dropped from the OS into an explicit folder. */
+  const handleImportFile = useCallback(
+    (folderId: string, fileName: string, rawText: string) => {
+      const dialect = driverRegistry.getActiveDialect();
+      const finalName = enforceDialogueExtension(fileName.trim());
+      setProject((prev) => {
+        if (!prev) return prev;
+        const folder =
+          prev.folders.find((f) => f.id === folderId) ??
+          prev.folders.find((f) => f.isDefault || f.id === DEFAULT_FOLDER_ID) ??
+          createDefaultFolder();
+        const taken = Object.values(prev.files)
+          .filter((f) => f.folderId === folder.id && !f.pendingDelete)
+          .map((f) => f.fileName);
+        if (validateScriptFileName(finalName, taken)) return prev;
+        const folderSlug = folder.isDefault ? "" : folder.slug;
+        const repoPath = resolveScriptFileRepoPath(
+          prev.targetDialogueDir,
+          folder,
+          finalName
+        );
+        let fileId = `file_${Date.now()}`;
+        let suffix = 1;
+        while (prev.files[fileId]) {
+          fileId = `file_${Date.now()}_${suffix++}`;
+        }
+        const newFile = dialect.parseFile({
+          fileId,
+          folderId: folder.id,
+          folderSlug,
+          fileName: finalName,
+          repoPath,
+          baseBlobSha: null,
+          rawText,
+          baselineText: "",
+        });
+        return { ...prev, files: { ...prev.files, [fileId]: newFile } };
+      });
+    },
+    []
+  );
 
   /** Sticky-note edits from the whiteboard persist onto the script record. */
   const handleFolioNotesChange = useCallback(
@@ -3614,6 +3788,7 @@ function AppInner() {
                   onRenameFile={handleRenameFile}
                   onDeleteFile={handleDeleteFile}
                   onMoveFile={handleMoveFile}
+                  onMoveFolder={handleMoveFolder}
                   onCreateFile={handleCreateFile}
                 />
 
@@ -3649,6 +3824,10 @@ function AppInner() {
                       onRenameFile={handleRenameFile}
                       onDeleteFile={handleDeleteFile}
                       onMoveFile={handleMoveFile}
+                      onMoveFolder={handleMoveFolder}
+                      onDuplicateFile={handleDuplicateFile}
+                      onRevertFile={handleRevertFile}
+                      onImportFile={handleImportFile}
                       characterRegistry={project.characterRegistry}
                       onCastAdd={(name) => {
                         registerCharacter(name);

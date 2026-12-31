@@ -302,16 +302,23 @@ describe("foliomap core", () => {
     expect(byLabel.get("Gab Done")!.position.x).toBeLessThan(
       byLabel.get("Week Done")!.position.x
     );
-    // Gate hubs sit LEFT of the `Not done` hub so its incoming wires read
-    // forward instead of forcing backward U-loops through the card columns.
-    expect(byLabel.get("Gab Done")!.position.x).toBeLessThan(
-      byLabel.get("Not done")!.position.x
+    // Middle return channel: `Not done` sits horizontally left of the two
+    // gates and vertically centered BETWEEN the Gab (top) and Jas (bottom)
+    // lanes, so loop-back wires never cross the `* Done -> Week Done` wires.
+    expect(byLabel.get("Not done")!.position.x).toBeLessThan(
+      byLabel.get("Gab Done")!.position.x
     );
-    expect(byLabel.get("Jas Done")!.position.x).toBeLessThan(
-      byLabel.get("Not done")!.position.x
+    expect(byLabel.get("Not done")!.position.x).toBeLessThan(
+      byLabel.get("Jas Done")!.position.x
     );
     expect(byLabel.get("Gab Done")!.position.y).toBeLessThan(
+      byLabel.get("Not done")!.position.y
+    );
+    expect(byLabel.get("Not done")!.position.y).toBeLessThan(
       byLabel.get("Jas Done")!.position.y
+    );
+    expect(byLabel.get("Week Done")!.position.y).toBe(
+      byLabel.get("Not done")!.position.y
     );
     expect(week.edges).toHaveLength(4);
     expect(
@@ -320,11 +327,34 @@ describe("foliomap core", () => {
       ["node_milestone_gab_done", "node_milestone_week_done"],
       ["node_milestone_jas_done", "node_milestone_week_done"],
     ]);
+    // Forward gates exit right into Week Done's left handle.
+    expect(
+      week.edges
+        .filter((e) => !e.isLoopBack)
+        .every(
+          (e) =>
+            e.sourceHandle === "right" && e.targetHandle === "left"
+        )
+    ).toBe(true);
+    // Loop-backs meet in the middle channel via vertical handles.
     expect(
       week.edges
         .filter((e) => e.target === "node_hub_not_done")
         .every((e) => e.isLoopBack === true && e.role === "loop_back")
     ).toBe(true);
+    const loopBySource = new Map(
+      week.edges
+        .filter((e) => e.target === "node_hub_not_done")
+        .map((e) => [e.source, e])
+    );
+    expect(loopBySource.get("node_milestone_gab_done")).toMatchObject({
+      sourceHandle: "bottom",
+      targetHandle: "top",
+    });
+    expect(loopBySource.get("node_milestone_jas_done")).toMatchObject({
+      sourceHandle: "top",
+      targetHandle: "bottom",
+    });
 
     const weekJson = serializeFolioMap(week);
     expect(weekJson).toContain('"mode": "week_flow"');
@@ -333,6 +363,10 @@ describe("foliomap core", () => {
     const roundTripped = parseFolioMap(weekJson);
     expect(roundTripped).toEqual(week);
     expect(serializeFolioMap(roundTripped)).toBe(weekJson);
+    // Auto-arrange reproduces the clean starter skeleton instead of stacking
+    // every anchor on the top spine.
+    const arranged = computeWeekFlowArrangement(week);
+    for (const n of week.nodes) expect(arranged[n.id]).toEqual(n.position);
   });
 
   it("FM-13: foliomap data cannot affect .dialogue parse/emit fidelity", () => {

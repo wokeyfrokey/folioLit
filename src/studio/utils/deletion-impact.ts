@@ -5,7 +5,10 @@
  * `.folionote` sticky notes, Story Map portals, Thought Connection combo rows,
  * and `branch_links` continuation keys.
  */
-import { resolveFolderRepoPath } from "@core/ast/folder-model";
+import {
+  getDescendantFolderIds,
+  resolveFolderRepoPath,
+} from "@core/ast/folder-model";
 import type { NarrativeProjectAST, ScriptFileAST } from "@core/ast/narrative-ast";
 import { findQuestionsReferencingDialogue } from "@core/thought-formulas";
 
@@ -55,13 +58,17 @@ function emptyImpact(): DeletionImpact {
 function buildImpact(
   project: NarrativeProjectAST,
   files: readonly ScriptFileAST[],
-  folderPath?: string
+  folderPaths?: readonly string[]
 ): DeletionImpact {
-  if (files.length === 0 && !folderPath) return emptyImpact();
+  if (files.length === 0 && (!folderPaths || folderPaths.length === 0)) {
+    return emptyImpact();
+  }
   const filePaths = new Set(
     files.map((file) => normalizePath(file.repoPath)).filter(Boolean)
   );
-  const normalizedFolderPath = folderPath ? normalizePath(folderPath) : null;
+  const normalizedFolderPaths = new Set(
+    (folderPaths ?? []).map(normalizePath).filter(Boolean)
+  );
 
   const mapRefs: DeletionMapRef[] = [];
   for (const [path, doc] of Object.entries(project.folioMaps ?? {})) {
@@ -73,7 +80,7 @@ function buildImpact(
       if (typeof data.path !== "string") return false;
       const nodePath = normalizePath(data.path);
       if (node.type === "dialogueFile") return filePaths.has(nodePath);
-      return normalizedFolderPath !== null && nodePath === normalizedFolderPath;
+      return normalizedFolderPaths.has(nodePath);
     });
     if (linked) {
       mapRefs.push({
@@ -148,9 +155,12 @@ export function getFolderDeletionImpact(
 ): DeletionImpact {
   const folder = project.folders.find((entry) => entry.id === folderId);
   if (!folder) return emptyImpact();
+  const subtree = getDescendantFolderIds(project.folders, folderId);
   const files = Object.values(project.files).filter(
-    (file) => file.folderId === folderId && !file.pendingDelete
+    (file) => subtree.has(file.folderId) && !file.pendingDelete
   );
-  const folderPath = resolveFolderRepoPath(project.targetDialogueDir, folder);
-  return buildImpact(project, files, folderPath);
+  const folderPaths = project.folders
+    .filter((entry) => subtree.has(entry.id))
+    .map((entry) => resolveFolderRepoPath(project.targetDialogueDir, entry));
+  return buildImpact(project, files, folderPaths);
 }

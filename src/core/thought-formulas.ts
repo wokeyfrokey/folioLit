@@ -717,6 +717,59 @@ export function slugifyFormulaId(label: string): string {
     .replace(/_+/g, "_");
 }
 
+/**
+ * Auto-syncs `keyword:` tag values (from `tags.foliotags` presets and live
+ * `.dialogue` script scans) into the Words & Categories bank as Thoughts.
+ *
+ * - Each trimmed, non-empty keyword becomes `{ thought_id: snake_case,
+ *   thought_name: value, tags: ["Keyword"] }`.
+ * - Existing Thoughts are never duplicated or overwritten: a keyword is
+ *   skipped when an existing Thought matches its derived `thought_id` OR its
+ *   `thought_name` case-insensitively (custom names/tags stay untouched).
+ * - `"Keyword"` is appended to `canonical_tags` only when at least one new
+ *   Thought is added and no case-insensitive match already exists.
+ * - Returns the SAME document reference when nothing was added so React state
+ *   never churns.
+ */
+export function syncKeywordTagsToThoughts(
+  doc: ThoughtFormulasDocument,
+  keywordValues: readonly string[]
+): ThoughtFormulasDocument {
+  const existingIds = new Set<string>();
+  const existingNames = new Set<string>();
+  for (const thought of doc.thoughts) {
+    existingIds.add(normKey(thought.thought_id));
+    existingNames.add(normKey(thought.thought_name));
+  }
+  const added: ThoughtItem[] = [];
+  for (const raw of keywordValues) {
+    const value = typeof raw === "string" ? raw.trim() : "";
+    if (!value) continue;
+    if (existingNames.has(normKey(value))) continue;
+    const thoughtId = slugifyFormulaId(value);
+    if (!thoughtId || !isValidFormulaId(thoughtId)) continue;
+    if (existingIds.has(normKey(thoughtId))) continue;
+    existingIds.add(normKey(thoughtId));
+    existingNames.add(normKey(value));
+    added.push({
+      thought_id: thoughtId,
+      thought_name: value,
+      tags: ["Keyword"],
+    });
+  }
+  if (added.length === 0) return doc;
+  const hasKeywordTag = doc.canonical_tags.some(
+    (tag) => normKey(tag) === "keyword"
+  );
+  return {
+    ...doc,
+    thoughts: [...doc.thoughts, ...added],
+    canonical_tags: hasKeywordTag
+      ? doc.canonical_tags
+      : [...doc.canonical_tags, "Keyword"],
+  };
+}
+
 export function generateFormulaUuid(prefix = "mix"): string {
   if (
     typeof crypto !== "undefined" &&
@@ -1077,6 +1130,69 @@ export function renameDialogueRefInFormulas(
     questions,
     ...(branchLinks !== undefined ? { branch_links: branchLinks } : {}),
   };
+}
+
+/**
+ * Removes every reference to a deleted `.dialogue` path from combo rows,
+ * canvas portal nodes, and `branch_links` keys. Used by recursive file/folder
+ * delete cascades; returns the same doc when nothing referenced the path.
+ */
+export function removeDialogueRefInFormulas(
+  doc: ThoughtFormulasDocument,
+  path: string
+): ThoughtFormulasDocument {
+  const norm = normalizeRepoPath(path);
+  if (!norm) return doc;
+  let anyTouched = false;
+
+  const questions = doc.questions.map((q) => {
+    let qTouched = false;
+    const combinations = q.combinations.filter((r) => {
+      const hit = normalizeRepoPath(r.dialoguePath) === norm;
+      if (hit) qTouched = true;
+      return !hit;
+    });
+    let portalNodes = q.canvas.portalNodes;
+    if (Object.keys(portalNodes).some((k) => normalizeRepoPath(k) === norm)) {
+      const nextPortals: Record<string, { x: number; y: number }> = {};
+      for (const [k, v] of Object.entries(portalNodes)) {
+        if (normalizeRepoPath(k) !== norm) nextPortals[k] = v;
+      }
+      portalNodes = nextPortals;
+      qTouched = true;
+    }
+    if (!qTouched) return q;
+    anyTouched = true;
+    return {
+      ...q,
+      combinations,
+      canvas: { ...q.canvas, portalNodes },
+    };
+  });
+
+  let branchLinks = doc.branch_links;
+  if (
+    branchLinks &&
+    Object.keys(branchLinks).some((k) => normalizeRepoPath(k) === norm)
+  ) {
+    const nextLinks: Record<string, BranchLinkEntry> = {};
+    for (const [k, v] of Object.entries(branchLinks)) {
+      const kn = normalizeRepoPath(k);
+      if (!kn || kn === norm) continue;
+      nextLinks[kn] = v;
+    }
+    branchLinks = Object.keys(nextLinks).length > 0 ? nextLinks : undefined;
+    anyTouched = true;
+  }
+
+  if (!anyTouched) return doc;
+  const next: ThoughtFormulasDocument = { ...doc, questions };
+  if (branchLinks !== undefined) {
+    next.branch_links = branchLinks;
+  } else {
+    delete next.branch_links;
+  }
+  return next;
 }
 
 /** Sets or clears (`null`) the downstream `next_question_id` for a `.dialogue` branch. */

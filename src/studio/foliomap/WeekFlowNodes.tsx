@@ -18,12 +18,19 @@ import {
 } from "@xyflow/react";
 import { MapSocketHandle } from "./MapSocketHandle";
 import { useFolioMapActions } from "./MapActionsContext";
+import {
+  resolveMilestoneAnchorKind,
+  WEEK_FLOW_ANCHOR_META,
+  WEEK_FLOW_QUESTION_ICON,
+  type WeekFlowAnchorKind,
+} from "./weekFlowMeta";
 
 export type WeekFlowChild = "gab" | "jas" | null;
 
 export interface MilestoneNodeData extends Record<string, unknown> {
   label: string;
   gate?: "gab" | "jas" | "week";
+  anchorKind?: WeekFlowAnchorKind;
   gabMin?: number;
   gabMax?: number;
   jasMin?: number;
@@ -34,6 +41,7 @@ export interface MilestoneNodeData extends Record<string, unknown> {
 
 export interface HubNodeData extends Record<string, unknown> {
   label: string;
+  anchorKind?: WeekFlowAnchorKind;
 }
 
 export interface QuestionBeatRowData {
@@ -212,23 +220,23 @@ export const MilestoneNode = React.memo(function MilestoneNode({
       )}`;
     }
   }
-  const accent =
-    gate === "gab"
-      ? "var(--tier-t1, #059669)"
-      : gate === "jas"
-        ? "var(--tier-t2, #0284c7)"
-        : gate === "week"
-          ? "var(--mss-cta)"
-          : "var(--mss-ink-muted)";
+  const anchorKind =
+    d.anchorKind ?? resolveMilestoneAnchorKind({ gate, label: d.label });
+  const anchorMeta = WEEK_FLOW_ANCHOR_META[anchorKind];
+  const AnchorIcon = anchorMeta.icon;
+  const accent = anchorMeta.accent;
   return (
     <div
       data-testid="mss-map-milestone-node"
       data-gate={gate ?? ""}
+      data-anchor-kind={anchorKind}
       data-incomplete={d.incomplete ? "true" : "false"}
       className="relative w-[220px] text-xs"
       title={d.label}
     >
       <MapSocketHandle id="left" type="target" position={Position.Left} />
+      <MapSocketHandle id="bottom" type="source" position={Position.Bottom} />
+      <MapSocketHandle id="top" type="source" position={Position.Top} />
       {/* Uniform card anatomy: 12px radius, 1.5px border, 10px/14px padding,
           one subtle shadow. The gate hue reads as a 3px inner accent bar
           inside an overflow-hidden surface — never a thick border-left, which
@@ -252,9 +260,11 @@ export const MilestoneNode = React.memo(function MilestoneNode({
           style={{ background: accent }}
         />
         <div className="flex items-center gap-1.5">
-          <span aria-hidden className="shrink-0">
-            🏁
-          </span>
+          <AnchorIcon
+            className="h-3.5 w-3.5 shrink-0"
+            style={{ color: accent }}
+            aria-hidden="true"
+          />
           <span className="min-w-0 flex-1 truncate font-bold">{d.label}</span>
           {isGate && d.incomplete && (
             <span
@@ -299,13 +309,19 @@ export const MilestoneNode = React.memo(function MilestoneNode({
 
 export const HubNode = React.memo(function HubNode({ data, selected }: NodeProps) {
   const d = data as unknown as HubNodeData;
+  const anchorKind = d.anchorKind ?? "not_done";
+  const anchorMeta = WEEK_FLOW_ANCHOR_META[anchorKind];
+  const AnchorIcon = anchorMeta.icon;
   return (
     <div
       data-testid="mss-map-hub-node"
+      data-anchor-kind={anchorKind}
       className="relative w-[180px] text-xs"
       title={`${d.label} — outgoing edges are loop-backs`}
     >
       <MapSocketHandle id="left" type="target" position={Position.Left} />
+      <MapSocketHandle id="top" type="target" position={Position.Top} />
+      <MapSocketHandle id="bottom" type="target" position={Position.Bottom} />
       {/* Same 12px rounded anatomy as the milestone cards (dashed border keeps
           the "condition hub" semantics); the old pill capsule no longer
           mismatches the rectangular gate cards beside it. */}
@@ -323,9 +339,11 @@ export const HubNode = React.memo(function HubNode({ data, selected }: NodeProps
         }}
       >
         <div className="flex items-center gap-1.5">
-          <span aria-hidden className="shrink-0">
-            🔀
-        </span>
+          <AnchorIcon
+            className="h-3.5 w-3.5 shrink-0"
+            style={{ color: anchorMeta.accent }}
+            aria-hidden="true"
+          />
         <span className="min-w-0 flex-1 truncate font-semibold">{d.label}</span>
         </div>
       </div>
@@ -414,9 +432,11 @@ export const QuestionBeatNode = React.memo(function QuestionBeatNode({
           open();
         }}
       >
-        <span aria-hidden className="mt-0.5 shrink-0">
-          ❓
-        </span>
+        <WEEK_FLOW_QUESTION_ICON
+          className="mt-0.5 h-3.5 w-3.5 shrink-0"
+          style={{ color: "var(--mss-ink-muted)" }}
+          aria-hidden="true"
+        />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <span

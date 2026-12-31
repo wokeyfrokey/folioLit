@@ -3,6 +3,13 @@
  * preview extraction, filename splitting, and link lookup are unit-testable.
  */
 import type { BeatNode, ScriptFileAST } from "@core/ast/narrative-ast";
+import {
+  getDescendantFolderIds,
+  isDefaultFolder,
+  isGitKeepFileName,
+  normalizeParentFolderId,
+  type ScriptFolder,
+} from "@core/ast/folder-model";
 import { stripBBCode } from "@drivers/dialects/godot-nathan-hoad/bbcode-utils";
 
 export interface ScriptNameParts {
@@ -159,16 +166,66 @@ export function storyMapRefsForScript(
   return refs.sort((a, b) => a.path.localeCompare(b.path));
 }
 
-/** Counts non-pending-deleted scripts inside one folder. */
+/**
+ * Counts non-pending-deleted scripts inside one folder. When `folders` is
+ * supplied the count is recursive across the folder's nested descendants.
+ */
 export function countFolderScripts(
-  files: Readonly<Record<string, Pick<ScriptFileAST, "folderId" | "pendingDelete">>>,
-  folderId: string
+  files: Readonly<
+    Record<
+      string,
+      Pick<ScriptFileAST, "folderId" | "pendingDelete"> & { fileName?: string }
+    >
+  >,
+  folderId: string,
+  folders?: readonly ScriptFolder[]
 ): number {
+  const scope = folders
+    ? getDescendantFolderIds(folders, folderId)
+    : new Set([folderId]);
   let count = 0;
   for (const file of Object.values(files)) {
-    if (file.folderId === folderId && !file.pendingDelete) count += 1;
+    if (
+      scope.has(file.folderId) &&
+      !file.pendingDelete &&
+      !(file.fileName && isGitKeepFileName(file.fileName))
+    ) {
+      count += 1;
+    }
   }
   return count;
+}
+
+export function countFolderChildren(
+  folders: readonly ScriptFolder[],
+  parentFolderId: string | null
+): { folderCount: number; scriptCount: number; folders: ScriptFolder[] } {
+  const parent = normalizeParentFolderId(parentFolderId);
+  const children = folders
+    .filter(
+      (f) => !isDefaultFolder(f) && normalizeParentFolderId(f.parentId) === parent
+    )
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return { folderCount: children.length, scriptCount: 0, folders: children };
+}
+
+/** Human-readable nested folder path (`Week 1 / Jas`). */
+export function folderPathLabel(
+  folders: readonly ScriptFolder[],
+  folderId: string | null | undefined
+): string {
+  if (!folderId || folderId === "__default__") return "Default";
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const parts: string[] = [];
+  const seen = new Set<string>();
+  let current = byId.get(folderId);
+  while (current && !seen.has(current.id)) {
+    seen.add(current.id);
+    parts.unshift(current.name);
+    const parentId = normalizeParentFolderId(current.parentId);
+    current = parentId ? byId.get(parentId) : undefined;
+  }
+  return parts.length > 0 ? parts.join(" / ") : "Default";
 }
 
 /** Display name for a folder (Default folder is always labelled "Default"). */

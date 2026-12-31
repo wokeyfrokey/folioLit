@@ -28,29 +28,6 @@ export interface MapEdgeData extends Record<string, unknown> {
   branchLinkPath?: string;
 }
 
-/** Routes a loop-back edge down into the bottom return channel so it never
- *  cuts across combo outcome cards between its source and target. */
-function buildLoopBackPath(
-  sourceX: number,
-  sourceY: number,
-  targetX: number,
-  targetY: number
-): { path: string; labelX: number; labelY: number } {
-  // Endpoints stay exactly on the source/target handle anchors — every offset
-  // lives in the intermediate control points so the wire never detaches from
-  // its dot. The route exits right, sweeps on a below-the-tracks lane
-  // (>= 96px clearance under the deepest card), and re-enters the target
-  // handle horizontally from its outside, so it can never slice through a
-  // node body even when the target sits in the same or a backward column.
-  const drop = Math.max(sourceY, targetY) + 96;
-  const c1x = sourceX + 80;
-  const c2x = targetX - 80;
-  const path = `M ${sourceX},${sourceY} C ${c1x},${drop} ${c2x},${drop} ${targetX},${targetY}`;
-  const labelX = (sourceX + targetX) / 2;
-  const labelY = (sourceY + targetY + 6 * drop) / 8;
-  return { path, labelX, labelY };
-}
-
 function handleDir(pos: Position): number {
   return pos === Position.Left ? -1 : 1;
 }
@@ -135,29 +112,32 @@ export const MapEdge = React.memo(function MapEdge({
   const projected = edgeData.projectedFromFormula === true;
   const branchWire = edgeData.projectedFromBranchLink === true;
   const projectedLook = projected || branchWire;
-  const geom = loopBack
-    ? buildLoopBackPath(sourceX, sourceY, targetX, targetY)
-    : effectiveOffset === 0
-      ? (() => {
-          const [path, labelX, labelY] = getBezierPath({
-            sourceX,
-            sourceY,
-            sourcePosition,
-            targetX,
-            targetY,
-            targetPosition,
-          });
-          return { path, labelX, labelY };
-        })()
-      : buildOffsetBezier(
+  // Loop-back wires use the same handle-aware bezier as forward wires: the
+  // source/target handle orientations (e.g. Gab Done bottom → Not done top,
+  // Jas Done top → Not done bottom) decide the exit/entry directions. No
+  // forced below-the-tracks drop means no oversized control point or downward
+  // V-spike, and the wire stays inside the middle return channel.
+  const geom = loopBack || effectiveOffset === 0
+    ? (() => {
+        const [path, labelX, labelY] = getBezierPath({
           sourceX,
           sourceY,
           sourcePosition,
           targetX,
           targetY,
           targetPosition,
-          effectiveOffset
-        );
+        });
+        return { path, labelX, labelY };
+      })()
+    : buildOffsetBezier(
+        sourceX,
+        sourceY,
+        sourcePosition,
+        targetX,
+        targetY,
+        targetPosition,
+        effectiveOffset
+      );
 
   const displayLabel =
     typeof label === "string"

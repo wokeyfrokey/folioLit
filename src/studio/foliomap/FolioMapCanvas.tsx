@@ -31,24 +31,19 @@ import {
 import "@xyflow/react/dist/style.css";
 import {
   BoxSelect,
-  CircleCheck,
-  CircleUser,
   ClipboardPaste,
   Copy,
-  Flag,
-  GitBranch,
   Hand,
   Lasso,
+  Map as MapIcon,
   MoreHorizontal,
   MousePointer2,
   Plus,
   Redo2,
   Scissors,
   Trash2,
-  Trophy,
   Undo2,
   Workflow,
-  type LucideIcon,
 } from "lucide-react";
 import {
   addFolioMapEdge,
@@ -108,6 +103,12 @@ import {
   type QuestionBeatNodeData,
   type QuestionBeatRowData,
 } from "./WeekFlowNodes";
+import {
+  resolveMilestoneAnchorKind,
+  WEEK_FLOW_GATE_PALETTE_ITEMS,
+  WEEK_FLOW_HUB_PALETTE_ITEM,
+  WEEK_FLOW_QUESTION_ICON,
+} from "./weekFlowMeta";
 
 /** Module scope: React Flow must never see a fresh nodeTypes/edgeTypes object. */
 const mapNodeTypes = {
@@ -143,28 +144,6 @@ const snap = (v: number) => Math.round(v / GRID) * GRID;
 const MIME_MAP_QUESTION = "application/x-foliolit-map-question";
 const MIME_MAP_GATE = "application/x-foliolit-map-gate";
 const MIME_MAP_HUB = "application/x-foliolit-map-hub";
-
-const WEEK_FLOW_GATE_ITEMS: ReadonlyArray<{
-  label: string;
-  gate?: "gab" | "jas" | "week";
-  icon: LucideIcon;
-  accent: string;
-}> = [
-  { label: "Week Start", icon: Flag, accent: "var(--mss-ink-muted)" },
-  {
-    label: "Gab Done",
-    gate: "gab",
-    icon: CircleCheck,
-    accent: "var(--tier-t1, #059669)",
-  },
-  {
-    label: "Jas Done",
-    gate: "jas",
-    icon: CircleUser,
-    accent: "var(--tier-t2, #0284c7)",
-  },
-  { label: "Week Done", gate: "week", icon: Trophy, accent: "var(--mss-cta)" },
-];
 
 function defaultNodeSize(type: string): { w: number; h: number } {
   switch (type) {
@@ -355,7 +334,14 @@ function docToNodes(
       const md = n.data as FolioMapMilestoneData;
       const gate = milestoneGateKind(md);
       const rollup = derived.rollups[n.id];
-      const data: MilestoneNodeData = { label: md.label };
+      const data: MilestoneNodeData = {
+        label: md.label,
+        anchorKind: resolveMilestoneAnchorKind({
+          gate: gate ?? undefined,
+          milestoneKind: md.milestoneKind,
+          label: md.label,
+        }),
+      };
       if (gate) data.gate = gate;
       if (rollup) {
         data.gabMin = rollup.gab.min;
@@ -369,7 +355,7 @@ function docToNodes(
     }
     if (n.type === "hub") {
       const hd = n.data as { label: string };
-      const data: HubNodeData = { label: hd.label };
+      const data: HubNodeData = { label: hd.label, anchorKind: "not_done" };
       return { ...base, data };
     }
     if (n.type === "questionBeat") {
@@ -2254,7 +2240,11 @@ function FolioMapCanvasInner({
             background: "var(--mss-card-bg)",
           }}
         >
-          <span aria-hidden>🗺️</span>
+          <MapIcon
+            className="h-3.5 w-3.5 shrink-0"
+            style={{ color: "var(--mss-ink-muted)" }}
+            aria-hidden="true"
+          />
           <input
             ref={titleDraft.ref}
             aria-label="Story map title"
@@ -2390,7 +2380,11 @@ function FolioMapCanvasInner({
                     className="flex cursor-grab items-center gap-1.5 rounded border px-1.5 py-1 select-none"
                     style={{ borderColor: "var(--mss-border)" }}
                   >
-                    <span aria-hidden>❓</span>
+                    <WEEK_FLOW_QUESTION_ICON
+                      className="h-3.5 w-3.5 shrink-0"
+                      style={{ color: "var(--mss-ink-muted)" }}
+                      aria-hidden="true"
+                    />
                     <span className="min-w-0 flex-1 truncate font-medium">
                       {q.question_name || q.question_id}
                     </span>
@@ -2444,7 +2438,7 @@ function FolioMapCanvasInner({
               >
                 {isMobile ? "Anchors — tap + to place" : "Anchors — drag onto the map"}
               </div>
-              {WEEK_FLOW_GATE_ITEMS.map((item) => (
+              {WEEK_FLOW_GATE_PALETTE_ITEMS.map((item) => (
                 <div
                   key={item.label}
                   draggable
@@ -2512,9 +2506,9 @@ function FolioMapCanvasInner({
                 className="flex cursor-grab items-center gap-1.5 rounded border px-1.5 py-1 select-none"
                 style={{ borderColor: "var(--mss-border)" }}
               >
-                <GitBranch
+                <WEEK_FLOW_HUB_PALETTE_ITEM.icon
                   className="h-3.5 w-3.5 shrink-0"
-                  style={{ color: "var(--mss-warning, #d97706)" }}
+                  style={{ color: WEEK_FLOW_HUB_PALETTE_ITEM.accent }}
                   aria-hidden="true"
                 />
                 <span className="min-w-0 flex-1 truncate font-medium">

@@ -256,15 +256,28 @@ function cloneFolioMapNodeData(
 }
 
 const WEEK_FLOW_STARTER_POSITIONS = {
-  // Strict left-to-right lanes on the 16px grid: gate hubs sit to the LEFT of
-  // every consumer, so `Gab/Jas Done -> Not done` wires read forward instead
-  // of forcing backward U-loops through the card columns.
-  weekStart: { x: 80, y: 256 },
-  gabDone: { x: 336, y: 144 },
-  jasDone: { x: 336, y: 384 },
-  notDone: { x: 656, y: 384 },
-  weekDone: { x: 656, y: 144 },
+  // Story-map skeleton on the 16px grid: `Week Start` on the far left,
+  // `Gab Done` / `Jas Done` in the upper/lower lanes, `Not done` centered in
+  // the middle return channel between the two lanes (slightly left of the
+  // gates) and `Week Done` on the far right. Loop-back wires stay inside the
+  // channel and never cross the solid `* Done -> Week Done` wires.
+  weekStart: { x: 64, y: 240 },
+  gabDone: { x: 416, y: 112 },
+  jasDone: { x: 416, y: 368 },
+  notDone: { x: 336, y: 240 },
+  weekDone: { x: 736, y: 240 },
 } as const;
+
+const WEEK_FLOW_STARTER_ROLE_POSITIONS: Record<
+  "week_start" | "gab_done" | "jas_done" | "not_done" | "week_done",
+  { x: number; y: number }
+> = {
+  week_start: WEEK_FLOW_STARTER_POSITIONS.weekStart,
+  gab_done: WEEK_FLOW_STARTER_POSITIONS.gabDone,
+  jas_done: WEEK_FLOW_STARTER_POSITIONS.jasDone,
+  not_done: WEEK_FLOW_STARTER_POSITIONS.notDone,
+  week_done: WEEK_FLOW_STARTER_POSITIONS.weekDone,
+};
 
 /**
  * Empty graph for `agnostic` maps; for `week_flow` maps the starter skeleton
@@ -318,16 +331,22 @@ export function createEmptyFolioMap(
         id: "edge_gab_done_week_done",
         source: "node_milestone_gab_done",
         target: "node_milestone_week_done",
+        sourceHandle: "right",
+        targetHandle: "left",
       },
       {
         id: "edge_jas_done_week_done",
         source: "node_milestone_jas_done",
         target: "node_milestone_week_done",
+        sourceHandle: "right",
+        targetHandle: "left",
       },
       {
         id: "edge_gab_done_not_done",
         source: "node_milestone_gab_done",
         target: "node_hub_not_done",
+        sourceHandle: "bottom",
+        targetHandle: "top",
         isLoopBack: true,
         role: "loop_back",
       },
@@ -335,6 +354,8 @@ export function createEmptyFolioMap(
         id: "edge_jas_done_not_done",
         source: "node_milestone_jas_done",
         target: "node_hub_not_done",
+        sourceHandle: "top",
+        targetHandle: "bottom",
         isLoopBack: true,
         role: "loop_back",
       },
@@ -1534,11 +1555,54 @@ function estimateWeekFlowNodeHeight(
  * sequential band offsets computed from the real tallest card in the preceding
  * band so expanded multi-row cards never overlap across lanes.
  */
+type WeekFlowStarterRole = keyof typeof WEEK_FLOW_STARTER_ROLE_POSITIONS;
+
+function weekFlowStarterRole(n: FolioMapNode): WeekFlowStarterRole | null {
+  if (n.type === "milestone") {
+    const d = n.data as FolioMapMilestoneData;
+    if (d.milestoneKind) return d.milestoneKind;
+    const gate = milestoneGateKind(d);
+    if (gate === "gab") return "gab_done";
+    if (gate === "jas") return "jas_done";
+    if (gate === "week") return "week_done";
+    if ((d.label ?? "").trim().toLowerCase() === "week start") {
+      return "week_start";
+    }
+    return null;
+  }
+  if (n.type === "hub") {
+    const d = n.data as FolioMapHubData;
+    if (d.hubKind === "not_done") return "not_done";
+    if ((d.label ?? "").trim().toLowerCase() === "not done") {
+      return "not_done";
+    }
+    return null;
+  }
+  return null;
+}
+
 export function computeWeekFlowArrangement(
   map: FolioMapDocument,
   formulas?: ThoughtFormulasDocument | null,
   castEntries?: readonly WeekFlowCastEntry[]
 ): Record<string, { x: number; y: number }> {
+  // Starter skeleton (only the 5 Week Flow anchors): reproduce the clean
+  // middle-channel layout deterministically instead of stacking every anchor
+  // on the top spine, so auto-arrange never re-creates crossed loop wires.
+  const starterPositions: Record<string, { x: number; y: number }> = {};
+  const starterRoles = new Set<WeekFlowStarterRole>();
+  let starterOnly = map.nodes.length > 0;
+  for (const n of map.nodes) {
+    const role = weekFlowStarterRole(n);
+    if (!role || starterRoles.has(role)) {
+      starterOnly = false;
+      break;
+    }
+    starterRoles.add(role);
+    starterPositions[n.id] = { ...WEEK_FLOW_STARTER_ROLE_POSITIONS[role] };
+  }
+  if (starterOnly && starterRoles.size === 5) return starterPositions;
+
   const nodeById = new Map(map.nodes.map((n) => [n.id, n]));
   // Forward edges only (skip explicit loop-backs and hub outgoing edges).
   const fwd: Array<{ source: string; target: string }> = [];

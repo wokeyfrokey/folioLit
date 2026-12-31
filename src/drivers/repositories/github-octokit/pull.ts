@@ -640,10 +640,12 @@ export async function pullGitHubWorkspace(
 
       if (isInDialogueDir(entry.path, normDir)) {
         const rel = relativeToDialogueDir(entry.path, normDir);
-        const slashIdx = rel.indexOf("/");
-        if (slashIdx > 0) {
-          const folderSlug = rel.slice(0, slashIdx);
-          customFolderSlugs.add(folderSlug);
+        const lastSlash = rel.lastIndexOf("/");
+        if (lastSlash > 0) {
+          customFolderSlugs.add(rel.slice(0, lastSlash));
+        }
+        if (rel.split("/").pop()?.toLowerCase() === ".gitkeep") {
+          metadataEntries.push({ path: entry.path, sha: entry.sha });
         }
         if (entry.path.toLowerCase().endsWith(".dialogue")) {
           dialogueEntries.push({ path: entry.path, sha: entry.sha });
@@ -698,7 +700,7 @@ export async function pullGitHubWorkspace(
           item.sha
         );
         const rel = relativeToDialogueDir(item.path, normDir);
-        const slashIdx = rel.indexOf("/");
+        const slashIdx = rel.lastIndexOf("/");
         const folderSlug = slashIdx > 0 ? rel.slice(0, slashIdx) : "";
         const fileName = slashIdx > 0 ? rel.slice(slashIdx + 1) : rel;
         fetchedCount += 1;
@@ -739,16 +741,42 @@ export async function pullGitHubWorkspace(
 
     const folders: ScriptFolder[] = [createDefaultFolder()];
     let order = 1;
-    for (const slug of Array.from(customFolderSlugs).sort()) {
-      const safeSlug = sanitizeFolderSlug(slug);
-      folders.push({
-        id: `folder_${safeSlug.toLowerCase().replace(/[^a-z0-9]+/g, "_")}_${order}`,
-        name: safeSlug,
-        slug: safeSlug,
-        isDefault: false,
-        isImmutable: false,
-        order: order++,
-      });
+    const folderBySlug = new Map<string, ScriptFolder>();
+    const sortedFolderPaths = Array.from(customFolderSlugs).sort();
+    const ensurePulledFolder = (rawPath: string): ScriptFolder | null => {
+      const segments = rawPath
+        .replace(/\\/g, "/")
+        .split("/")
+        .map((seg) => seg.trim())
+        .filter(Boolean);
+      let parent: ScriptFolder | null = null;
+      let prefix = "";
+      let created: ScriptFolder | null = null;
+      for (const segment of segments) {
+        const safeSegment = sanitizeFolderSlug(segment);
+        prefix = prefix ? `${prefix}/${safeSegment}` : safeSegment;
+        const key = prefix.toLowerCase();
+        let folder = folderBySlug.get(key);
+        if (!folder) {
+          folder = {
+            id: `folder_${prefix.toLowerCase().replace(/[^a-z0-9]+/g, "_")}_${order}`,
+            name: safeSegment,
+            slug: prefix,
+            isDefault: false,
+            isImmutable: false,
+            order: order++,
+            parentId: parent ? parent.id : null,
+          };
+          folders.push(folder);
+          folderBySlug.set(key, folder);
+        }
+        parent = folder;
+        created = folder;
+      }
+      return created;
+    };
+    for (const folderPath of sortedFolderPaths) {
+      ensurePulledFolder(folderPath);
     }
 
     // Sticky-note sidecars map back onto the script they annotate; orphans

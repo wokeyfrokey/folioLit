@@ -5,7 +5,10 @@ import {
   renameRefInFolioMap,
   type FolioMapDocument,
 } from "../foliomap";
-import { renameDialogueRefInFormulas } from "../thought-formulas";
+import {
+  removeDialogueRefInFormulas,
+  renameDialogueRefInFormulas,
+} from "../thought-formulas";
 import type { NarrativeProjectAST, ScriptFileAST } from "./narrative-ast";
 
 export const DEFAULT_FOLDER_ID = "__default__" as const;
@@ -34,16 +37,21 @@ export const ScriptFolderSchema = z.object({
   isImmutable: z.boolean(),
   order: z.number().int().min(0),
   hasGitkeep: z.boolean().optional(),
+  /** Parent custom folder id; `null`/undefined means the dialogue root. */
+  parentId: z.string().nullable().optional(),
 });
 
 export interface ScriptFolder {
   id: string;
   name: string;
+  /** Full repo-relative folder path below `targetDialogueDir` (e.g. `Week 1/Jas`). */
   slug: string;
   isDefault: boolean;
   isImmutable: boolean;
   order: number;
   hasGitkeep?: boolean;
+  /** Parent custom folder id; `null`/undefined means the dialogue root. */
+  parentId?: string | null;
 }
 
 export class ImmutableFolderError extends Error {
@@ -87,6 +95,22 @@ const WINDOWS_RESERVED_NAMES = new Set([
   "LPT9",
 ]);
 
+/** True for the immutable singleton Default folder. */
+export function isDefaultFolder(folder: Pick<ScriptFolder, "id" | "isDefault">): boolean {
+  return folder.id === DEFAULT_FOLDER_ID || folder.isDefault === true;
+}
+
+/**
+ * Canonicalizes a parent folder id. The Default folder is the root container,
+ * so `DEFAULT_FOLDER_ID` maps to `null` (top-level custom folders).
+ */
+export function normalizeParentFolderId(
+  parentId?: string | null
+): string | null {
+  if (!parentId || parentId === DEFAULT_FOLDER_ID) return null;
+  return parentId;
+}
+
 /**
  * Creates the canonical indestructible singleton Default folder.
  */
@@ -98,6 +122,7 @@ export function createDefaultFolder(): ScriptFolder {
     isDefault: true,
     isImmutable: true,
     order: 0,
+    parentId: null,
   };
 }
 
@@ -126,12 +151,20 @@ export function ensureDefaultFolder(
     .filter((f) => f.id !== DEFAULT_FOLDER_ID && !f.isDefault)
     .map((f, idx) => ({
       ...f,
+      parentId: normalizeParentFolderId(f.parentId),
       isDefault: false,
       isImmutable: false,
       order: idx + 1,
     }));
 
-  return [createDefaultFolder(), ...customFolders];
+  const ids = new Set(customFolders.map((f) => f.id));
+  const normalized = customFolders.map((f) =>
+    f.parentId && (!ids.has(f.parentId) || f.parentId === f.id)
+      ? { ...f, parentId: null }
+      : f
+  );
+
+  return [createDefaultFolder(), ...normalized];
 }
 
 /**
@@ -171,16 +204,88 @@ function normalizeRepoDir(dir: string): string {
   return dir.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
 }
 
+/** Direct child folders of `parentFolderId` (`null` / Default = root). */
+export function getChildFolders(
+  folders: readonly ScriptFolder[],
+  parentFolderId?: string | null
+): ScriptFolder[] {
+  const parent = normalizeParentFolderId(parentFolderId);
+  return folders.filter(
+    (f) => !isDefaultFolder(f) && normalizeParentFolderId(f.parentId) === parent
+  );
+}
+
+/** Ancestor folders from top-level down to the direct parent (excludes `folderId`). */
+export function getFolderAncestors(
+  folders: readonly ScriptFolder[],
+  folderId: string
+): ScriptFolder[] {
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const chain: ScriptFolder[] = [];
+  const seen = new Set<string>();
+  let current = byId.get(folderId);
+  if (!current) return chain;
+  let parentId = normalizeParentFolderId(current.parentId);
+  while (parentId && !seen.has(parentId)) {
+    seen.add(parentId);
+    const parent = byId.get(parentId);
+    if (!parent || isDefaultFolder(parent)) break;
+    chain.unshift(parent);
+    parentId = normalizeParentFolderId(parent.parentId);
+  }
+  return chain;
+}
+
+/** Full folder chain from top-level down to and including `folderId`. */
+export function getFolderTrail(
+  folders: readonly ScriptFolder[],
+  folderId: string | null | undefined
+): ScriptFolder[] {
+  if (!folderId || folderId === DEFAULT_FOLDER_ID) return [];
+  const folder = folders.find((f) => f.id === folderId);
+  if (!folder) return [];
+  return [...getFolderAncestors(folders, folderId), folder];
+}
+
+/** `folderId` plus every descendant folder id (cycle-safe). */
+export function getDescendantFolderIds(
+  folders: readonly ScriptFolder[],
+  folderId: string
+): Set<string> {
+  const result = new Set<string>([folderId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const folder of folders) {
+      if (isDefaultFolder(folder) || result.has(folder.id)) continue;
+      const parent = normalizeParentFolderId(folder.parentId);
+      if (parent && result.has(parent)) {
+        result.add(folder.id);
+        changed = true;
+      }
+    }
+  }
+  return result;
+}
+
+export function getFolderDepth(
+  folders: readonly ScriptFolder[],
+  folderId: string
+): number {
+  return getFolderAncestors(folders, folderId).length;
+}
+
 /**
  * Maps a ScriptFolder to its target repository directory path.
- * Default maps directly to `targetDialogueDir`; custom folders map to `targetDialogueDir/<slug>`.
+ * Default maps directly to `targetDialogueDir`; custom folders map to
+ * `targetDialogueDir/<slug>`, where `slug` is the full nested path.
  */
 export function resolveFolderRepoPath(
   targetDialogueDir: string,
   folder: ScriptFolder
 ): string {
   const base = normalizeRepoDir(targetDialogueDir);
-  if (folder.id === DEFAULT_FOLDER_ID || folder.isDefault || folder.slug === "") {
+  if (isDefaultFolder(folder) || folder.slug === "") {
     return base;
   }
   return base ? `${base}/${folder.slug}` : folder.slug;
@@ -199,8 +304,226 @@ export function resolveScriptFileRepoPath(
   return folderPath ? `${folderPath}/${cleanFile}` : cleanFile;
 }
 
+function siblingFolderNameTaken(
+  folders: readonly ScriptFolder[],
+  parentFolderId: string | null,
+  name: string,
+  excludeId?: string
+): boolean {
+  const target = name.trim().toLowerCase();
+  return folders.some(
+    (f) =>
+      !isDefaultFolder(f) &&
+      f.id !== excludeId &&
+      normalizeParentFolderId(f.parentId) === parentFolderId &&
+      f.name.trim().toLowerCase() === target
+  );
+}
+
+function uniqueFolderId(
+  folders: readonly ScriptFolder[],
+  baseName: string
+): string {
+  const stem =
+    baseName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "") || "folder";
+  const existing = new Set(folders.map((f) => f.id));
+  let candidate = `folder_${stem}_${folders.length}`;
+  let n = 1;
+  while (existing.has(candidate)) {
+    candidate = `folder_${stem}_${folders.length + n}`;
+    n += 1;
+  }
+  return candidate;
+}
+
+export interface EnsureFolderPathOptions {
+  /** Optional explicit id for the final newly-created folder. */
+  id?: string;
+}
+
+export interface EnsureFolderPathResult {
+  project: NarrativeProjectAST;
+  /** Deepest folder of the requested path. */
+  folder: ScriptFolder;
+  /** Ids of folders created by this call (empty when all already existed). */
+  createdIds: string[];
+}
+
 /**
- * Renames a custom folder. Rejects any attempt to rename the Default folder.
+ * Ensures every folder segment in `path` (slash string or array) exists below
+ * `parentFolderId`, reusing existing siblings case-insensitively. Pure.
+ */
+export function ensureFolderPath(
+  project: NarrativeProjectAST,
+  pathOrSegments: string | readonly string[],
+  parentFolderId: string | null = null,
+  options: EnsureFolderPathOptions = {}
+): EnsureFolderPathResult {
+  const ensured = ensureDefaultFolder(project);
+  const folders = [...ensured.folders];
+  const rawSegments =
+    typeof pathOrSegments === "string"
+      ? pathOrSegments
+          .trim()
+          .replace(/^\/+|\/+$/g, "")
+          .split("/")
+      : pathOrSegments.slice();
+
+  if (rawSegments.length === 0) {
+    throw new FolderValidationError("Folder name can't be empty.");
+  }
+  const segments = rawSegments.map((raw) => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      throw new FolderValidationError("Folder name can't be empty.");
+    }
+    return sanitizeFolderSlug(trimmed);
+  });
+
+  const canonicalParent = normalizeParentFolderId(parentFolderId);
+  let currentParent: ScriptFolder | null = null;
+  if (canonicalParent) {
+    const found = folders.find((f) => f.id === canonicalParent);
+    if (!found || isDefaultFolder(found)) {
+      throw new FolderValidationError(
+        `Parent folder "${parentFolderId}" not found.`
+      );
+    }
+    currentParent = found;
+  }
+
+  const createdIds: string[] = [];
+  let finalFolder: ScriptFolder | null = null;
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const segment = segments[i]!;
+    const parentId: string | null = currentParent ? currentParent.id : null;
+    const existing = folders.find(
+      (f) =>
+        !isDefaultFolder(f) &&
+        normalizeParentFolderId(f.parentId) === parentId &&
+        f.name.trim().toLowerCase() === segment.toLowerCase()
+    );
+    if (existing) {
+      currentParent = existing;
+      finalFolder = existing;
+      continue;
+    }
+
+    const isFinal = i === segments.length - 1;
+    let id: string;
+    if (isFinal && options.id) {
+      if (folders.some((f) => f.id === options.id)) {
+        throw new FolderValidationError(
+          `Folder id "${options.id}" already exists.`
+        );
+      }
+      id = options.id;
+    } else {
+      id = uniqueFolderId(folders, segment);
+    }
+    const slug = currentParent
+      ? `${currentParent.slug}/${segment}`
+      : segment;
+    const newFolder: ScriptFolder = {
+      id,
+      name: segment,
+      slug,
+      isDefault: false,
+      isImmutable: false,
+      order: folders.length,
+      hasGitkeep: true,
+      parentId,
+    };
+    folders.push(newFolder);
+    createdIds.push(id);
+    currentParent = newFolder;
+    finalFolder = newFolder;
+  }
+
+  if (!finalFolder) {
+    throw new FolderValidationError("Folder name can't be empty.");
+  }
+
+  return {
+    project: {
+      ...ensured,
+      folders: ensureDefaultFolder(folders),
+    },
+    folder: finalFolder,
+    createdIds,
+  };
+}
+
+/**
+ * Creates a folder (or a GitHub-style slash path `a/b/c`) **inside**
+ * `parentFolderId`. Missing intermediate parents are created automatically.
+ */
+export function createFolder(
+  project: NarrativeProjectAST,
+  nameOrPath: string,
+  parentFolderId: string | null = null,
+  options: EnsureFolderPathOptions = {}
+): NarrativeProjectAST {
+  const trimmedPath = nameOrPath.trim().replace(/^\/+|\/+$/g, "");
+  if (!trimmedPath) {
+    throw new FolderValidationError("Folder name can't be empty.");
+  }
+  const segments = trimmedPath.split("/");
+  const leafRaw = segments[segments.length - 1]?.trim() ?? "";
+  if (!leafRaw) {
+    throw new FolderValidationError("Folder name can't be empty.");
+  }
+  for (const seg of segments) {
+    if (!seg.trim()) {
+      throw new FolderValidationError("Folder name can't be empty.");
+    }
+  }
+  const leafSlug = sanitizeFolderSlug(leafRaw);
+  const result = ensureFolderPath(project, segments, parentFolderId, options);
+  if (result.createdIds.length === 0) {
+    throw new FolderValidationError(`Folder "${leafSlug}" already exists.`);
+  }
+  return result.project;
+}
+
+/**
+ * Creates a new custom folder in the project with an NFC-normalized, OS-safe slug.
+ * Preserves the legacy third-argument meaning (`folderId`) unless that id is an
+ * existing folder, in which case it is treated as the parent folder id.
+ */
+export function createCustomFolder(
+  project: NarrativeProjectAST,
+  name: string,
+  folderIdOrParentId?: string | null,
+  maybeParentFolderId?: string | null
+): NarrativeProjectAST {
+  if (folderIdOrParentId === null) {
+    return createFolder(project, name, null);
+  }
+  if (maybeParentFolderId !== undefined) {
+    return createFolder(project, name, maybeParentFolderId, {
+      id: folderIdOrParentId ?? undefined,
+    });
+  }
+  const ensured = ensureDefaultFolder(project);
+  const looksLikeExistingFolder =
+    typeof folderIdOrParentId === "string" &&
+    ensured.folders.some((f) => f.id === folderIdOrParentId);
+  if (looksLikeExistingFolder) {
+    return createFolder(ensured, name, folderIdOrParentId);
+  }
+  return createFolder(ensured, name, null, {
+    id: folderIdOrParentId ?? undefined,
+  });
+}
+
+/**
+ * Renames a custom folder. Rejects any attempt to rename the Default folder,
+ * validates sibling collisions, and rewrites descendant folder slugs.
  */
 export function renameFolder(
   folders: readonly ScriptFolder[],
@@ -211,20 +534,45 @@ export function renameFolder(
     throw new ImmutableFolderError("rename");
   }
   const target = folders.find((f) => f.id === folderId);
-  if (target?.isDefault || target?.isImmutable) {
+  if (!target) {
+    throw new FolderValidationError(`Folder "${folderId}" not found.`);
+  }
+  if (isDefaultFolder(target)) {
     throw new ImmutableFolderError("rename");
   }
 
   const slug = sanitizeFolderSlug(newName);
+  const parentId = normalizeParentFolderId(target.parentId);
+  if (siblingFolderNameTaken(folders, parentId, slug, folderId)) {
+    throw new FolderValidationError(`Folder "${slug}" already exists.`);
+  }
+
+  const parent = parentId
+    ? folders.find((f) => f.id === parentId && !isDefaultFolder(f)) ?? null
+    : null;
+  const oldSlug = target.slug || target.name;
+  const newSlug = parent ? `${parent.slug}/${slug}` : slug;
+  const subtree = getDescendantFolderIds(folders, folderId);
+
   return ensureDefaultFolder(
-    folders.map((f) =>
-      f.id === folderId ? { ...f, name: slug, slug } : f
-    )
+    folders.map((f) => {
+      if (f.id === folderId) {
+        return { ...f, name: slug, slug: newSlug };
+      }
+      if (subtree.has(f.id)) {
+        if (f.slug === oldSlug) return { ...f, slug: newSlug };
+        if (f.slug.startsWith(`${oldSlug}/`)) {
+          return { ...f, slug: `${newSlug}${f.slug.slice(oldSlug.length)}` };
+        }
+      }
+      return f;
+    })
   );
 }
 
 /**
- * Deletes a custom folder. Rejects any attempt to delete the Default folder.
+ * Deletes a custom folder and all of its nested descendant folders.
+ * Rejects any attempt to delete the Default folder.
  */
 export function deleteFolder(
   folders: readonly ScriptFolder[],
@@ -234,11 +582,14 @@ export function deleteFolder(
     throw new ImmutableFolderError("delete");
   }
   const target = folders.find((f) => f.id === folderId);
-  if (target?.isDefault || target?.isImmutable) {
+  if (!target) {
+    throw new FolderValidationError(`Folder "${folderId}" not found.`);
+  }
+  if (isDefaultFolder(target)) {
     throw new ImmutableFolderError("delete");
   }
-
-  return ensureDefaultFolder(folders.filter((f) => f.id !== folderId));
+  const subtree = getDescendantFolderIds(folders, folderId);
+  return ensureDefaultFolder(folders.filter((f) => !subtree.has(f.id)));
 }
 
 /**
@@ -257,62 +608,33 @@ export function duplicateFolder(
   if (!target) {
     throw new FolderValidationError(`Folder "${folderId}" not found.`);
   }
-  if (target.isDefault || target.isImmutable) {
+  if (isDefaultFolder(target)) {
     throw new ImmutableFolderError("duplicate");
   }
 
   const slug = sanitizeFolderSlug(newName);
+  const parentId = normalizeParentFolderId(target.parentId);
+  const parent = parentId
+    ? folders.find((f) => f.id === parentId && !isDefaultFolder(f)) ?? null
+    : null;
+  const fullSlug = parent ? `${parent.slug}/${slug}` : slug;
   const copy: ScriptFolder = {
     id: newId,
     name: slug,
-    slug,
+    slug: fullSlug,
     isDefault: false,
     isImmutable: false,
     order: folders.length,
     hasGitkeep: true,
+    parentId,
   };
   return ensureDefaultFolder([...folders, copy]);
 }
 
 /**
- * Creates a new custom folder in the project with an NFC-normalized, OS-safe slug.
- */
-export function createCustomFolder(
-  project: NarrativeProjectAST,
-  name: string,
-  folderId?: string
-): NarrativeProjectAST {
-  const slug = sanitizeFolderSlug(name);
-  const ensured = ensureDefaultFolder(project);
-  const duplicate = ensured.folders.some(
-    (f) => !f.isDefault && f.slug.toLowerCase() === slug.toLowerCase()
-  );
-  if (duplicate) {
-    throw new FolderValidationError(`Folder "${slug}" already exists.`);
-  }
-
-  const id =
-    folderId ??
-    `folder_${slug.toLowerCase().replace(/[^a-z0-9]+/g, "_")}_${ensured.folders.length}`;
-  const newFolder: ScriptFolder = {
-    id,
-    name: slug,
-    slug,
-    isDefault: false,
-    isImmutable: false,
-    order: ensured.folders.length,
-    hasGitkeep: true,
-  };
-
-  return {
-    ...ensured,
-    folders: ensureDefaultFolder([...ensured.folders, newFolder]),
-  };
-}
-
-/**
- * Renames a custom folder in the project and updates child file repoPaths.
- * Throws ImmutableFolderError if targeting the Default folder.
+ * Renames a custom folder in the project and atomically cascades every
+ * descendant file, folder slug, `.folionote`, `.foliomap`, and
+ * `thought_formulas.folioformula` path reference.
  */
 export function renameCustomFolder(
   project: NarrativeProjectAST,
@@ -321,159 +643,73 @@ export function renameCustomFolder(
 ): NarrativeProjectAST {
   const ensured = ensureDefaultFolder(project);
   const previousFolder = ensured.folders.find((f) => f.id === folderId);
+  if (!previousFolder) {
+    throw new FolderValidationError(`Folder "${folderId}" not found.`);
+  }
+  const subtree = getDescendantFolderIds(ensured.folders, folderId);
   const updatedFolders = renameFolder(ensured.folders, folderId, newName);
   const renamedFolder = updatedFolders.find((f) => f.id === folderId);
   if (!renamedFolder) {
     throw new FolderValidationError(`Folder "${folderId}" not found.`);
   }
+  const folderById = new Map(updatedFolders.map((f) => [f.id, f]));
 
-  const updatedFiles: Record<string, ScriptFileAST> = {};
-  for (const [fileId, file] of Object.entries(ensured.files)) {
-    if (file.folderId === folderId) {
-      const nextPath = resolveScriptFileRepoPath(
-        ensured.targetDialogueDir,
-        renamedFolder,
-        file.fileName
-      );
-      updatedFiles[fileId] = {
-        ...file,
-        repoPath: nextPath,
-        ...(file.folioNotes
-          ? { folioNotes: withScriptRef(file.folioNotes, nextPath) }
-          : {}),
-        // Folder rename moved the file's remote location: track the origin so
-        // the next push renames on GitHub instead of duplicating.
-        renamedFromPath:
-          nextPath !== file.repoPath
-            ? file.renamedFromPath ?? file.repoPath
-            : file.renamedFromPath,
-      };
-    } else {
-      updatedFiles[fileId] = file;
-    }
-  }
-
-  const oldFolderPath = previousFolder
-    ? resolveFolderRepoPath(ensured.targetDialogueDir, previousFolder)
-    : null;
+  const oldFolderPath = resolveFolderRepoPath(
+    ensured.targetDialogueDir,
+    previousFolder
+  );
   const newFolderPath = resolveFolderRepoPath(
     ensured.targetDialogueDir,
     renamedFolder
   );
+
+  const updatedFiles: Record<string, ScriptFileAST> = {};
+  const movedPaths: Array<{ oldPath: string; newPath: string; fileName: string }> =
+    [];
+  for (const [fileId, file] of Object.entries(ensured.files)) {
+    if (!subtree.has(file.folderId)) {
+      updatedFiles[fileId] = file;
+      continue;
+    }
+    const nextFolder = folderById.get(file.folderId) ?? renamedFolder;
+    const nextPath = resolveScriptFileRepoPath(
+      ensured.targetDialogueDir,
+      nextFolder,
+      file.fileName
+    );
+    if (nextPath !== file.repoPath) {
+      movedPaths.push({
+        oldPath: file.repoPath,
+        newPath: nextPath,
+        fileName: file.fileName,
+      });
+    }
+    updatedFiles[fileId] = {
+      ...file,
+      repoPath: nextPath,
+      ...(file.folioNotes
+        ? { folioNotes: withScriptRef(file.folioNotes, nextPath) }
+        : {}),
+      renamedFromPath:
+        nextPath !== file.repoPath
+          ? file.renamedFromPath ?? file.repoPath
+          : file.renamedFromPath,
+    };
+  }
+
   const folioMaps =
     oldFolderPath && oldFolderPath !== newFolderPath
       ? mapProjectFolioMaps(ensured.folioMaps, (doc) =>
-          renameRefInFolioMap(doc, oldFolderPath, newFolderPath, renamedFolder.slug)
+          renameRefInFolioMap(
+            doc,
+            oldFolderPath,
+            newFolderPath,
+            renamedFolder.name
+          )
         )
       : ensured.folioMaps;
   let thoughtFormulas = ensured.thoughtFormulas;
-  if (thoughtFormulas && oldFolderPath && oldFolderPath !== newFolderPath) {
-    for (const [fileId, prevFile] of Object.entries(ensured.files)) {
-      const nextFile = updatedFiles[fileId];
-      if (nextFile && nextFile.repoPath !== prevFile.repoPath) {
-        thoughtFormulas = renameDialogueRefInFormulas(
-          thoughtFormulas,
-          prevFile.repoPath,
-          nextFile.repoPath
-        );
-      }
-    }
-  }
-
-  return {
-    ...ensured,
-    folders: updatedFolders,
-    files: updatedFiles,
-    ...(folioMaps !== undefined ? { folioMaps } : {}),
-    ...(thoughtFormulas !== undefined ? { thoughtFormulas } : {}),
-  };
-}
-
-/**
- * Deletes a custom folder from the project.
- * Throws ImmutableFolderError if targeting the Default folder.
- * In "move-to-default" mode, child files are reassigned to __default__ with zero data loss.
- * In "delete-files" mode, remote-backed children flip to the `pendingDelete`
- * contract (so the next push really deletes them) while local-only children are
- * dropped immediately — no silent remote ghosts.
- */
-export function deleteCustomFolder(
-  project: NarrativeProjectAST,
-  folderId: string,
-  mode: "move-to-default" | "delete-files" = "move-to-default"
-): NarrativeProjectAST {
-  const ensured = ensureDefaultFolder(project);
-  const deletedFolder = ensured.folders.find((f) => f.id === folderId);
-  const updatedFolders = deleteFolder(ensured.folders, folderId);
-  const defaultFolder = updatedFolders[0] ?? createDefaultFolder();
-
-  const movedPaths: Array<{ oldPath: string; newPath: string; fileName: string }> = [];
-  const updatedFiles: Record<string, ScriptFileAST> = {};
-  for (const [fileId, file] of Object.entries(ensured.files)) {
-    if (file.folderId === folderId) {
-      if (mode === "move-to-default") {
-        const nextPath = resolveScriptFileRepoPath(
-          ensured.targetDialogueDir,
-          defaultFolder,
-          file.fileName
-        );
-        if (nextPath !== file.repoPath) {
-          movedPaths.push({
-            oldPath: file.repoPath,
-            newPath: nextPath,
-            fileName: file.fileName,
-          });
-        }
-        updatedFiles[fileId] = {
-          ...file,
-          folderId: DEFAULT_FOLDER_ID,
-          repoPath: nextPath,
-          ...(file.folioNotes
-            ? { folioNotes: withScriptRef(file.folioNotes, nextPath) }
-            : {}),
-          renamedFromPath:
-            nextPath !== file.repoPath ? file.renamedFromPath ?? file.repoPath : file.renamedFromPath,
-        };
-      } else if (existsOnRemote(file)) {
-        // Keep the record so the push builder can emit the GitHub delete.
-        updatedFiles[fileId] = { ...file, pendingDelete: true };
-      }
-      // Local-only files in "delete-files" mode: dropped outright.
-    } else {
-      updatedFiles[fileId] = file;
-    }
-  }
-
-  let folioMaps = ensured.folioMaps;
-  if (deletedFolder && folioMaps && Object.keys(folioMaps).length > 0) {
-    const deadFolderPath = resolveFolderRepoPath(
-      ensured.targetDialogueDir,
-      deletedFolder
-    );
-    if (mode === "delete-files") {
-      folioMaps = mapProjectFolioMaps(folioMaps, (doc) =>
-        dropRefsInFolioMap(doc, deadFolderPath, true)
-      );
-    } else {
-      // Move-to-default: rewire each moved script portal to its new default
-      // path first, then drop only the deleted folder portal itself.
-      folioMaps = mapProjectFolioMaps(folioMaps, (doc) => {
-        let next = doc;
-        for (const moved of movedPaths) {
-          next = renameRefInFolioMap(
-            next,
-            moved.oldPath,
-            moved.newPath,
-            moved.fileName
-          );
-        }
-        return dropRefsInFolioMap(next, deadFolderPath, false);
-      });
-    }
-  }
-
-  let thoughtFormulas = ensured.thoughtFormulas;
-  if (thoughtFormulas && mode === "move-to-default") {
+  if (thoughtFormulas && movedPaths.length > 0) {
     for (const moved of movedPaths) {
       thoughtFormulas = renameDialogueRefInFormulas(
         thoughtFormulas,
@@ -493,21 +729,159 @@ export function deleteCustomFolder(
 }
 
 /**
- * Moves a .dialogue file cleanly between Default and custom folders.
+ * Deletes a custom folder (and any nested descendants) from the project.
+ * In "move-to-default" mode, descendant files are reassigned to __default__
+ * with zero data loss. In "delete-files" mode, remote-backed children flip to
+ * the `pendingDelete` contract while local-only children are dropped.
+ */
+export function deleteCustomFolder(
+  project: NarrativeProjectAST,
+  folderId: string,
+  mode: "move-to-default" | "delete-files" = "move-to-default"
+): NarrativeProjectAST {
+  const ensured = ensureDefaultFolder(project);
+  const deletedFolder = ensured.folders.find((f) => f.id === folderId);
+  if (!deletedFolder) {
+    throw new FolderValidationError(`Folder "${folderId}" not found.`);
+  }
+  const subtree = getDescendantFolderIds(ensured.folders, folderId);
+  const updatedFolders = deleteFolder(ensured.folders, folderId);
+  const defaultFolder = updatedFolders[0] ?? createDefaultFolder();
+
+  const movedPaths: Array<{ oldPath: string; newPath: string; fileName: string }> =
+    [];
+  const deletedPaths: string[] = [];
+  const updatedFiles: Record<string, ScriptFileAST> = {};
+  for (const [fileId, file] of Object.entries(ensured.files)) {
+    if (!subtree.has(file.folderId)) {
+      updatedFiles[fileId] = file;
+      continue;
+    }
+    if (mode === "move-to-default") {
+      const nextPath = resolveScriptFileRepoPath(
+        ensured.targetDialogueDir,
+        defaultFolder,
+        file.fileName
+      );
+      if (nextPath !== file.repoPath) {
+        movedPaths.push({
+          oldPath: file.repoPath,
+          newPath: nextPath,
+          fileName: file.fileName,
+        });
+      }
+      updatedFiles[fileId] = {
+        ...file,
+        folderId: DEFAULT_FOLDER_ID,
+        repoPath: nextPath,
+        ...(file.folioNotes
+          ? { folioNotes: withScriptRef(file.folioNotes, nextPath) }
+          : {}),
+        renamedFromPath:
+          nextPath !== file.repoPath
+            ? file.renamedFromPath ?? file.repoPath
+            : file.renamedFromPath,
+      };
+    } else if (existsOnRemote(file)) {
+      // Keep the record so the push builder can emit the GitHub delete.
+      deletedPaths.push(file.repoPath);
+      updatedFiles[fileId] = { ...file, pendingDelete: true };
+    } else {
+      deletedPaths.push(file.repoPath);
+      // Local-only files in "delete-files" mode: dropped outright.
+    }
+  }
+
+  const deadFolderPath = resolveFolderRepoPath(
+    ensured.targetDialogueDir,
+    deletedFolder
+  );
+  let folioMaps = ensured.folioMaps;
+  if (folioMaps && Object.keys(folioMaps).length > 0) {
+    folioMaps = mapProjectFolioMaps(folioMaps, (doc) => {
+      let next = doc;
+      for (const moved of movedPaths) {
+        next = renameRefInFolioMap(
+          next,
+          moved.oldPath,
+          moved.newPath,
+          moved.fileName
+        );
+      }
+      if (mode === "delete-files") {
+        for (const deletedPath of deletedPaths) {
+          next = dropRefsInFolioMap(next, deletedPath, false);
+        }
+      }
+      return dropRefsInFolioMap(next, deadFolderPath, true);
+    });
+  }
+
+  let thoughtFormulas = ensured.thoughtFormulas;
+  if (thoughtFormulas) {
+    for (const moved of movedPaths) {
+      thoughtFormulas = renameDialogueRefInFormulas(
+        thoughtFormulas,
+        moved.oldPath,
+        moved.newPath
+      );
+    }
+    for (const deletedPath of deletedPaths) {
+      thoughtFormulas = removeDialogueRefInFormulas(
+        thoughtFormulas,
+        deletedPath
+      );
+    }
+  }
+
+  return {
+    ...ensured,
+    folders: updatedFolders,
+    files: updatedFiles,
+    ...(folioMaps !== undefined ? { folioMaps } : {}),
+    ...(thoughtFormulas !== undefined ? { thoughtFormulas } : {}),
+  };
+}
+
+/**
+ * Moves a `.dialogue` file into any folder (or root/Default when
+ * `targetFolderId` is `null` or `__default__`), cascading all references.
  */
 export function moveFileToFolder(
   project: NarrativeProjectAST,
   fileId: string,
-  targetFolderId: string
+  targetFolderId: string | null
 ): NarrativeProjectAST {
   const ensured = ensureDefaultFolder(project);
   const file = ensured.files[fileId];
   if (!file) {
     throw new FolderValidationError(`File "${fileId}" not found.`);
   }
-  const targetFolder = ensured.folders.find((f) => f.id === targetFolderId);
+  const canonicalTarget = normalizeParentFolderId(targetFolderId);
+  const targetFolder = canonicalTarget
+    ? ensured.folders.find((f) => f.id === canonicalTarget)
+    : ensured.folders.find((f) => isDefaultFolder(f)) ?? createDefaultFolder();
   if (!targetFolder) {
     throw new FolderValidationError(`Folder "${targetFolderId}" not found.`);
+  }
+  const targetFolderIdResolved = isDefaultFolder(targetFolder)
+    ? DEFAULT_FOLDER_ID
+    : targetFolder.id;
+  if (file.folderId === targetFolderIdResolved) {
+    return ensured;
+  }
+
+  const collision = Object.values(ensured.files).some(
+    (sibling) =>
+      sibling.fileId !== fileId &&
+      !sibling.pendingDelete &&
+      sibling.folderId === targetFolderIdResolved &&
+      sibling.fileName.toLowerCase() === file.fileName.toLowerCase()
+  );
+  if (collision) {
+    throw new FolderValidationError(
+      `"${file.fileName}" already exists in this folder.`
+    );
   }
 
   const nextPath = resolveScriptFileRepoPath(
@@ -517,15 +891,15 @@ export function moveFileToFolder(
   );
   const updatedFile: ScriptFileAST = {
     ...file,
-    folderId: targetFolder.id,
+    folderId: targetFolderIdResolved,
     repoPath: nextPath,
     ...(file.folioNotes
       ? { folioNotes: withScriptRef(file.folioNotes, nextPath) }
       : {}),
   };
-  if (updatedFile.repoPath !== file.repoPath && existsOnRemote(file)) {
-    // Dragging a synced script between folders is a remote move: remember the
-    // origin so the next push cleans the old path off GitHub.
+  if (updatedFile.repoPath !== file.repoPath) {
+    // Any path change is an unpublished rename/move against HEAD; remember the
+    // origin so push renames remotely and publish-baseline marks it dirty.
     updatedFile.renamedFromPath = file.renamedFromPath ?? file.repoPath;
   }
 
@@ -551,6 +925,170 @@ export function moveFileToFolder(
   };
 }
 
+/** Alias for `moveFileToFolder` (Google Drive-style API name). */
+export function moveFile(
+  project: NarrativeProjectAST,
+  fileId: string,
+  targetFolderId: string | null
+): NarrativeProjectAST {
+  return moveFileToFolder(project, fileId, targetFolderId);
+}
+
+/**
+ * Moves a folder (and its whole subtree) under `targetParentFolderId`.
+ * Root is represented by `null` or `DEFAULT_FOLDER_ID`. Rejects cycles and
+ * sibling name collisions, and atomically cascades file/folder paths.
+ */
+export function moveFolder(
+  project: NarrativeProjectAST,
+  folderId: string,
+  targetParentFolderId: string | null
+): NarrativeProjectAST {
+  if (folderId === DEFAULT_FOLDER_ID) {
+    throw new ImmutableFolderError("rename");
+  }
+  const ensured = ensureDefaultFolder(project);
+  const folder = ensured.folders.find((f) => f.id === folderId);
+  if (!folder) {
+    throw new FolderValidationError(`Folder "${folderId}" not found.`);
+  }
+  if (isDefaultFolder(folder)) {
+    throw new ImmutableFolderError("rename");
+  }
+  const canonicalTargetParent = normalizeParentFolderId(targetParentFolderId);
+  const targetParent = canonicalTargetParent
+    ? ensured.folders.find(
+        (f) => f.id === canonicalTargetParent && !isDefaultFolder(f)
+      ) ?? null
+    : null;
+  if (canonicalTargetParent && !targetParent) {
+    throw new FolderValidationError(
+      `Target folder "${targetParentFolderId}" not found.`
+    );
+  }
+
+  const subtree = getDescendantFolderIds(ensured.folders, folderId);
+  if (targetParent && subtree.has(targetParent.id)) {
+    throw new FolderValidationError(
+      "Cannot move a folder into itself or one of its descendants."
+    );
+  }
+  const currentParent = normalizeParentFolderId(folder.parentId);
+  if (currentParent === (targetParent ? targetParent.id : null)) {
+    return ensured;
+  }
+  if (
+    siblingFolderNameTaken(
+      ensured.folders,
+      targetParent ? targetParent.id : null,
+      folder.name,
+      folderId
+    )
+  ) {
+    throw new FolderValidationError(
+      `Folder "${folder.name}" already exists in this folder.`
+    );
+  }
+
+  const oldSlug = folder.slug || folder.name;
+  const newSlug = targetParent
+    ? `${targetParent.slug}/${folder.name}`
+    : folder.name;
+  const updatedFolders = ensureDefaultFolder(
+    ensured.folders.map((f) => {
+      if (f.id === folderId) {
+        return {
+          ...f,
+          parentId: targetParent ? targetParent.id : null,
+          slug: newSlug,
+        };
+      }
+      if (subtree.has(f.id)) {
+        if (f.slug === oldSlug) return { ...f, slug: newSlug };
+        if (f.slug.startsWith(`${oldSlug}/`)) {
+          return { ...f, slug: `${newSlug}${f.slug.slice(oldSlug.length)}` };
+        }
+      }
+      return f;
+    })
+  );
+  const folderById = new Map(updatedFolders.map((f) => [f.id, f]));
+  const movedRoot = folderById.get(folderId);
+  if (!movedRoot) {
+    throw new FolderValidationError(`Folder "${folderId}" not found.`);
+  }
+
+  const oldFolderPath = resolveFolderRepoPath(
+    ensured.targetDialogueDir,
+    folder
+  );
+  const newFolderPath = resolveFolderRepoPath(
+    ensured.targetDialogueDir,
+    movedRoot
+  );
+
+  const updatedFiles: Record<string, ScriptFileAST> = {};
+  const movedPaths: Array<{ oldPath: string; newPath: string; fileName: string }> =
+    [];
+  for (const [fileId, file] of Object.entries(ensured.files)) {
+    if (!subtree.has(file.folderId)) {
+      updatedFiles[fileId] = file;
+      continue;
+    }
+    const nextFolder = folderById.get(file.folderId) ?? movedRoot;
+    const nextPath = resolveScriptFileRepoPath(
+      ensured.targetDialogueDir,
+      nextFolder,
+      file.fileName
+    );
+    if (nextPath !== file.repoPath) {
+      movedPaths.push({
+        oldPath: file.repoPath,
+        newPath: nextPath,
+        fileName: file.fileName,
+      });
+    }
+    updatedFiles[fileId] = {
+      ...file,
+      repoPath: nextPath,
+      ...(file.folioNotes
+        ? { folioNotes: withScriptRef(file.folioNotes, nextPath) }
+        : {}),
+      renamedFromPath:
+        nextPath !== file.repoPath
+          ? file.renamedFromPath ?? file.repoPath
+          : file.renamedFromPath,
+    };
+  }
+
+  const folioMaps = mapProjectFolioMaps(ensured.folioMaps, (doc) =>
+    renameRefInFolioMap(
+      doc,
+      oldFolderPath,
+      newFolderPath,
+      movedRoot.name
+    )
+  );
+  let thoughtFormulas = ensured.thoughtFormulas;
+  if (thoughtFormulas) {
+    for (const moved of movedPaths) {
+      thoughtFormulas = renameDialogueRefInFormulas(
+        thoughtFormulas,
+        moved.oldPath,
+        moved.newPath
+      );
+    }
+  }
+
+  return {
+    ...ensured,
+    folders: updatedFolders,
+    files: updatedFiles,
+    ...(folioMaps !== undefined ? { folioMaps } : {}),
+    ...(thoughtFormulas !== undefined ? { thoughtFormulas } : {}),
+  };
+}
+
 /**
  * Resolves the repository path for a ScriptFileAST within a project.
  * Default folder files map directly to `<targetDialogueDir>/<fileName>`.
@@ -567,24 +1105,28 @@ export function resolveRepoFilePath(
 }
 
 /**
- * Computes `<targetDialogueDir>/<slug>/.gitkeep` paths for empty custom folders.
- * Omits `.gitkeep` once a folder contains >= 1 script file.
+ * Computes `<folder>/.../.gitkeep` paths for empty user-created folders.
+ * A folder is considered empty when no live script exists anywhere in its
+ * subtree. `.gitkeep` is never represented as a user-facing script.
  */
 export function computeGitKeepPaths(
   project: NarrativeProjectAST,
   targetDialogueDir: string = project.targetDialogueDir
 ): string[] {
   const ensured = ensureDefaultFolder(project);
-  const populatedFolderIds = new Set(
-    Object.values(ensured.files).map((f) => f.folderId)
+  const liveFiles = Object.values(ensured.files).filter(
+    (f) => !f.pendingDelete && !isGitKeepFileName(f.fileName)
   );
+  const populatedFolderIds = new Set(liveFiles.map((f) => f.folderId));
 
   const gitKeepPaths: string[] = [];
   for (const folder of ensured.folders) {
-    if (folder.isDefault || folder.id === DEFAULT_FOLDER_ID) {
-      continue;
-    }
-    if (!populatedFolderIds.has(folder.id)) {
+    if (isDefaultFolder(folder)) continue;
+    const subtree = getDescendantFolderIds(ensured.folders, folder.id);
+    const hasScriptInSubtree = Array.from(subtree).some((id) =>
+      populatedFolderIds.has(id)
+    );
+    if (!hasScriptInSubtree) {
       const folderPath = resolveFolderRepoPath(targetDialogueDir, folder);
       gitKeepPaths.push(`${folderPath}/.gitkeep`);
     }
@@ -608,10 +1150,6 @@ function existsOnRemote(file: ScriptFileAST): boolean {
 /**
  * True for a script created in this browser session that has never been
  * published (created with an explicit `baselineText: ""` and no blob sha yet).
- * Reverting/discarding such a file must remove it instead of re-parsing an
- * empty baseline (which would leave a ghost zero-section file + blank canvas).
- * A genuinely empty file pulled from the remote carries a blob sha and is not
- * matched here.
  */
 export function isLocallyCreatedScript(
   file: Pick<ScriptFileAST, "baseBlobSha" | "baselineText">
@@ -626,6 +1164,15 @@ export function isLocallyCreatedScript(
 const INVALID_FILE_NAME_CHARS = /[\u0000-\u001f<>:"/\\|?*]/;
 
 export const DIALOGUE_EXTENSION = ".dialogue";
+
+/** True for hidden Git placeholder files that must never appear in UI lists. */
+export function isGitKeepFileName(fileName: string): boolean {
+  return fileName.replace(/\\/g, "/").split("/").pop()?.toLowerCase() === ".gitkeep";
+}
+
+export function isGitKeepPath(path: string): boolean {
+  return isGitKeepFileName(path);
+}
 
 /**
  * Normalizes a user-entered file name to always end in `.dialogue`
@@ -643,9 +1190,7 @@ export function enforceDialogueExtension(rawName: string): string {
 
 /**
  * Pure validation used by the sidebar for inline error messaging AND by
- * `renameScriptFile` as the authoritative guard. `takenNames` must already
- * exclude the editing file itself and any `pendingDelete` siblings.
- * Returns a human-readable error, or null when the name is acceptable.
+ * `renameScriptFile` as the authoritative guard.
  */
 export function validateScriptFileName(
   candidate: string,
@@ -681,12 +1226,53 @@ export function validateScriptFileName(
 }
 
 /**
+ * Validates a GitHub-style slash path typed into `+ New Script`
+ * (`week_1/jas/intro.dialogue`): each folder segment must be safe and the
+ * leaf must be a valid `.dialogue` name within its final folder.
+ */
+export function validateScriptPathInput(
+  candidate: string,
+  project: NarrativeProjectAST,
+  parentFolderId: string | null = null
+): string | null {
+  const trimmed = candidate.trim().replace(/^\/+|\/+$/g, "");
+  if (!trimmed) return "File name can't be empty.";
+  const segments = trimmed.split("/");
+  const leaf = segments[segments.length - 1]?.trim() ?? "";
+  if (!leaf) return "File name can't be empty.";
+  for (const raw of segments.slice(0, -1)) {
+    const seg = raw.trim();
+    if (!seg) return "Folder name can't be empty.";
+    try {
+      sanitizeFolderSlug(seg);
+    } catch (err) {
+      return err instanceof Error ? err.message : "Invalid folder name.";
+    }
+  }
+  // Walk existing folders to determine the target sibling file names.
+  const ensured = ensureDefaultFolder(project);
+  let currentParent = normalizeParentFolderId(parentFolderId);
+  for (const raw of segments.slice(0, -1)) {
+    const seg = raw.trim().toLowerCase();
+    const found = ensured.folders.find(
+      (f) =>
+        !isDefaultFolder(f) &&
+        normalizeParentFolderId(f.parentId) === currentParent &&
+        f.name.trim().toLowerCase() === seg
+    );
+    if (!found) return null;
+    currentParent = found.id;
+  }
+  const targetFolderId = currentParent ?? DEFAULT_FOLDER_ID;
+  const taken = Object.values(ensured.files)
+    .filter((f) => f.folderId === targetFolderId && !f.pendingDelete)
+    .map((f) => f.fileName);
+  return validateScriptFileName(leaf, taken);
+}
+
+/**
  * Renames a `.dialogue` file in place, recomputing its repo path through the
- * folder model (single source of truth). For files that exist on the remote
- * (they carry a synced baseline), the origin path is remembered in
- * `renamedFromPath` so the next push performs a real rename (sidecar `.uid`
- * move included) instead of leaving a ghost copy. Local-only files rename
- * purely offline. Throws `FolderValidationError` on invalid or duplicate names.
+ * folder model (single source of truth).
  */
 export function renameScriptFile(
   project: NarrativeProjectAST,
@@ -753,6 +1339,110 @@ export function renameScriptFile(
   };
 }
 
+function nextCopyFileName(fileName: string, taken: readonly string[]): string {
+  const hasExt = /\.dialogue$/i.test(fileName);
+  const base = hasExt ? fileName.slice(0, -DIALOGUE_EXTENSION.length) : fileName;
+  const ext = hasExt ? fileName.slice(base.length) : "";
+  const takenLower = new Set(taken.map((name) => name.toLowerCase()));
+  let candidate = `${base}_copy${ext}`;
+  let n = 2;
+  while (takenLower.has(candidate.toLowerCase())) {
+    candidate = `${base}_copy_${n}${ext}`;
+    n += 1;
+  }
+  return candidate;
+}
+
+export interface DuplicateFileOptions {
+  /** Clone `.folionote` sticky notes onto the copy (default true). */
+  includeNotes?: boolean;
+  /** Optional explicit file name for the copy (`.dialogue` enforced). */
+  newFileName?: string;
+}
+
+/**
+ * Clones a `.dialogue` (and optionally its `.folionote`) into the same folder
+ * with a collision-safe `_copy` suffix. The clone is local-only/unpublished.
+ */
+export function duplicateFile(
+  project: NarrativeProjectAST,
+  fileId: string,
+  newFileIdOrOptions?: string | DuplicateFileOptions,
+  maybeOptions?: DuplicateFileOptions
+): NarrativeProjectAST {
+  const ensured = ensureDefaultFolder(project);
+  const file = ensured.files[fileId];
+  if (!file) {
+    throw new FolderValidationError(`File "${fileId}" not found.`);
+  }
+  let explicitId: string | undefined;
+  let options: DuplicateFileOptions;
+  if (typeof newFileIdOrOptions === "string") {
+    explicitId = newFileIdOrOptions;
+    options = maybeOptions ?? {};
+  } else {
+    options = newFileIdOrOptions ?? {};
+  }
+  if (explicitId && ensured.files[explicitId]) {
+    throw new FolderValidationError(`File id "${explicitId}" already exists.`);
+  }
+  const folder =
+    ensured.folders.find((f) => f.id === file.folderId) ??
+    createDefaultFolder();
+  const siblingNames = Object.values(ensured.files)
+    .filter((f) => f.folderId === file.folderId && !f.pendingDelete)
+    .map((f) => f.fileName);
+  const fileName = options.newFileName
+    ? enforceDialogueExtension(options.newFileName)
+    : nextCopyFileName(file.fileName, siblingNames);
+  const nameError = validateScriptFileName(fileName, siblingNames);
+  if (nameError) {
+    throw new FolderValidationError(nameError);
+  }
+  const repoPath = resolveScriptFileRepoPath(
+    ensured.targetDialogueDir,
+    folder,
+    fileName
+  );
+  const includeNotes = options.includeNotes !== false;
+  let copyId = explicitId;
+  if (!copyId) {
+    let n = 1;
+    copyId = `${fileId}_copy_${n}`;
+    while (ensured.files[copyId]) {
+      n += 1;
+      copyId = `${fileId}_copy_${n}`;
+    }
+  }
+  const notes =
+    includeNotes && file.folioNotes
+      ? { ...withScriptRef(file.folioNotes, repoPath) }
+      : undefined;
+  const copy: ScriptFileAST = {
+    ...file,
+    fileId: copyId,
+    fileName,
+    repoPath,
+    baseBlobSha: null,
+    baselineText: "",
+    dirty: true,
+    pendingDelete: false,
+    renamedFromPath: undefined,
+    folioNotesBaseline: undefined,
+    ...(notes ? { folioNotes: notes } : { folioNotes: undefined }),
+  };
+  if (!includeNotes) {
+    delete copy.folioNotes;
+  }
+  return {
+    ...ensured,
+    files: {
+      ...ensured.files,
+      [copyId]: copy,
+    },
+  };
+}
+
 /**
  * Soft-deletes a script file: flags the existing `pendingDelete` contract so
  * the ChangesPopover can list it and the push builder can turn it into a real
@@ -770,10 +1460,14 @@ export function deleteScriptFile(
   const folioMaps = mapProjectFolioMaps(ensured.folioMaps, (doc) =>
     dropRefsInFolioMap(doc, file.repoPath, false)
   );
+  const thoughtFormulas = ensured.thoughtFormulas
+    ? removeDialogueRefInFormulas(ensured.thoughtFormulas, file.repoPath)
+    : ensured.thoughtFormulas;
   return {
     ...ensured,
     files: { ...ensured.files, [fileId]: { ...file, pendingDelete: true } },
     ...(folioMaps !== undefined ? { folioMaps } : {}),
+    ...(thoughtFormulas !== undefined ? { thoughtFormulas } : {}),
   };
 }
 
@@ -794,17 +1488,118 @@ export function restoreScriptFile(
 }
 
 /**
- * Impact summary for the delete-folder warning modal: counts only LIVE
- * `.dialogue` children (pendingDelete files are already gone from the
- * writer's point of view). Folders are flat in this model, so there are no
- * nested subfolders to count.
+ * Impact summary for the delete-folder warning modal: counts every LIVE
+ * `.dialogue` child across the folder's recursive subtree.
  */
 export function folderDeleteImpact(
   project: NarrativeProjectAST,
   folderId: string
 ): { fileCount: number; empty: boolean } {
+  const subtree = getDescendantFolderIds(
+    ensureDefaultFolder(project).folders,
+    folderId
+  );
   const fileCount = Object.values(project.files).filter(
-    (f) => f.folderId === folderId && !f.pendingDelete
+    (f) => subtree.has(f.folderId) && !f.pendingDelete
   ).length;
   return { fileCount, empty: fileCount === 0 };
+}
+
+/* ── Git status + folder rollups ────────────────────────────────────────── */
+
+export type GitFileStatus = "A" | "M" | "R";
+
+export interface GitStatusFileLike {
+  fileId?: string;
+  repoPath?: string;
+  folderId?: string;
+  fileName?: string;
+  baseBlobSha?: string | null;
+  baselineText?: string;
+  dirty?: boolean;
+  pendingDelete?: boolean;
+  renamedFromPath?: string;
+}
+
+/**
+ * Derives the GitHub-style single-letter status against HEAD:
+ * `R` renamed/moved, `A` added/never-published, `M` modified, `null` clean.
+ */
+export function getFileGitStatus(
+  file: GitStatusFileLike,
+  isDirty?: boolean
+): GitFileStatus | null {
+  if (file.pendingDelete) return null;
+  if (
+    file.renamedFromPath &&
+    (file.repoPath === undefined || file.renamedFromPath !== file.repoPath)
+  ) {
+    return "R";
+  }
+  const locallyCreated =
+    (file.baseBlobSha === null || file.baseBlobSha === undefined) &&
+    (file.baselineText === "" || file.baselineText === undefined);
+  const dirty =
+    isDirty ??
+    (file.dirty === true || locallyCreated || Boolean(file.renamedFromPath));
+  if (!dirty) return null;
+  if (file.baseBlobSha === null || file.baseBlobSha === undefined || locallyCreated) {
+    return "A";
+  }
+  return "M";
+}
+
+/**
+ * Rolls dirty/status-bearing descendant files up to every ancestor folder.
+ * Returns the set of folder ids that should show an unpublished indicator.
+ */
+export function getDirtyFolderIds(
+  folders: readonly ScriptFolder[],
+  files: Readonly<Record<string, GitStatusFileLike>>,
+  dirtyFileIds?: ReadonlySet<string>
+): Set<string> {
+  const ensuredFolders = ensureDefaultFolder(folders);
+  const byId = new Map(ensuredFolders.map((f) => [f.id, f]));
+  const dirtyFolderIds = new Set<string>();
+
+  for (const [fileId, file] of Object.entries(files)) {
+    if (file.pendingDelete) continue;
+    if (dirtyFileIds && dirtyFileIds.size > 0) {
+      if (!dirtyFileIds.has(fileId)) continue;
+    } else if (dirtyFileIds && dirtyFileIds.size === 0) {
+      continue;
+    } else if (getFileGitStatus(file) === null) {
+      continue;
+    }
+    let folderId: string | null = file.folderId ?? null;
+    const seen = new Set<string>();
+    while (folderId && !seen.has(folderId)) {
+      seen.add(folderId);
+      dirtyFolderIds.add(folderId);
+      const folder = byId.get(folderId);
+      if (!folder) break;
+      const parentId = normalizeParentFolderId(folder.parentId);
+      if (!parentId) break;
+      folderId = parentId;
+    }
+  }
+  return dirtyFolderIds;
+}
+
+/** Alias for `getDirtyFolderIds` for callers using rollup terminology. */
+export function computeFolderDirtyRollup(
+  folders: readonly ScriptFolder[],
+  files: Readonly<Record<string, GitStatusFileLike>>,
+  dirtyFileIds?: ReadonlySet<string>
+): Set<string> {
+  return getDirtyFolderIds(folders, files, dirtyFileIds);
+}
+
+/** Alias for `getDirtyFolderIds` (ancestor rollup wording). */
+export function rollupGitStatusToAncestors(
+  folders: readonly ScriptFolder[],
+  files: Readonly<Record<string, GitStatusFileLike>>,
+  dirtyFileIds?: ReadonlySet<string>
+): Set<string> {
+  return getDirtyFolderIds(folders, files, dirtyFileIds);
 }

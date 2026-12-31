@@ -16,6 +16,7 @@ import {
   emitAllTresFiles,
   serializeThoughtFormulas,
 } from "@core/thought-formulas";
+import { computeGitKeepPaths } from "@core/ast/folder-model";
 import type { NarrativeProjectAST, ScriptFileAST } from "@core/ast/narrative-ast";
 import type { RepoFileUpsert, RepoMutation } from "@core/ports/repository-driver.port";
 
@@ -142,6 +143,31 @@ export function buildWorkspacePushPlan(
     } else if (!hasNotes && file.folioNotesBaseline !== undefined) {
       mutations.push({ kind: "delete", repoPath: notePath });
       notedFileIds.push(file.fileId);
+    }
+  }
+
+  // Git cannot track empty directories: emit hidden `.gitkeep` placeholders
+  // for empty user-created folders (recursive nesting supported) and remove
+  // stale placeholders once a folder becomes populated.
+  const gitKeepPaths = computeGitKeepPaths(project);
+  const gitKeepSet = new Set(gitKeepPaths.map(normalizePath));
+  const metadataKeys = project.metadataFiles
+    ? Object.keys(project.metadataFiles).map(normalizePath)
+    : [];
+  for (const keepPath of gitKeepPaths) {
+    const normalized = normalizePath(keepPath);
+    const known = project.metadataFiles?.[keepPath] !== undefined ||
+      project.metadataFiles?.[normalized] !== undefined;
+    if (!known) {
+      mutations.push({ kind: "upsert", repoPath: normalized, content: "" });
+    }
+  }
+  for (const metaPath of metadataKeys) {
+    if (
+      metaPath.split("/").pop()?.toLowerCase() === ".gitkeep" &&
+      !gitKeepSet.has(metaPath)
+    ) {
+      mutations.push({ kind: "delete", repoPath: metaPath });
     }
   }
 

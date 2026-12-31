@@ -14,8 +14,13 @@ import {
 import {
   DEFAULT_FOLDER_ID,
   DIALOGUE_EXTENSION,
+  createFolder,
   folderDeleteImpact,
+  isDefaultFolder,
+  normalizeParentFolderId,
+  resolveFolderRepoPath,
   validateScriptFileName,
+  validateScriptPathInput,
   type ScriptFolder,
 } from "@core/ast/folder-model";
 import type { NarrativeProjectAST, ScriptFileAST } from "@core/ast/narrative-ast";
@@ -71,13 +76,14 @@ export interface FolderSidebarProps {
   /** Drives the honest "will hit the branch on next push" modal copy. */
   githubConnected?: boolean;
   onSelectFile: (fileId: string) => void;
-  onCreateFolder: (name: string) => void;
+  onCreateFolder: (name: string, parentFolderId?: string | null) => void;
   onRenameFolder: (folderId: string, newName: string) => void;
   onDeleteFolder: (folderId: string, mode: "move-to-default" | "delete-files") => void;
   onCreateFile: (folderId: string, fileName: string) => void;
   onRenameFile: (fileId: string, newName: string) => void;
   onDeleteFile: (fileId: string) => void;
-  onMoveFile?: (fileId: string, targetFolderId: string) => void;
+  onMoveFile?: (fileId: string, targetFolderId: string | null) => void;
+  onMoveFolder?: (folderId: string, targetParentFolderId: string | null) => void;
   /** Workspace cast (`characters.foliocast`); undefined = cast unsupported. */
   characterRegistry?: CharacterRegistryFile;
   onCastAdd: (name: string) => void;
@@ -169,6 +175,7 @@ export function FolderSidebar({
   onRenameFile,
   onDeleteFile,
   onMoveFile,
+  onMoveFolder,
   characterRegistry,
   onCastAdd,
   onCastRename,
@@ -209,11 +216,32 @@ export function FolderSidebar({
   const [renameError, setRenameError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
+  /** Set on row dragstart so a drag that ends with a synthetic click never
+   *  triggers the click-to-jump workspace navigation. */
+  const suppressRowClickRef = useRef(false);
+  const beginRowDrag = () => {
+    suppressRowClickRef.current = true;
+  };
+  const endRowDrag = () => {
+    window.setTimeout(() => {
+      suppressRowClickRef.current = false;
+    }, 0);
+  };
   /* Header create flow: null | "file" | "folder" inline input rows. */
   const [creating, setCreating] = useState<"file" | "folder" | null>(null);
   const [createValue, setCreateValue] = useState("");
   const [createError, setCreateError] = useState<string | null>(null);
+  /** Undefined = active context; string/null = explicit target from a folder action. */
+  const [createParentId, setCreateParentId] = useState<string | null | undefined>(
+    undefined
+  );
   const createInputRef = useRef<HTMLInputElement | null>(null);
+  /** Folder selected in the sidebar tree (drives header create context). */
+  const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
+  /** Collapsed folders in the nested sidebar tree (defaults to expanded). */
+  const [collapsedFolderIds, setCollapsedFolderIds] = useState<Set<string>>(
+    () => new Set()
+  );
 
   /* Thought Connections create/rename state. */
   const [formulaCreating, setFormulaCreating] = useState(false);
@@ -232,12 +260,28 @@ export function FolderSidebar({
   useEffect(() => {
     if (!folderFocus) return;
     setActivePill("scripts");
-    const slug = folderFocus.path.slice(folderFocus.path.lastIndexOf("/") + 1);
-    const isDirect = !folderFocus.path.includes("/");
-    const key = isDirect ? "__default__" : slug;
-    const el = folderListRef.current?.querySelector<HTMLElement>(
-      `[data-folder-slug="${CSS.escape(key)}"]`
-    );
+    const normPath = folderFocus.path
+      .replace(/\\/g, "/")
+      .replace(/\/+$/, "");
+    const lastSegment = normPath.slice(normPath.lastIndexOf("/") + 1);
+    const match =
+      folders.find((f) => {
+        if (isDefaultFolder(f)) return false;
+        return (
+          resolveFolderRepoPath(project.targetDialogueDir, f) === normPath ||
+          f.slug === normPath ||
+          f.name === lastSegment ||
+          f.slug === lastSegment
+        );
+      }) ?? null;
+    const key = match ? match.id : DEFAULT_FOLDER_ID;
+    const el =
+      folderListRef.current?.querySelector<HTMLElement>(
+        `[data-folder-id="${CSS.escape(key)}"]`
+      ) ??
+      folderListRef.current?.querySelector<HTMLElement>(
+        `[data-folder-slug="${CSS.escape(match?.slug ?? "__default__")}"]`
+      );
     if (el) {
       el.scrollIntoView({ behavior: "smooth", block: "center" });
       setHighlightedFolder(key);
@@ -253,10 +297,21 @@ export function FolderSidebar({
     }
   }, [creating]);
 
+  const defaultFolderId =
+    folders.find((f) => f.id === DEFAULT_FOLDER_ID || f.isDefault)?.id ??
+    DEFAULT_FOLDER_ID;
+  const activeFileFolderId = activeFileId
+    ? files[activeFileId]?.folderId ?? null
+    : null;
+  const contextFolderId =
+    selectedFolderId ?? activeFileFolderId ?? defaultFolderId;
+  const contextParentFolderId = normalizeParentFolderId(contextFolderId);
+
   const cancelCreate = () => {
     setCreating(null);
     setCreateValue("");
     setCreateError(null);
+    setCreateParentId(undefined);
   };
 
   const cancelMapCreate = () => {
@@ -275,38 +330,33 @@ export function FolderSidebar({
         setCreateError("Folder name can't be empty.");
         return;
       }
-      if (
-        folders.some(
-          (f) => f.name.trim().toLowerCase() === value.toLowerCase()
-        )
-      ) {
-        setCreateError(`Folder "${value}" already exists.`);
+      const parentForFolder =
+        createParentId !== undefined
+          ? normalizeParentFolderId(createParentId)
+          : contextParentFolderId;
+      try {
+        createFolder(project, value, parentForFolder);
+      } catch (err) {
+        setCreateError(
+          err instanceof Error ? err.message : "Invalid folder name."
+        );
         return;
       }
-      onCreateFolder(value);
+      onCreateFolder(value, parentForFolder);
       cancelCreate();
       return;
     }
     if (creating === "file") {
-      const defaultFolderId =
-        folders.find((f) => f.id === DEFAULT_FOLDER_ID || f.isDefault)?.id ??
-        DEFAULT_FOLDER_ID;
-      const taken = Object.values(files)
-        .filter(
-          (f) => f.folderId === defaultFolderId && !f.pendingDelete
-        )
-        .map((f) => f.fileName);
-      const error = validateScriptFileName(value, taken);
+      const targetFolderId =
+        createParentId !== undefined
+          ? createParentId ?? defaultFolderId
+          : contextFolderId;
+      const error = validateScriptPathInput(value, project, targetFolderId);
       if (error) {
         setCreateError(error);
         return;
       }
-      onCreateFile(
-        defaultFolderId,
-        value.toLowerCase().endsWith(DIALOGUE_EXTENSION)
-          ? value
-          : `${value}${DIALOGUE_EXTENSION}`
-      );
+      onCreateFile(targetFolderId, value);
       cancelCreate();
     }
   };
@@ -320,7 +370,10 @@ export function FolderSidebar({
   };
 
   const liveFiles = useMemo(
-    () => Object.values(files).filter((f) => !f.pendingDelete),
+    () =>
+      Object.values(files).filter(
+        (f) => !f.pendingDelete && f.fileName.toLowerCase() !== ".gitkeep"
+      ),
     [files]
   );
   const normalizedQuery = search.trim().toLowerCase();
@@ -334,21 +387,56 @@ export function FolderSidebar({
     );
   }, [liveFiles, normalizedQuery]);
 
-  const visibleFolders = useMemo(() => {
-    if (!normalizedQuery) return folders;
-    return folders.filter(
-      (folder) =>
-        folder.name.toLowerCase().includes(normalizedQuery) ||
-        filteredFiles.some((f) => f.folderId === folder.id)
-    );
-  }, [folders, filteredFiles, normalizedQuery]);
+  const folderById = useMemo(
+    () => new Map(folders.map((f) => [f.id, f])),
+    [folders]
+  );
 
-  const hasScriptMatches =
-    filteredFiles.length > 0 ||
-    (normalizedQuery !== "" &&
-      folders.some((folder) =>
+  const childFoldersByParent = useMemo(() => {
+    const map = new Map<string | null, ScriptFolder[]>();
+    for (const folder of folders) {
+      if (isDefaultFolder(folder)) continue;
+      const parent = normalizeParentFolderId(folder.parentId);
+      const arr = map.get(parent) ?? [];
+      arr.push(folder);
+      map.set(parent, arr);
+    }
+    for (const arr of map.values()) {
+      arr.sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+    }
+    return map;
+  }, [folders]);
+
+  const matchingFolderIds = useMemo(() => {
+    if (!normalizedQuery) return null;
+    const set = new Set<string>();
+    const addChain = (folderId: string | null | undefined) => {
+      let current = normalizeParentFolderId(folderId);
+      const seen = new Set<string>();
+      while (current && !seen.has(current)) {
+        seen.add(current);
+        set.add(current);
+        current = normalizeParentFolderId(folderById.get(current)?.parentId);
+      }
+    };
+    for (const folder of folders) {
+      if (
+        !isDefaultFolder(folder) &&
         folder.name.toLowerCase().includes(normalizedQuery)
-      ));
+      ) {
+        addChain(folder.id);
+      }
+    }
+    for (const file of filteredFiles) {
+      if (file.folderId !== DEFAULT_FOLDER_ID) addChain(file.folderId);
+    }
+    return set;
+  }, [normalizedQuery, folders, filteredFiles, folderById]);
+
+  const hasScriptMatches = normalizedQuery
+    ? filteredFiles.length > 0 ||
+      (matchingFolderIds !== null && matchingFolderIds.size > 0)
+    : liveFiles.length > 0 || folders.length > 1;
 
   const filteredMaps = useMemo(() => {
     const maps = folioMaps ?? [];
@@ -471,12 +559,20 @@ export function FolderSidebar({
   };
 
   const handlePickFile = (fileId: string) => {
+    if (suppressRowClickRef.current) return;
     onSelectFile(fileId);
     if (isDrawer) onClose?.();
   };
 
   const handlePickMap = (path: string) => {
+    if (suppressRowClickRef.current) return;
     onOpenMap?.(path);
+    if (isDrawer) onClose?.();
+  };
+
+  const handlePickQuestion = (questionId: string) => {
+    if (suppressRowClickRef.current) return;
+    onOpenQuestion?.(questionId);
     if (isDrawer) onClose?.();
   };
 
@@ -501,6 +597,486 @@ export function FolderSidebar({
   const activeIndex = PILL_ORDER.indexOf(activePill);
   const prevPill = PILL_ORDER[(activeIndex + PILL_ORDER.length - 1) % PILL_ORDER.length]!;
   const nextPill = PILL_ORDER[(activeIndex + 1) % PILL_ORDER.length]!;
+  const toggleFolderCollapsed = (folderId: string) => {
+    setCollapsedFolderIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(folderId)) next.delete(folderId);
+      else next.add(folderId);
+      return next;
+    });
+  };
+
+  const renderFileRow = (file: ScriptFileAST) => {
+    const isActive = file.fileId === activeFileId;
+    const isRenaming = renamingFileId === file.fileId;
+    const { base, extension } = splitDialogueName(file.fileName);
+    return (
+      <div
+        key={file.fileId}
+        data-testid="mss-file-row"
+        data-file-id={file.fileId}
+        className="group flex w-full items-start justify-between gap-0.5 rounded-lg pr-0.5 text-xs"
+        style={
+          isActive
+            ? {
+                background: "var(--mss-pill-portal-bg)",
+                color: "var(--mss-pill-portal-ink)",
+              }
+            : { color: "var(--mss-ink)" }
+        }
+      >
+        {isRenaming ? (
+          <div className="min-w-0 flex-1 py-1">
+            <input
+              ref={renameInputRef}
+              type="text"
+              value={renameValue}
+              data-testid="mss-file-rename-input"
+              aria-label="New file name"
+              aria-invalid={renameError ? true : undefined}
+              onChange={(e) => {
+                setRenameValue(e.target.value);
+                if (renameError) setRenameError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  commitRename(file);
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  cancelRename();
+                }
+              }}
+              onBlur={() => {
+                if (renamingFileId === file.fileId && !renameError) {
+                  commitRename(file);
+                }
+              }}
+              className="w-full rounded border px-1.5 py-0.5 text-[16px] outline-none sm:text-xs"
+              style={{
+                background: "var(--mss-canvas-bg)",
+                borderColor: renameError ? "#E11D48" : "var(--mss-border)",
+              }}
+            />
+            {renameError && (
+              <p
+                data-testid="mss-rename-error"
+                className="mt-0.5 px-0.5 text-[10px] leading-snug"
+                style={{ color: "#E11D48" }}
+              >
+                {renameError}
+              </p>
+            )}
+          </div>
+        ) : (
+          <>
+            <button
+              type="button"
+              draggable
+              onDragStart={(e) => {
+                beginRowDrag();
+                setDialogueDragPayload(e.dataTransfer, {
+                  fileId: file.fileId,
+                  repoPath: file.repoPath,
+                  fileName: file.fileName,
+                });
+              }}
+              onDragEnd={endRowDrag}
+              onClick={() => handlePickFile(file.fileId)}
+              title={file.fileName}
+              className="flex min-h-[36px] min-w-0 flex-1 items-start gap-1.5 rounded-lg px-1.5 py-1 text-left sm:min-h-[32px]"
+              style={
+                isActive ? { fontWeight: 600, color: "inherit" } : { color: "inherit" }
+              }
+            >
+              <FileText
+                className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                aria-hidden="true"
+                style={{
+                  color: isActive ? "var(--mss-cta)" : "var(--mss-ink-muted)",
+                }}
+              />
+              <span className="min-w-0 flex-1 break-words text-[11.5px] leading-snug line-clamp-2">
+                {base}
+                {extension && (
+                  <span
+                    className={
+                      isActive
+                        ? "ml-1 inline-block rounded px-1 align-middle text-[9px] font-semibold"
+                        : "ml-1 inline-block align-middle text-[9px] opacity-50"
+                    }
+                    style={
+                      isActive
+                        ? {
+                            background: "var(--mss-cta)",
+                            color: "var(--mss-cta-ink)",
+                          }
+                        : undefined
+                    }
+                  >
+                    {extension}
+                  </span>
+                )}
+              </span>
+              {file.renamedFromPath && (
+                <span
+                  title="Renamed — push to update GitHub"
+                  aria-label="renamed"
+                  className="mt-0.5 shrink-0 text-[9px]"
+                  style={{ color: "var(--mss-ink-muted)" }}
+                >
+                  ↦
+                </span>
+              )}
+              {file.folioNotes && file.folioNotes.notes.length > 0 && (
+                <span
+                  title={`${file.folioNotes.notes.length} sticky note(s)`}
+                  aria-label={`${file.folioNotes.notes.length} sticky notes`}
+                  className="mt-0.5 shrink-0 text-[9px]"
+                  style={{ color: "var(--mss-ink-muted)" }}
+                >
+                  🗒{file.folioNotes.notes.length}
+                </span>
+              )}
+            </button>
+            <div className="mss-hover-only-actions flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+              <button
+                type="button"
+                title="Rename File"
+                aria-label={`Rename ${file.fileName}`}
+                data-testid="mss-file-rename-btn"
+                onClick={() => startRename(file)}
+                className="rounded px-1 text-[10px] hover:opacity-75"
+                style={{ color: "var(--mss-ink-muted)" }}
+              >
+                ✎
+              </button>
+              <button
+                type="button"
+                title="Delete File"
+                aria-label={`Delete ${file.fileName}`}
+                data-testid="mss-file-delete-btn"
+                onClick={() =>
+                  setConfirm({
+                    kind: "file",
+                    fileId: file.fileId,
+                    fileName: file.fileName,
+                    repoPath: file.repoPath,
+                  })
+                }
+                className="rounded px-1 text-[10px] text-rose-500 hover:opacity-75"
+              >
+                🗑
+              </button>
+            </div>
+            <button
+              type="button"
+              title={`Actions for ${file.fileName}`}
+              aria-label={`More actions for ${file.fileName}`}
+              data-testid="mss-file-more-btn"
+              onClick={() => setRowActionSheet({ kind: "file", file })}
+              className="mss-touch-more-btn flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-sm font-bold"
+              style={{ color: "var(--mss-ink-muted)" }}
+            >
+              ⋯
+            </button>
+          </>
+        )}
+      </div>
+    );
+  };
+
+  const renderFolderBlock = (folder: ScriptFolder, depth: number) => {
+    const isDefault = isDefaultFolder(folder);
+    if (
+      normalizedQuery &&
+      !isDefault &&
+      matchingFolderIds &&
+      !matchingFolderIds.has(folder.id)
+    ) {
+      return null;
+    }
+    const folderKey = isDefault ? "__default__" : folder.slug;
+    const folderRepoPath = isDefault
+      ? dialogueDir
+      : resolveFolderRepoPath(project.targetDialogueDir, folder);
+    const collapsed = collapsedFolderIds.has(folder.id);
+    const folderMatchesQuery =
+      normalizedQuery !== "" &&
+      folder.name.toLowerCase().includes(normalizedQuery);
+    const baseFiles = isDefault
+      ? liveFiles.filter((f) => f.folderId === DEFAULT_FOLDER_ID)
+      : liveFiles.filter((f) => f.folderId === folder.id);
+    const folderFiles = normalizedQuery
+      ? folderMatchesQuery || (isDefault && matchingFolderIds?.has(DEFAULT_FOLDER_ID))
+        ? baseFiles
+        : baseFiles.filter((f) =>
+            f.fileName.toLowerCase().includes(normalizedQuery)
+          )
+      : baseFiles;
+    const childFolders = isDefault
+      ? []
+      : childFoldersByParent.get(folder.id) ?? [];
+    const isFocused =
+      folder.id === contextFolderId || folder.id === activeFileFolderId;
+    const isHighlighted = highlightedFolder === folder.id;
+    const childDepth = depth + 1;
+
+    return (
+      <div
+        key={folder.id}
+        className="space-y-0.5"
+        data-testid="mss-folder-row"
+        data-folder-id={folder.id}
+        data-folder-slug={folderKey}
+        data-folder-path={folderRepoPath}
+        style={{ marginLeft: `${depth * 12}px` }}
+        onContextMenu={(e) => {
+          if (isDefault) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setRowActionSheet({ kind: "folder", folder });
+        }}
+      >
+        <div
+          className="group flex items-center justify-between gap-1 rounded-md px-1 py-1 text-xs font-semibold"
+          style={{
+            background: isHighlighted
+              ? "color-mix(in srgb, var(--mss-cta) 18%, transparent)"
+              : isFocused
+                ? "color-mix(in srgb, var(--mss-cta) 10%, transparent)"
+                : undefined,
+            outline: isHighlighted ? "1px solid var(--mss-cta)" : undefined,
+            borderLeft:
+              depth > 0
+                ? "1px solid color-mix(in srgb, var(--mss-border) 80%, transparent)"
+                : undefined,
+          }}
+          onDragOver={(e) => {
+            const types = Array.from(e.dataTransfer.types);
+            if (
+              types.includes("application/mss-file-id") ||
+              types.includes("application/mss-folder-id")
+            ) {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "move";
+              if (
+                types.includes("application/mss-folder-id") &&
+                !collapsedFolderIds.has(folder.id)
+              ) {
+                /* already expanded */
+              } else if (
+                types.includes("application/mss-folder-id") &&
+                collapsedFolderIds.has(folder.id)
+              ) {
+                setCollapsedFolderIds((prev) => {
+                  if (!prev.has(folder.id)) return prev;
+                  const next = new Set(prev);
+                  next.delete(folder.id);
+                  return next;
+                });
+              }
+            }
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const draggedFolderId =
+              e.dataTransfer.getData("application/mss-folder-id");
+            if (draggedFolderId) {
+              if (draggedFolderId !== folder.id) {
+                onMoveFolder?.(
+                  draggedFolderId,
+                  isDefault ? null : folder.id
+                );
+              }
+              return;
+            }
+            const draggedFileId = e.dataTransfer.getData(
+              "application/mss-file-id"
+            );
+            if (draggedFileId) {
+              onMoveFile?.(draggedFileId, folder.id);
+            }
+          }}
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-0.5">
+            <button
+              type="button"
+              aria-label={`${collapsed ? "Expand" : "Collapse"} folder ${folder.name}`}
+              aria-expanded={!collapsed}
+              data-testid="mss-folder-toggle"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleFolderCollapsed(folder.id);
+              }}
+              className="flex h-5 w-5 shrink-0 items-center justify-center rounded hover:opacity-75"
+              style={{ color: "var(--mss-ink-muted)" }}
+            >
+              <ChevronRight
+                className="h-3 w-3 transition-transform"
+                style={{
+                  transform: collapsed ? "rotate(0deg)" : "rotate(90deg)",
+                }}
+                aria-hidden="true"
+              />
+            </button>
+            <span
+              draggable
+              title="Drag onto the story map to create a folder portal"
+              onClick={(e) => {
+                e.stopPropagation();
+                setSelectedFolderId(folder.id);
+              }}
+              onDragStart={(e) => {
+                beginRowDrag();
+                if (!isDefault) {
+                  e.dataTransfer.setData(
+                    "application/mss-folder-id",
+                    folder.id
+                  );
+                  e.dataTransfer.setData("application/mss-drag-kind", "folder");
+                }
+                e.dataTransfer.setData(
+                  "application/x-foliolit-scriptref",
+                  JSON.stringify({
+                    path: folderRepoPath,
+                    kind: "folder",
+                    label: isDefault ? "Default" : folder.name,
+                  })
+                );
+              }}
+              onDragEnd={endRowDrag}
+              className="min-w-0 flex-1 cursor-pointer truncate rounded px-0.5"
+            >
+              {isDefault ? "📁 Default" : `📂 ${folder.name}`}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {!isDefault && (
+              <button
+                type="button"
+                title="New subfolder"
+                aria-label={`New folder inside ${folder.name}`}
+                data-testid="mss-folder-new-subfolder-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setActivePill("scripts");
+                  setCreateParentId(folder.id);
+                  setCreating("folder");
+                  setCreateValue("");
+                  setCreateError(null);
+                }}
+                className="rounded px-1 text-[10px] hover:opacity-75"
+              >
+                ▣+
+              </button>
+            )}
+            <button
+              type="button"
+              title="New .dialogue File"
+              aria-label={`New .dialogue file in ${folder.name}`}
+              onClick={() => {
+                const name = `NewScript_${Object.keys(files).length + 1}.dialogue`;
+                onCreateFile(folder.id, name);
+              }}
+              className="rounded px-1 hover:opacity-75"
+            >
+              +
+            </button>
+            {!isDefault && (
+              <>
+                <span className="mss-hover-only-actions flex items-center gap-1">
+                  <button
+                    type="button"
+                    title="Rename Folder"
+                    aria-label={`Rename folder ${folder.name}`}
+                    onClick={() => {
+                      const next = globalThis.prompt?.(
+                        "Rename folder:",
+                        folder.name
+                      );
+                      if (next) onRenameFolder(folder.id, next);
+                    }}
+                    className="rounded px-1 text-[10px] hover:opacity-75"
+                  >
+                    ✎
+                  </button>
+                  <button
+                    type="button"
+                    title="Delete Folder"
+                    aria-label={`Delete folder ${folder.name}`}
+                    data-testid="mss-folder-delete-btn"
+                    onClick={() => {
+                      const impact = folderDeleteImpact(project, folder.id);
+                      setConfirm({
+                        kind: "folder",
+                        folderId: folder.id,
+                        folderName: folder.name,
+                        fileCount: impact.fileCount,
+                      });
+                    }}
+                    className="rounded px-1 text-[10px] text-rose-500 hover:opacity-75"
+                  >
+                    🗑
+                  </button>
+                </span>
+                <button
+                  type="button"
+                  title={`Actions for ${folder.name}`}
+                  aria-label={`Actions for folder ${folder.name}`}
+                  data-testid="mss-folder-more-btn"
+                  onClick={() => setRowActionSheet({ kind: "folder", folder })}
+                  className="mss-touch-more-btn flex h-8 w-8 items-center justify-center rounded-md text-sm font-bold"
+                  style={{ color: "var(--mss-ink-muted)" }}
+                >
+                  ⋯
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {!collapsed && folderFiles.length > 0 && (
+          <div
+            className="space-y-0.5"
+            style={{ paddingLeft: depth > 0 ? "8px" : "2px" }}
+          >
+            {folderFiles.map(renderFileRow)}
+          </div>
+        )}
+        {!collapsed && childFolders.length > 0 && (
+          <div className="space-y-0.5">
+            {childFolders.map((child) =>
+              renderFolderBlock(child, childDepth)
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderScriptTree = () => {
+    const defaultFolder =
+      folders.find((f) => isDefaultFolder(f)) ?? {
+        id: DEFAULT_FOLDER_ID,
+        name: "Default",
+        slug: "",
+        isDefault: true,
+        isImmutable: true,
+        order: 0,
+        parentId: null,
+      };
+    const rootFolders = childFoldersByParent.get(null) ?? [];
+    return (
+      <>
+        {renderFolderBlock(defaultFolder, 0)}
+        {rootFolders.map((folder) => renderFolderBlock(folder, 0))}
+      </>
+    );
+  };
+
+
 
   return (
     <>
@@ -649,6 +1225,7 @@ export function FolderSidebar({
                   data-testid="mss-new-file-btn"
                   aria-label="+ Script"
                   onClick={() => {
+                    setCreateParentId(undefined);
                     setCreating("file");
                     setCreateValue("");
                     setCreateError(null);
@@ -664,6 +1241,7 @@ export function FolderSidebar({
                   data-testid="mss-new-folder-btn"
                   aria-label="+ Folder"
                   onClick={() => {
+                    setCreateParentId(undefined);
                     setCreating("folder");
                     setCreateValue("");
                     setCreateError(null);
@@ -684,7 +1262,9 @@ export function FolderSidebar({
                     data-testid={`mss-new-${creating}-input`}
                     aria-label={creating === "file" ? "New file name" : "New folder name"}
                     placeholder={
-                      creating === "file" ? "ScriptName (.dialogue)" : "Folder name"
+                      creating === "file"
+                        ? "Script or path (week_1/jas/intro.dialogue)"
+                        : "Folder or path (week_1/jas)"
                     }
                     onChange={(e) => {
                       setCreateValue(e.target.value);
@@ -848,334 +1428,7 @@ export function FolderSidebar({
                     )}
                   </div>
                 ) : (
-                  visibleFolders.map((folder) => {
-                    const isDefault =
-                      folder.id === DEFAULT_FOLDER_ID || folder.isDefault;
-                    const folderKey = isDefault ? "__default__" : folder.slug;
-                    const folderRepoPath = isDefault
-                      ? dialogueDir
-                      : `${dialogueDir}/${folder.slug}`;
-                    const folderMatchesQuery =
-                      normalizedQuery !== "" &&
-                      folder.name.toLowerCase().includes(normalizedQuery);
-                    const folderFiles = folderMatchesQuery
-                      ? liveFiles.filter((f) => f.folderId === folder.id)
-                      : filteredFiles.filter((f) => f.folderId === folder.id);
-
-                    return (
-                      <div
-                        key={folder.id}
-                        className="space-y-1"
-                        data-testid="mss-folder-row"
-                        data-folder-slug={folderKey}
-                        onDragOver={(e) => {
-                          if (e.dataTransfer.types.includes("application/mss-file-id")) {
-                            e.preventDefault();
-                          }
-                        }}
-                        onDrop={(e) => {
-                          const draggedFileId = e.dataTransfer.getData(
-                            "application/mss-file-id"
-                          );
-                          if (draggedFileId) {
-                            e.preventDefault();
-                            onMoveFile?.(draggedFileId, folder.id);
-                          }
-                        }}
-                      >
-                        <div className="group flex items-center justify-between gap-1 px-1.5 py-1 text-xs font-semibold">
-                          <span
-                            draggable
-                            title="Drag onto the story map to create a folder portal"
-                            onDragStart={(e) => {
-                              e.dataTransfer.setData(
-                                "application/x-foliolit-scriptref",
-                                JSON.stringify({
-                                  path: folderRepoPath,
-                                  kind: "folder",
-                                  label: isDefault ? "Default" : folder.name,
-                                })
-                              );
-                            }}
-                            className="min-w-0 flex-1 truncate rounded px-0.5"
-                            style={
-                              highlightedFolder === folderKey
-                                ? {
-                                    background:
-                                      "color-mix(in srgb, var(--mss-cta) 18%, transparent)",
-                                    outline: "1px solid var(--mss-cta)",
-                                  }
-                                : undefined
-                            }
-                          >
-                            {isDefault ? "📁 Default" : `📂 ${folder.name}`}
-                          </span>
-                          <div className="flex shrink-0 items-center gap-1">
-                            <button
-                              type="button"
-                              title="New .dialogue File"
-                              aria-label={`New .dialogue file in ${folder.name}`}
-                              onClick={() => {
-                                const name = `NewScript_${Object.keys(files).length + 1}.dialogue`;
-                                onCreateFile(folder.id, name);
-                              }}
-                              className="rounded px-1 hover:opacity-75"
-                            >
-                              +
-                            </button>
-                            {!isDefault && (
-                              <>
-                                <span className="mss-hover-only-actions flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    title="Rename Folder"
-                                    aria-label={`Rename folder ${folder.name}`}
-                                    onClick={() => {
-                                      const next = globalThis.prompt?.(
-                                        "Rename folder:",
-                                        folder.name
-                                      );
-                                      if (next) onRenameFolder(folder.id, next);
-                                    }}
-                                    className="rounded px-1 text-[10px] hover:opacity-75"
-                                  >
-                                    ✎
-                                  </button>
-                                  <button
-                                    type="button"
-                                    title="Delete Folder"
-                                    aria-label={`Delete folder ${folder.name}`}
-                                    data-testid="mss-folder-delete-btn"
-                                    onClick={() => {
-                                      const impact = folderDeleteImpact(
-                                        project,
-                                        folder.id
-                                      );
-                                      setConfirm({
-                                        kind: "folder",
-                                        folderId: folder.id,
-                                        folderName: folder.name,
-                                        fileCount: impact.fileCount,
-                                      });
-                                    }}
-                                    className="rounded px-1 text-[10px] text-rose-500 hover:opacity-75"
-                                  >
-                                    🗑
-                                  </button>
-                                </span>
-                                <button
-                                  type="button"
-                                  title={`Actions for ${folder.name}`}
-                                  aria-label={`Actions for folder ${folder.name}`}
-                                  data-testid="mss-folder-more-btn"
-                                  onClick={() =>
-                                    setRowActionSheet({ kind: "folder", folder })
-                                  }
-                                  className="mss-touch-more-btn flex h-8 w-8 items-center justify-center rounded-md text-sm font-bold"
-                                  style={{ color: "var(--mss-ink-muted)" }}
-                                >
-                                  ⋯
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="space-y-0.5 pl-1.5">
-                          {folderFiles.map((file) => {
-                            const isActive = file.fileId === activeFileId;
-                            const isRenaming = renamingFileId === file.fileId;
-                            const { base, extension } = splitDialogueName(
-                              file.fileName
-                            );
-                            return (
-                              <div
-                                key={file.fileId}
-                                data-testid="mss-file-row"
-                                className="group flex w-full items-start justify-between gap-0.5 rounded-lg pr-0.5 text-xs"
-                                style={
-                                  isActive
-                                    ? {
-                                        background: "var(--mss-pill-portal-bg)",
-                                        color: "var(--mss-pill-portal-ink)",
-                                      }
-                                    : { color: "var(--mss-ink)" }
-                                }
-                              >
-                                {isRenaming ? (
-                                  <div className="min-w-0 flex-1 py-1">
-                                    <input
-                                      ref={renameInputRef}
-                                      type="text"
-                                      value={renameValue}
-                                      data-testid="mss-file-rename-input"
-                                      aria-label="New file name"
-                                      aria-invalid={renameError ? true : undefined}
-                                      onChange={(e) => {
-                                        setRenameValue(e.target.value);
-                                        if (renameError) setRenameError(null);
-                                      }}
-                                      onKeyDown={(e) => {
-                                        if (e.key === "Enter") {
-                                          e.preventDefault();
-                                          commitRename(file);
-                                        } else if (e.key === "Escape") {
-                                          e.preventDefault();
-                                          cancelRename();
-                                        }
-                                      }}
-                                      onBlur={() => {
-                                        if (
-                                          renamingFileId === file.fileId &&
-                                          !renameError
-                                        ) {
-                                          commitRename(file);
-                                        }
-                                      }}
-                                      className="w-full rounded border px-1.5 py-0.5 text-[16px] outline-none sm:text-xs"
-                                      style={{
-                                        background: "var(--mss-canvas-bg)",
-                                        borderColor: renameError
-                                          ? "#E11D48"
-                                          : "var(--mss-border)",
-                                      }}
-                                    />
-                                    {renameError && (
-                                      <p
-                                        data-testid="mss-rename-error"
-                                        className="mt-0.5 px-0.5 text-[10px] leading-snug"
-                                        style={{ color: "#E11D48" }}
-                                      >
-                                        {renameError}
-                                      </p>
-                                    )}
-                                  </div>
-                                ) : (
-                                  <>
-                                    <button
-                                      type="button"
-                                      draggable
-                                      onDragStart={(e) => {
-                                        setDialogueDragPayload(e.dataTransfer, {
-                                          fileId: file.fileId,
-                                          repoPath: file.repoPath,
-                                          fileName: file.fileName,
-                                        });
-                                      }}
-                                      onClick={() => handlePickFile(file.fileId)}
-                                      title={file.fileName}
-                                      className="flex min-h-[36px] min-w-0 flex-1 items-start gap-1.5 rounded-lg px-1.5 py-1 text-left sm:min-h-[32px]"
-                                      style={
-                                        isActive
-                                          ? { fontWeight: 600, color: "inherit" }
-                                          : { color: "inherit" }
-                                      }
-                                    >
-                                      <FileText
-                                        className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                                        aria-hidden="true"
-                                        style={{
-                                          color: isActive
-                                            ? "var(--mss-cta)"
-                                            : "var(--mss-ink-muted)",
-                                        }}
-                                      />
-                                      <span className="min-w-0 flex-1 break-words text-[11.5px] leading-snug line-clamp-2">
-                                        {base}
-                                        {extension && (
-                                          <span
-                                            className={
-                                              isActive
-                                                ? "ml-1 inline-block rounded px-1 align-middle text-[9px] font-semibold"
-                                                : "ml-1 inline-block align-middle text-[9px] opacity-50"
-                                            }
-                                            style={
-                                              isActive
-                                                ? {
-                                                    background: "var(--mss-cta)",
-                                                    color: "var(--mss-cta-ink)",
-                                                  }
-                                                : undefined
-                                            }
-                                          >
-                                            {extension}
-                                          </span>
-                                        )}
-                                      </span>
-                                      {file.renamedFromPath && (
-                                        <span
-                                          title="Renamed — push to update GitHub"
-                                          aria-label="renamed"
-                                          className="mt-0.5 shrink-0 text-[9px]"
-                                          style={{ color: "var(--mss-ink-muted)" }}
-                                        >
-                                          ↦
-                                        </span>
-                                      )}
-                                      {file.folioNotes &&
-                                        file.folioNotes.notes.length > 0 && (
-                                          <span
-                                            title={`${file.folioNotes.notes.length} sticky note(s)`}
-                                            aria-label={`${file.folioNotes.notes.length} sticky notes`}
-                                            className="mt-0.5 shrink-0 text-[9px]"
-                                            style={{ color: "var(--mss-ink-muted)" }}
-                                          >
-                                            🗒{file.folioNotes.notes.length}
-                                          </span>
-                                        )}
-                                    </button>
-                                    <div className="mss-hover-only-actions flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-                                      <button
-                                        type="button"
-                                        title="Rename File"
-                                        aria-label={`Rename ${file.fileName}`}
-                                        data-testid="mss-file-rename-btn"
-                                        onClick={() => startRename(file)}
-                                        className="rounded px-1 text-[10px] hover:opacity-75"
-                                        style={{ color: "var(--mss-ink-muted)" }}
-                                      >
-                                        ✎
-                                      </button>
-                                      <button
-                                        type="button"
-                                        title="Delete File"
-                                        aria-label={`Delete ${file.fileName}`}
-                                        data-testid="mss-file-delete-btn"
-                                        onClick={() =>
-                                          setConfirm({
-                                            kind: "file",
-                                            fileId: file.fileId,
-                                            fileName: file.fileName,
-                                            repoPath: file.repoPath,
-                                          })
-                                        }
-                                        className="rounded px-1 text-[10px] text-rose-500 hover:opacity-75"
-                                      >
-                                        🗑
-                                      </button>
-                                    </div>
-                                    <button
-                                      type="button"
-                                      title={`Actions for ${file.fileName}`}
-                                      aria-label={`More actions for ${file.fileName}`}
-                                      data-testid="mss-file-more-btn"
-                                      onClick={() =>
-                                        setRowActionSheet({ kind: "file", file })
-                                      }
-                                      className="mss-touch-more-btn flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-sm font-bold"
-                                      style={{ color: "var(--mss-ink-muted)" }}
-                                    >
-                                      ⋯
-                                    </button>
-                                  </>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    );
-                  })
+                  renderScriptTree()
                 )}
               </nav>
 
@@ -1428,10 +1681,7 @@ export function FolderSidebar({
                             <button
                               type="button"
                               data-testid="mss-formula-question-open"
-                              onClick={() => {
-                                onOpenQuestion?.(q.question_id);
-                                if (isDrawer) onClose?.();
-                              }}
+                              onClick={() => handlePickQuestion(q.question_id)}
                               className="flex min-h-[44px] min-w-0 flex-1 items-start gap-1.5 rounded-md px-1.5 py-1 text-left md:min-h-[36px]"
                               title={`${q.question_id} (${q.recipeCount} mixes${
                                 q.warningCount > 0
@@ -2063,6 +2313,44 @@ export function FolderSidebar({
                       ? rowActionSheet.questionName
                       : rowActionSheet.title}
               </div>
+              {rowActionSheet.kind === "folder" && (
+                <>
+                  <button
+                    type="button"
+                    data-testid="mss-action-sheet-new-folder"
+                    onClick={() => {
+                      const target = rowActionSheet;
+                      setRowActionSheet(null);
+                      setActivePill("scripts");
+                      setCreateParentId(target.folder.id);
+                      setCreating("folder");
+                      setCreateValue("");
+                      setCreateError(null);
+                    }}
+                    className="flex min-h-[44px] w-full items-center gap-2 rounded-xl border px-3.5 py-2 text-left font-medium"
+                    style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink)" }}
+                  >
+                    ⊞ New Folder inside
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="mss-action-sheet-new-script"
+                    onClick={() => {
+                      const target = rowActionSheet;
+                      setRowActionSheet(null);
+                      setActivePill("scripts");
+                      setCreateParentId(target.folder.id);
+                      setCreating("file");
+                      setCreateValue("");
+                      setCreateError(null);
+                    }}
+                    className="flex min-h-[44px] w-full items-center gap-2 rounded-xl border px-3.5 py-2 text-left font-medium"
+                    style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink)" }}
+                  >
+                    ＋ New Script inside
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 data-testid="mss-action-sheet-rename"

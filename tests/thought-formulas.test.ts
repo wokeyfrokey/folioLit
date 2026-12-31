@@ -33,6 +33,7 @@ import {
   slugifyFormulaId,
   suggestBranchFilename,
   suggestBranchFilenameForRow,
+  syncKeywordTagsToThoughts,
   type ExistingTresMetadata,
   type ThoughtFormulasDocument,
   type ThoughtRecipeRow,
@@ -179,6 +180,74 @@ describe("thought-formulas serialization & helpers", () => {
     expect(isValidFormulaId("bad-id")).toBe(false);
     expect(isValidFormulaId("")).toBe(false);
     expect(slugifyFormulaId("How Are You?!")).toBe("how_are_you");
+  });
+
+  it("auto-syncs keyword tags into Thoughts without overwriting existing entries", () => {
+    const base: ThoughtFormulasDocument = {
+      ...createEmptyThoughtFormulas(),
+      canonical_tags: ["Feeling"],
+      thoughts: [
+        {
+          thought_id: "apologize",
+          thought_name: "Say Sorry",
+          tags: ["Feeling", "Custom"],
+          file_slug: "custom_apology",
+        },
+        {
+          thought_id: "violent_custom",
+          thought_name: "Violent",
+          tags: ["Feeling"],
+        },
+      ],
+    };
+
+    const synced = syncKeywordTagsToThoughts(base, [
+      "  Apologize  ",
+      "Ponytail",
+      "keyword", // lowercase existing-name duplicate is skipped below
+      "Violent",
+      "ponytail", // case-insensitive duplicate within the batch
+      "   ",
+    ]);
+
+    // Existing Thought is preserved untouched (custom name/tags/slug intact).
+    expect(synced.thoughts[0]).toEqual(base.thoughts[0]);
+    expect(synced.thoughts[1]).toEqual(base.thoughts[1]);
+    // Only genuinely new keywords are appended with snake_case IDs.
+    expect(synced.thoughts.slice(2)).toEqual([
+      { thought_id: "ponytail", thought_name: "Ponytail", tags: ["Keyword"] },
+      { thought_id: "keyword", thought_name: "keyword", tags: ["Keyword"] },
+    ]);
+    // Canonical "Keyword" tag is ensured exactly once (case-insensitively).
+    expect(synced.canonical_tags).toEqual(["Feeling", "Keyword"]);
+    expect(
+      synced.canonical_tags.filter((t) => t.toLowerCase() === "keyword")
+    ).toHaveLength(1);
+
+    // Second pass adds nothing and returns the exact same document reference.
+    const again = syncKeywordTagsToThoughts(synced, [
+      "Apologize",
+      "Ponytail",
+      "Violent",
+      "keyword",
+    ]);
+    expect(again).toBe(synced);
+
+    // Existing canonical "keyword" casing is respected (no duplicate appended).
+    const lowerCanonical: ThoughtFormulasDocument = {
+      ...createEmptyThoughtFormulas(),
+      canonical_tags: ["keyword"],
+    };
+    const withLower = syncKeywordTagsToThoughts(lowerCanonical, ["Ponytail"]);
+    expect(withLower.canonical_tags).toEqual(["keyword"]);
+    expect(withLower.thoughts).toEqual([
+      { thought_id: "ponytail", thought_name: "Ponytail", tags: ["Keyword"] },
+    ]);
+
+    // Empty / whitespace / invalid-only keyword lists are no-ops (same ref).
+    const emptyBase = createEmptyThoughtFormulas();
+    expect(syncKeywordTagsToThoughts(emptyBase, [])).toBe(emptyBase);
+    expect(syncKeywordTagsToThoughts(emptyBase, ["   ", "!!!"])).toBe(emptyBase);
   });
 
   it("derives tiers and canonicalizes T2 without flipping half-filled drafts", () => {
