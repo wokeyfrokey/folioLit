@@ -197,7 +197,7 @@ describe("story maps in the workspace changes index", () => {
     expect(summaries).toContain("Added hub to map");
     expect(summaries).toContain("Added question beat to map");
     expect(summaries).toContain("Added combo outcome to map");
-    expect(summaries).toContain("Edited map node");
+    expect(summaries).toContain("Collapsed question beat");
     expect(summaries).toContain("Removed map node");
     // Multiple add/edit rows in one map must have unique React keys.
     const changeIds = entry.changes.map((c) => c.id);
@@ -209,9 +209,9 @@ describe("story maps in the workspace changes index", () => {
     expect(addedLines).toContain('hub "Not done"');
     expect(addedLines).toContain('question beat "q_new"');
     expect(addedLines).toContain('combo outcome "q_new/r_new"');
-    const edit = entry.changes.find((c) => c.summary === "Edited map node")!;
-    expect(edit.removedLine).toBe('question beat "q_col"');
-    expect(edit.addedLine).toBe('question beat "q_col"');
+    const edit = entry.changes.find((c) => c.summary === "Collapsed question beat")!;
+    expect(edit.removedLine).toBe('question beat "q_col" (expanded)');
+    expect(edit.addedLine).toBe('question beat "q_col" (collapsed)');
     const removedLines = entry.changes
       .filter((c) => c.summary === "Removed map node")
       .map((c) => c.removedLine);

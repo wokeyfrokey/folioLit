@@ -76,14 +76,34 @@ import {
   collectDraftTexts,
 } from "./studio/topbar/publish-baseline";
 import { buildWorkspaceChangesIndex } from "./studio/utils/workspace-changes";
-import { buildFilesFromPull, buildProjectCast, buildProjectFolioMaps, buildProjectThoughtFormulas } from "./studio/utils/workspace-pull";
-import { projectCastPending, projectFolioMapsPending, projectThoughtFormulasPending } from "./studio/utils/push-mutations";
+import { buildFilesFromPull, buildProjectCast, buildProjectFolioMaps, buildProjectLineTags, buildProjectThoughtFormulas } from "./studio/utils/workspace-pull";
+import { projectCastPending, projectFolioMapsPending, projectLineTagsPending, projectThoughtFormulasPending } from "./studio/utils/push-mutations";
+import {
+  addTagPreset,
+  addTagType,
+  buildWorkspaceTagInventory,
+  createDefaultLineTagsDocument,
+  deleteTagPreset,
+  deleteTagType,
+  extractDialogueTagsByFile,
+  formatLineTag,
+  parseLineTags,
+  removeTagInFile,
+  renameTagInFile,
+  renameTagTypeInFile,
+  stripTagTypeInFile,
+  updateTagPreset,
+  updateTagType,
+  type LineTagType,
+} from "@core/line-tags";
+import { TagsManagerModal } from "./studio/tags/TagsManagerModal";
 import { formatGitHubSyncError } from "./studio/utils/github-error-copy";
 import {
   createEmptyFolioMap,
   parseFolioMap,
   renameQuestionRefInFolioMap,
   serializeFolioMap,
+  validateFolioMapName,
   type FolioMapDocument,
   type FolioMapMode,
 } from "@core/foliomap";
@@ -309,6 +329,7 @@ function AppInner() {
   const [simulatorStartTitle, setSimulatorStartTitle] = useState<string | null>(null);
   const [publishOpen, setPublishOpen] = useState(false);
   const [featuresOpen, setFeaturesOpen] = useState(false);
+  const [tagsModalOpen, setTagsModalOpen] = useState(false);
   const [tresRequestNonce, setTresRequestNonce] = useState(0);
   const [branchProtected, setBranchProtected] = useState(false);
   // — GitHub branch/sync clarity state (branch picker + drift + pull/switch) —
@@ -876,12 +897,226 @@ function AppInner() {
     return countSpeakerUsage(liveFiles, name);
   }, []);
 
+  /* ---- Structured dialogue tags (`tags.foliotags`) ----
+   * Tag type & preset edits are repo-global project state diffed against
+   * `lineTagsBaseline`. Only explicit script-cascade actions rewrite
+   * `.dialogue` AST nodes, snapshotting each affected file so Ctrl+Z undoes them. */
+  const effectiveLineTags = useMemo(
+    () => project?.lineTags ?? createDefaultLineTagsDocument(),
+    [project?.lineTags]
+  );
+  const workspaceTagInventory = useMemo(() => {
+    const byFile = project ? extractDialogueTagsByFile(project.files) : {};
+    return buildWorkspaceTagInventory(
+      effectiveLineTags,
+      byFile,
+      project?.thoughtFormulas ?? null
+    );
+  }, [effectiveLineTags, project?.files, project?.thoughtFormulas]);
+
+  const handleAddTagType = useCallback(
+    (input: { key: string; label: string; color?: string; description?: string }) => {
+      const source = projectRef.current;
+      if (!source) return { type: null, error: "No workspace loaded." };
+      const prev = source.lineTags ?? createDefaultLineTagsDocument();
+      const res = addTagType(prev, input);
+      if (res.error || !res.type) return { type: null, error: res.error };
+      setProject((p) => (p ? { ...p, lineTags: res.doc } : p));
+      return { type: res.type, error: null };
+    },
+    []
+  );
+  const handleRegisterTagType = useCallback(
+    (input: { key: string; label: string; color?: string; description?: string }): LineTagType | null => {
+      return handleAddTagType(input).type;
+    },
+    [handleAddTagType]
+  );
+  const handleUpdateTagType = useCallback(
+    (
+      id: string,
+      patch: { key?: string; label?: string; color?: string; description?: string },
+      cascadeScripts: boolean
+    ): string | null => {
+      const source = projectRef.current;
+      if (!source) return "No workspace loaded.";
+      const prev = source.lineTags ?? createDefaultLineTagsDocument();
+      const res = updateTagType(prev, id, patch);
+      if (res.error) return res.error;
+      const keyRenamed = Boolean(res.oldKey && res.newKey && res.oldKey !== res.newKey);
+      if (!cascadeScripts || !keyRenamed) {
+        setProject((p) => (p ? { ...p, lineTags: res.doc } : p));
+        return null;
+      }
+      const files = { ...source.files };
+      for (const [fileId, file] of Object.entries(files)) {
+        if (file.pendingDelete) continue;
+        const updated = renameTagTypeInFile(file, res.oldKey!, res.newKey!);
+        if (updated === file) continue;
+        recordSnapshot(fileId, {
+          ast: file,
+          stagedNodes: liveStagedRef.current[fileId] ?? [],
+        });
+        files[fileId] = updated;
+      }
+      setProject((p) => (p ? { ...p, lineTags: res.doc, files } : p));
+      return null;
+    },
+    [recordSnapshot]
+  );
+  const handleDeleteTagType = useCallback(
+    (id: string, stripFromScripts: boolean) => {
+      const source = projectRef.current;
+      if (!source) return;
+      const prev = source.lineTags ?? createDefaultLineTagsDocument();
+      const res = deleteTagType(prev, id, { removePresets: stripFromScripts });
+      if (!res.removed) return;
+      if (!stripFromScripts) {
+        setProject((p) => (p ? { ...p, lineTags: res.doc } : p));
+        return;
+      }
+      const files = { ...source.files };
+      for (const [fileId, file] of Object.entries(files)) {
+        if (file.pendingDelete) continue;
+        const updated = stripTagTypeInFile(file, res.removed.key);
+        if (updated === file) continue;
+        recordSnapshot(fileId, {
+          ast: file,
+          stagedNodes: liveStagedRef.current[fileId] ?? [],
+        });
+        files[fileId] = updated;
+      }
+      setProject((p) => (p ? { ...p, lineTags: res.doc, files } : p));
+    },
+    [recordSnapshot]
+  );
+  const handleAddTagPreset = useCallback(
+    (input: { typeKey: string | null; value: string; description?: string }): string | null => {
+      const source = projectRef.current;
+      if (!source) return "No workspace loaded.";
+      const prev = source.lineTags ?? createDefaultLineTagsDocument();
+      const res = addTagPreset(prev, input);
+      if (res.error) return res.error;
+      setProject((p) => (p ? { ...p, lineTags: res.doc } : p));
+      return null;
+    },
+    []
+  );
+  const handleUpdateTagPreset = useCallback(
+    (
+      id: string,
+      patch: { typeKey?: string | null; value?: string; description?: string },
+      cascadeScripts: boolean
+    ): string | null => {
+      const source = projectRef.current;
+      if (!source) return "No workspace loaded.";
+      const prev = source.lineTags ?? createDefaultLineTagsDocument();
+      const res = updateTagPreset(prev, id, patch);
+      if (res.error) return res.error;
+      const rawChanged = Boolean(res.oldRaw && res.newRaw && res.oldRaw !== res.newRaw);
+      if (!cascadeScripts || !rawChanged) {
+        setProject((p) => (p ? { ...p, lineTags: res.doc } : p));
+        return null;
+      }
+      const files = { ...source.files };
+      for (const [fileId, file] of Object.entries(files)) {
+        if (file.pendingDelete) continue;
+        const updated = renameTagInFile(file, res.oldRaw!, res.newRaw!);
+        if (updated === file) continue;
+        recordSnapshot(fileId, {
+          ast: file,
+          stagedNodes: liveStagedRef.current[fileId] ?? [],
+        });
+        files[fileId] = updated;
+      }
+      setProject((p) => (p ? { ...p, lineTags: res.doc, files } : p));
+      return null;
+    },
+    [recordSnapshot]
+  );
+  const handleDeleteTagPreset = useCallback(
+    (id: string, stripRaw: string | null, stripFromScripts: boolean) => {
+      const source = projectRef.current;
+      if (!source) return;
+      const prev = source.lineTags ?? createDefaultLineTagsDocument();
+      const res = deleteTagPreset(prev, id);
+      const nextDoc = res.removed ? res.doc : prev;
+      const rawToStrip =
+        stripRaw ??
+        (res.removed ? formatLineTag(res.removed.typeKey, res.removed.value) : null);
+      if (!stripFromScripts || !rawToStrip) {
+        if (res.removed) setProject((p) => (p ? { ...p, lineTags: nextDoc } : p));
+        return;
+      }
+      const files = { ...source.files };
+      for (const [fileId, file] of Object.entries(files)) {
+        if (file.pendingDelete) continue;
+        const updated = removeTagInFile(file, rawToStrip);
+        if (updated === file) continue;
+        recordSnapshot(fileId, {
+          ast: file,
+          stagedNodes: liveStagedRef.current[fileId] ?? [],
+        });
+        files[fileId] = updated;
+      }
+      setProject((p) => (p ? { ...p, lineTags: nextDoc, files } : p));
+    },
+    [recordSnapshot]
+  );
+  const handleRenameScriptTag = useCallback(
+    (oldRaw: string, newRaw: string) => {
+      const source = projectRef.current;
+      if (!source || oldRaw === newRaw) return;
+      const files = { ...source.files };
+      let changed = false;
+      for (const [fileId, file] of Object.entries(files)) {
+        if (file.pendingDelete) continue;
+        const updated = renameTagInFile(file, oldRaw, newRaw);
+        if (updated === file) continue;
+        recordSnapshot(fileId, {
+          ast: file,
+          stagedNodes: liveStagedRef.current[fileId] ?? [],
+        });
+        files[fileId] = updated;
+        changed = true;
+      }
+      if (changed) setProject((p) => (p ? { ...p, files } : p));
+    },
+    [recordSnapshot]
+  );
+  const handleRemoveScriptTag = useCallback(
+    (rawTag: string) => {
+      const source = projectRef.current;
+      if (!source) return;
+      const files = { ...source.files };
+      let changed = false;
+      for (const [fileId, file] of Object.entries(files)) {
+        if (file.pendingDelete) continue;
+        const updated = removeTagInFile(file, rawTag);
+        if (updated === file) continue;
+        recordSnapshot(fileId, {
+          ast: file,
+          stagedNodes: liveStagedRef.current[fileId] ?? [],
+        });
+        files[fileId] = updated;
+        changed = true;
+      }
+      if (changed) setProject((p) => (p ? { ...p, files } : p));
+    },
+    [recordSnapshot]
+  );
+
   /* ---- Story maps (`.foliomap`) — v3.0.0 Narrative Architecture ----
    * Maps keep their own per-map undo/redo history (`useFolioMapHistory`),
    * strictly isolated from script beat history (`useScriptHistory`). */
   const ensureFolioMap = useCallback((): string => {
     const source = projectRef.current;
     if (!source) return "";
+    const current = activeMapPathRef.current;
+    if (current && source.folioMaps?.[current]) {
+      setActiveMapPathRaw(current);
+      return current;
+    }
     const existing = Object.keys(source.folioMaps ?? {});
     if (existing.length > 0) {
       const first = existing.sort()[0]!;
@@ -1016,11 +1251,13 @@ function AppInner() {
     (rawName: string, mode: FolioMapMode = "agnostic") => {
       const source = projectRef.current;
       if (!source) return;
-      const clean = rawName.trim().replace(/\.foliomap$/i, "");
-      if (!clean || /[\\/:*?"<>|]/.test(clean)) return;
+      const existingNames = Object.entries(source.folioMaps ?? {}).flatMap(
+        ([p, d]) => [d.title, p.split("/").pop() ?? p]
+      );
+      const check = validateFolioMapName(rawName, existingNames);
+      if (!check.stem || check.error) return;
       const rootDir = source.targetDialogueDir.replace(/\/+$/, "");
-      const slugFile = `${clean.toLowerCase().replace(/\s+/g, "-")}.foliomap`;
-      const path = rootDir ? `${rootDir}/${slugFile}` : slugFile;
+      const path = rootDir ? `${rootDir}/${check.fileName}` : check.fileName;
       if (source.folioMaps?.[path]) return;
       const nextMode: FolioMapMode =
         mode === "week_flow" ? "week_flow" : "agnostic";
@@ -1030,7 +1267,7 @@ function AppInner() {
               ...p,
               folioMaps: {
                 ...(p.folioMaps ?? {}),
-                [path]: createEmptyFolioMap(clean, nextMode),
+                [path]: createEmptyFolioMap(check.stem, nextMode),
               },
             }
           : p
@@ -1884,7 +2121,7 @@ function AppInner() {
    */
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || !project || publishOpen || featuresOpen) return;
+      if (!(e.metaKey || e.ctrlKey) || !project || publishOpen || featuresOpen || tagsModalOpen) return;
       if ((viewMode === "map" || viewMode === "formulas" || routePage === "files") && isEditableTarget(e.target)) return;
       const key = e.key.toLowerCase();
       const isUndo = key === "z" && !e.shiftKey;
@@ -1896,7 +2133,7 @@ function AppInner() {
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [project, publishOpen, featuresOpen, viewMode, routePage, handleActiveUndo, handleActiveRedo]);
+  }, [project, publishOpen, featuresOpen, tagsModalOpen, viewMode, routePage, handleActiveUndo, handleActiveRedo]);
 
   // Perf note: the whole-workspace passes below (CST diff index + dialect
   // lint) are O(all files). They MUST read the live project: warning chips and
@@ -1971,6 +2208,19 @@ function AppInner() {
     [project, viewMode, routePage, navigateRoute]
   );
 
+  const handleJumpToTagOccurrence = useCallback(
+    (occ: { filePath: string; beatUid: string; sectionTitle: string | null; lineNumber: number }) => {
+      setTagsModalOpen(false);
+      handleTeleportToTarget({
+        repoPath: occ.filePath,
+        beatUid: occ.beatUid,
+        sectionTitle: occ.sectionTitle,
+        lineNumber: occ.lineNumber,
+      });
+    },
+    [handleTeleportToTarget]
+  );
+
   const handleRevertFile = useCallback(
     (fileId: string) => {
       const source = projectRef.current;
@@ -2000,6 +2250,18 @@ function AppInner() {
         }
         const restored = parseCharacterRegistry(baseline);
         setProject((p) => (p ? { ...p, characterRegistry: restored } : p));
+        return;
+      }
+      // Structured line tags (`tags.foliotags`) parity revert.
+      if (fileId === "line-tags") {
+        const baseline = source?.lineTagsBaseline;
+        if (baseline === undefined) {
+          if (!source?.lineTags) return;
+          setProject((p) => (p ? { ...p, lineTags: undefined } : p));
+          return;
+        }
+        const restored = parseLineTags(baseline);
+        setProject((p) => (p ? { ...p, lineTags: restored } : p));
         return;
       }
       // Story map (`*.foliomap`) revert parity: restore the synced baseline
@@ -2315,6 +2577,9 @@ function AppInner() {
               files,
               metadataFiles: pulled.metadataFiles,
               ...buildProjectCast(pulled),
+              ...(pulled.lineTags !== undefined
+                ? buildProjectLineTags(pulled)
+                : { lineTags: undefined, lineTagsBaseline: undefined }),
               ...buildProjectFolioMaps(pulled),
               ...buildProjectThoughtFormulas(pulled),
             }
@@ -2416,6 +2681,12 @@ function AppInner() {
               // Cast merge is last-writer-wins: remote replaces the local
               // registry unless the local cast still has unpublished edits.
               ...(projectCastPending(prev) ? {} : buildProjectCast(pulled)),
+              // Structured line tags follow the identical guard.
+              ...(projectLineTagsPending(prev)
+                ? {}
+                : pulled.lineTags !== undefined
+                  ? buildProjectLineTags(pulled)
+                  : { lineTags: undefined, lineTagsBaseline: undefined }),
               // Story maps follow the identical guard.
               ...(projectFolioMapsPending(prev)
                 ? {}
@@ -2490,6 +2761,9 @@ function AppInner() {
                 files,
                 metadataFiles: pulled.metadataFiles,
                 ...buildProjectCast(pulled),
+                ...(pulled.lineTags !== undefined
+                  ? buildProjectLineTags(pulled)
+                  : { lineTags: undefined, lineTagsBaseline: undefined }),
                 ...buildProjectFolioMaps(pulled),
                 ...buildProjectThoughtFormulas(pulled),
               }
@@ -2830,6 +3104,8 @@ function AppInner() {
                   onCastDelete={handleCastDelete}
                   onCastUpdate={handleCastUpdate}
                   castUsage={handleCastUsage}
+                  lineTagsCount={effectiveLineTags.types.length}
+                  onOpenTagsModal={() => setTagsModalOpen(true)}
                   folioMaps={folioMapList.map((path) => ({
                     path,
                     title: project.folioMaps?.[path]?.title ?? path,
@@ -2911,6 +3187,8 @@ function AppInner() {
                       onCastDelete={handleCastDelete}
                       onCastUpdate={handleCastUpdate}
                       castUsage={handleCastUsage}
+                      lineTagsCount={effectiveLineTags.types.length}
+                      onOpenTagsModal={() => setTagsModalOpen(true)}
                       folioMaps={folioMapList.map((path) => ({
                         path,
                         title: project.folioMaps?.[path]?.title ?? path,
@@ -2974,6 +3252,10 @@ function AppInner() {
                         characterRegistry: project.characterRegistry,
                         registerCharacter,
                         knownExpressions,
+                        lineTagsDoc: effectiveLineTags,
+                        tagInventory: workspaceTagInventory,
+                        registerTagType: handleRegisterTagType,
+                        onOpenTagsManager: () => setTagsModalOpen(true),
                         onOpenScriptSheet: handleOpenScriptSheet,
                         onJumpPortal: handleJumpPortal,
                         onTestStoryLogic: () => setSimulatorOpen((p) => !p),
@@ -3153,6 +3435,23 @@ function AppInner() {
               <FeaturesTutorialPage
                 open={featuresOpen}
                 onClose={() => setFeaturesOpen(false)}
+              />
+
+              <TagsManagerModal
+                open={tagsModalOpen}
+                onClose={() => setTagsModalOpen(false)}
+                project={project}
+                lineTagsDoc={effectiveLineTags}
+                inventory={workspaceTagInventory}
+                onAddTagType={handleAddTagType}
+                onUpdateTagType={handleUpdateTagType}
+                onDeleteTagType={handleDeleteTagType}
+                onAddTagPreset={handleAddTagPreset}
+                onUpdateTagPreset={handleUpdateTagPreset}
+                onDeleteTagPreset={handleDeleteTagPreset}
+                onRenameScriptTag={handleRenameScriptTag}
+                onRemoveScriptTag={handleRemoveScriptTag}
+                onJumpToOccurrence={handleJumpToTagOccurrence}
               />
             </>
           )}

@@ -16,6 +16,7 @@ import {
   buildFilesFromPull,
   buildProjectCast,
   buildProjectFolioMaps,
+  buildProjectLineTags,
   buildProjectThoughtFormulas,
 } from "../utils/workspace-pull";
 import { PullConsole } from "./PullConsole";
@@ -300,6 +301,7 @@ export function ConnectRepoModal({
             files,
             metadataFiles: pulled.metadataFiles,
             ...buildProjectCast(pulled),
+            ...buildProjectLineTags(pulled),
             ...buildProjectFolioMaps(pulled),
             ...buildProjectThoughtFormulas(pulled),
           },

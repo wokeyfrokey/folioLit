@@ -455,4 +455,285 @@ test.describe("Relationship Tokens & Week Flow Map E2E smoke", () => {
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
   });
+
+  test("TWF-05: explicit map creation gate (Sidebar + #/files), .foliomap suffix/dup guard, and clean revert of blank + Week Template", async ({
+    page,
+  }) => {
+    const { consoleErrors, pageErrors } = trackErrors(page);
+    await enterSandbox(page);
+
+    // Sidebar + New Map: Enter opens menu instead of silently creating.
+    await page.getByTestId("mss-sidebar-pill-maps").click();
+    await page.getByTestId("mss-map-create").click();
+    await page.getByTestId("mss-map-name-input").fill("Week One");
+    await page.getByTestId("mss-map-name-input").press("Enter");
+    await expect(page.getByTestId("mss-map-create-menu")).toBeVisible();
+    await page.getByTestId("mss-map-create-normal").click();
+
+    const canvas = page.getByTestId("mss-foliomap-canvas");
+    await expect(canvas).toBeVisible();
+    await expect(canvas).toHaveAttribute("data-map-mode", "agnostic");
+    await expect(canvas.locator(".react-flow__node")).toHaveCount(0);
+    await expect(page.getByTestId("mss-map-week-palette")).toHaveCount(0);
+
+    // Blank Normal Story Map appears in Changes and can be reverted later.
+    await page.getByTestId("mss-changes-pill").click();
+    const popover = page.getByTestId("mss-changes-popover");
+    await expect(popover).toBeVisible();
+    await expect(
+      popover
+        .getByTestId("mss-changes-file-group")
+        .filter({ hasText: "week-one.foliomap" })
+    ).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(popover).toHaveCount(0);
+
+    // Suffix + duplicate guard blocks "week-one.foliomap".
+    await page.getByTestId("mss-map-create").click();
+    await page.getByTestId("mss-map-name-input").fill("week-one.foliomap");
+    await expect(page.getByTestId("mss-map-create-error")).toContainText(
+      /already exists/i
+    );
+    await expect(page.getByTestId("mss-map-create-confirm")).toBeDisabled();
+    await page.keyboard.press("Escape");
+
+    // #/files Maps tab strips trailing .foliomap when creating Week Template.
+    await page.getByTestId("mss-open-file-system").click();
+    await expect(page.getByTestId("mss-files-gallery")).toBeVisible();
+    await page.getByTestId("mss-gallery-domain-maps").click();
+    await page.getByTestId("mss-files-new-map").click();
+    await page
+      .getByTestId("mss-gallery-create-input")
+      .fill("Week Two.foliomap");
+    await page.getByTestId("mss-gallery-create-save").click();
+    await page.getByTestId("mss-gallery-map-create-week").click();
+
+    await expect(canvas).toHaveAttribute("data-map-mode", "week_flow");
+    await expect(page.getByTestId("mss-map-title")).toHaveValue("Week Two");
+    await expect(page.getByTestId("mss-map-milestone-node")).toHaveCount(4);
+    await expect(page.getByTestId("mss-map-hub-node")).toHaveCount(1);
+    await expect(page.locator("path.mss-map-edge-path")).toHaveCount(4);
+    await expect(page.getByTestId("mss-map-week-palette")).toHaveCSS(
+      "border-radius",
+      "14px"
+    );
+
+    // Revert both maps cleanly without crashing or stranding on a blank Map view.
+    await page.getByTestId("mss-changes-pill").click();
+    await expect(popover).toBeVisible();
+    for (const mapFile of ["week-two.foliomap", "week-one.foliomap"]) {
+      const group = popover
+        .getByTestId("mss-changes-file-group")
+        .filter({ hasText: mapFile });
+      await expect(group).toHaveCount(1);
+      const revertBtn = group.getByTestId("mss-changes-revert-file");
+      await revertBtn.click();
+      await expect(revertBtn).toHaveText("Confirm?");
+      await revertBtn.click();
+      await expect(group).toHaveCount(0);
+    }
+    await expect(page.locator(".react-flow__node").first()).toBeVisible();
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test("TWF-06: unified QuestionBeatNode pills, zero-scrollbar, row wire, collapse preservation, teleports, active map persistence & undo/redo", async ({
+    page,
+  }) => {
+    const { consoleErrors, pageErrors } = trackErrors(page);
+    await enterSandbox(page);
+    await setCastChild(page, "Parent", "gab");
+    await openThoughts(page);
+
+    await page.getByTestId("mss-formula-asked-by").selectOption("Parent");
+    await addThoughts(page, 3);
+    // Add category tag #Mood onto New Word 1 so we test solid Thought + dashed #Category pills.
+    await page.getByRole("button", { name: "Add tag to New Word 1" }).click();
+    const tagInput = page.locator("input[placeholder='Tag']");
+    await tagInput.fill("Mood");
+    await tagInput.press("Enter");
+    await expect(
+      page.getByTestId("mss-catalog-thought-row").first()
+    ).toContainText("#Mood");
+
+    // Mix 0: New Word 1 + New Word 2, linked to Intro.dialogue, scored -2.
+    await page.getByTestId("mss-formula-add-mix").click();
+    await assignPair(page, 0, "New Word 1", "New Word 2");
+    const mix0 = page.getByTestId("mss-formula-mix-node").nth(0);
+    await mix0.getByTestId("mss-formula-link-branch-btn").click();
+    const picker = page.getByTestId("mss-branch-picker-sheet");
+    await expect(picker).toBeVisible();
+    await picker
+      .getByTestId("mss-branch-picker-row")
+      .filter({ hasText: "Intro.dialogue" })
+      .first()
+      .click();
+    await expect(picker).toHaveCount(0);
+    await mix0.getByTestId("mss-formula-token-input").fill("-2");
+    await mix0.getByTestId("mss-formula-token-input").blur();
+
+    // Mix 1: New Word 1 + #Mood (category), scored +3.
+    await page.getByTestId("mss-formula-add-mix").click();
+    await page.getByTestId("mss-formula-arrange").click();
+    await page.waitForTimeout(400);
+    const mix1 = page.getByTestId("mss-formula-mix-node").nth(1);
+    await mix1.getByTestId("mss-formula-slot-a").click();
+    const dialogA = page.getByRole("dialog", {
+      name: /Slot A word or category/i,
+    });
+    await dialogA.locator("button").filter({ hasText: /New Word 1/i }).first().click();
+    await expect(dialogA).toHaveCount(0);
+    await mix1.getByTestId("mss-formula-slot-b").click();
+    const dialogB = page.getByRole("dialog", {
+      name: /Slot B word or category/i,
+    });
+    await dialogB.locator("button").filter({ hasText: /#Mood/i }).first().click();
+    await expect(dialogB).toHaveCount(0);
+    await mix1.getByTestId("mss-formula-token-input").fill("3");
+    await mix1.getByTestId("mss-formula-token-input").blur();
+
+    // Create "Alpha Map" (Normal) first so "Week Plan" (Week Template) is NOT alphabetically first.
+    await page.getByTestId("mss-sidebar-pill-maps").click();
+    await page.getByTestId("mss-map-create").click();
+    await page.getByTestId("mss-map-name-input").fill("Alpha Map");
+    await page.getByTestId("mss-map-create-confirm").click();
+    await page.getByTestId("mss-map-create-normal").click();
+    await expect(page.getByTestId("mss-map-title")).toHaveValue("Alpha Map");
+
+    await page.getByTestId("mss-map-create").click();
+    await page.getByTestId("mss-map-name-input").fill("Week Plan");
+    await page.getByTestId("mss-map-create-confirm").click();
+    await page.getByTestId("mss-map-create-week").click();
+    await expect(page.getByTestId("mss-map-title")).toHaveValue("Week Plan");
+
+    // Pre-drop palette Question already resolves Gab badge from cast.
+    const paletteQ = page.getByTestId("mss-map-palette-question").first();
+    await expect(paletteQ).toHaveAttribute("data-child", "gab");
+    await expect(paletteQ).toContainText("Gab");
+
+    await dropPaletteItemOnCanvas(
+      page,
+      "[data-testid='mss-map-palette-question']",
+      460,
+      360
+    );
+    const beat = page.getByTestId("mss-map-question-beat");
+    await expect(beat).toHaveCount(1);
+    await expect(page.getByTestId("mss-map-combo-outcome")).toHaveCount(0);
+    const rowsWrap = beat.getByTestId("mss-map-question-rows");
+    await expect(rowsWrap).toBeVisible();
+    const hasNoScrollbar = await rowsWrap.evaluate(
+      (el) => el.scrollHeight <= el.clientHeight + 1
+    );
+    expect(hasNoScrollbar).toBe(true);
+
+    // Solid Thought pills and dashed #Category pill render inside the rows.
+    await expect(
+      beat.locator("[data-testid='mss-map-question-row-combo'] [data-slot-kind='thought']").first()
+    ).toBeVisible();
+    const catPill = beat
+      .locator("[data-testid='mss-map-question-row-combo'] [data-slot-kind='category']")
+      .first();
+    await expect(catPill).toHaveText("#Mood");
+    await expect(catPill).toHaveCSS("border-top-style", "dashed");
+
+    // Wire a row handle directly into Gab Done (4 starter edges → 5 edges).
+    const gabGate = page.locator(
+      "[data-testid='mss-map-milestone-node'][data-gate='gab']"
+    );
+    await expect(page.locator("path.mss-map-edge-path")).toHaveCount(4);
+    await connectSockets(
+      page,
+      beat.locator("[data-handleid^='row:']").first(),
+      gabGate.locator("[data-handleid='left']")
+    );
+    await expect(page.locator("path.mss-map-edge-path")).toHaveCount(5);
+    await expect(gabGate.getByTestId("mss-map-gate-rollup")).toHaveText(
+      "Gab -2 to +3"
+    );
+
+    // Collapse preserves the saved row wire (5 edges stay visible via out).
+    await beat.getByTestId("mss-map-beat-collapse").click();
+    await expect(beat).toHaveAttribute("data-collapsed", "true");
+    await expect(beat.getByTestId("mss-map-question-row")).toHaveCount(0);
+    await expect(page.locator("path.mss-map-edge-path")).toHaveCount(5);
+    await beat.getByTestId("mss-map-beat-collapse").click();
+    await expect(beat).toHaveAttribute("data-collapsed", "false");
+    await expect(beat.getByTestId("mss-map-question-row")).toHaveCount(2);
+    await expect(page.locator("path.mss-map-edge-path")).toHaveCount(5);
+
+    // Header ↗ teleports to Thoughts; returning to Map keeps "Week Plan" active.
+    await beat.getByTestId("mss-map-beat-open").click();
+    await expect(page.getByTestId("mss-formula-workspace")).toBeVisible();
+    await page.getByRole("button", { name: "map", exact: true }).click();
+    await expect(page.getByTestId("mss-map-title")).toHaveValue("Week Plan");
+
+    // Row .dialogue chip teleports to Script view.
+    await beat
+      .locator("[data-testid='mss-map-question-row-dialogue'][data-state='linked']")
+      .first()
+      .click();
+    await expect(page.getByTestId("mss-foliomap-canvas")).toHaveCount(0);
+    await expect(page.locator(".react-flow__node").first()).toBeVisible();
+
+    // Map Undo/Redo stays functional and isolated on return.
+    await page.getByRole("button", { name: "map", exact: true }).click();
+    await expect(page.getByTestId("mss-map-title")).toHaveValue("Week Plan");
+    await page.getByTestId("mss-map-add-note").click();
+    await expect(page.getByTestId("mss-map-note")).toHaveCount(1);
+    await page.keyboard.press("Control+z");
+    await expect(page.getByTestId("mss-map-note")).toHaveCount(0);
+    await page.keyboard.press("Control+Shift+z");
+    await expect(page.getByTestId("mss-map-note")).toHaveCount(1);
+
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test("TWF-07: mobile 390×844 MapCreateControl clamping, drawer auto-close, collapsed palette default & zero overflow", async ({
+    page,
+  }) => {
+    const { consoleErrors, pageErrors } = trackErrors(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/");
+    await page.getByRole("button", { name: /Try Offline Sandbox/i }).click();
+    await expect(page.getByTestId("mss-publish-button")).toBeVisible();
+
+    await page.getByRole("button", { name: /Toggle Folders/i }).click();
+    await expect(page.getByTestId("mss-folder-sidebar")).toBeVisible();
+    await page.getByTestId("mss-sidebar-pill-maps").click();
+    await page.getByTestId("mss-map-create").click();
+    await page.getByTestId("mss-map-name-input").fill("Mobile Week");
+    await page.getByTestId("mss-map-create-confirm").click();
+
+    const menu = page.getByTestId("mss-map-create-menu");
+    await expect(menu).toBeVisible();
+    const box = await menu.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(390);
+    expect(box!.y).toBeGreaterThanOrEqual(0);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(844);
+
+    await page.getByTestId("mss-map-create-week").click();
+    await expect(page.getByTestId("mss-folder-sidebar")).toHaveCount(0);
+    await expect(page.getByTestId("mss-foliomap-canvas")).toHaveAttribute(
+      "data-map-mode",
+      "week_flow"
+    );
+    await expect(page.getByTestId("mss-map-week-palette")).toHaveCount(0);
+    const paletteToggle = page.getByTestId("mss-map-week-palette-toggle");
+    await expect(paletteToggle).toBeVisible();
+    await paletteToggle.click();
+    const palette = page.getByTestId("mss-map-week-palette");
+    await expect(palette).toBeVisible();
+    await expect(palette).toHaveCSS("border-radius", "14px");
+
+    const noOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth
+    );
+    expect(noOverflow).toBe(true);
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+  });
 });

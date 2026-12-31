@@ -15,6 +15,11 @@ import type {
   CharacterConstant,
   SpeakerOption,
 } from "@core/characters";
+import type {
+  LineTagType,
+  LineTagsDocument,
+  WorkspaceTagInventory,
+} from "@core/line-tags";
 import type { BeatMutationActions } from "./useBeatMutations";
 import type { QuickCreateSource } from "./NodeQuickCreateMenu";
 
@@ -58,6 +63,19 @@ export interface WhiteboardActions {
   registerCharacter: (rawName: string) => CharacterConstant | null;
   /** Portrait expressions to suggest in the expression pill. */
   knownExpressions: readonly string[];
+  /** Repo-global structured tag registry (`tags.foliotags`). */
+  lineTagsDoc: LineTagsDocument;
+  /** Live derived workspace tag inventory + suggestions for `+ Tag` popover. */
+  tagInventory: WorkspaceTagInventory;
+  /** Registers a new custom tag type directly from the `+ Tag` popover. */
+  registerTagType: (input: {
+    key: string;
+    label: string;
+    color?: string;
+    description?: string;
+  }) => LineTagType | null;
+  /** Opens the shared workspace Tags Manager modal. */
+  openTagsManager: () => void;
 
   /* ------------------------------ view actions ------------------------------ */
 

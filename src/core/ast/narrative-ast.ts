@@ -234,6 +234,13 @@ export interface NarrativeProjectAST {
   /** Verbatim JSON of the last synced `.foliocast`; undefined = no remote file. */
   characterRegistryBaseline?: string;
   /**
+   * Repo-global structured dialogue tag registry, persisted as `tags.foliotags`
+   * beside `characters.foliocast`.
+   */
+  lineTags?: import("../line-tags").LineTagsDocument;
+  /** Verbatim JSON of the last synced `tags.foliotags`; undefined = no remote file. */
+  lineTagsBaseline?: string;
+  /**
    * Narrative-architecture story maps keyed by repo path (`story.foliomap`,
    * `act2.foliomap`, …). Planning canvases holding notes + path references
    * ONLY — never emitted into any `.dialogue` text. Multiple maps per

@@ -29,6 +29,12 @@ import {
   type CharacterConstant,
   type CharacterRegistryFile,
 } from "@core/characters";
+import {
+  createDefaultLineTagsDocument,
+  type LineTagType,
+  type LineTagsDocument,
+  type WorkspaceTagInventory,
+} from "@core/line-tags";
 import { isProtectedStartBeat } from "@core/beat-mutations";
 import type { ReflectedFunction } from "@core/ast/schema-contract";
 import { isStagedNodeId, type StagedNode } from "@studio/types/staged-nodes";
@@ -90,6 +96,19 @@ export interface WhiteboardCanvasProps {
   registerCharacter?: (rawName: string) => CharacterConstant | null;
   /** Portrait expressions to suggest in the expression pill. */
   knownExpressions?: readonly string[];
+  /** Repo-global structured tag definitions (`tags.foliotags`). */
+  lineTagsDoc?: LineTagsDocument;
+  /** Live derived workspace tag inventory for `+ Tag` suggestions. */
+  tagInventory?: WorkspaceTagInventory;
+  /** Registers a custom tag type from the inline `+ Tag` popover. */
+  registerTagType?: (input: {
+    key: string;
+    label: string;
+    color?: string;
+    description?: string;
+  }) => LineTagType | null;
+  /** Opens the shared workspace Tags Manager modal. */
+  onOpenTagsManager?: () => void;
   onOpenScriptSheet: (title: string) => void;
   /**
    * Persists the active script's sticky notes to its `.folionote` sidecar
@@ -288,6 +307,10 @@ function WhiteboardCanvasInner({
   characterRegistry,
   registerCharacter,
   knownExpressions,
+  lineTagsDoc,
+  tagInventory,
+  registerTagType,
+  onOpenTagsManager,
   onOpenScriptSheet,
   onFolioNotesChange,
   onJumpPortal,
@@ -1613,6 +1636,28 @@ function WhiteboardCanvasInner({
       ),
     [characterRegistry, knownSpeakers, activeFile]
   );
+  const resolvedLineTagsDoc = useMemo(
+    () => lineTagsDoc ?? createDefaultLineTagsDocument(),
+    [lineTagsDoc]
+  );
+  const resolvedTagInventory = useMemo(
+    () =>
+      tagInventory ?? {
+        types: resolvedLineTagsDoc.types.map((type) => ({
+          key: type.key,
+          type,
+          isUnregistered: false,
+          presetCount: 0,
+          occurrenceCount: 0,
+          scriptCount: 0,
+          filePaths: [],
+        })),
+        tags: [],
+        suggestionsByType: {},
+        plainSuggestions: [],
+      },
+    [tagInventory, resolvedLineTagsDoc]
+  );
   const actionsValue = useMemo<WhiteboardActions>(
     () => ({
       mutations: beatActions,
@@ -1620,6 +1665,10 @@ function WhiteboardCanvasInner({
       castOptions,
       registerCharacter: registerCharacter ?? (() => null),
       knownExpressions: knownExpressions ?? [],
+      lineTagsDoc: resolvedLineTagsDoc,
+      tagInventory: resolvedTagInventory,
+      registerTagType: registerTagType ?? (() => null),
+      openTagsManager: onOpenTagsManager ?? (() => undefined),
       openScriptSheet: onOpenScriptSheet,
       jumpPortal: onJumpPortal ?? (() => undefined),
       toggleSection,
@@ -1653,6 +1702,10 @@ function WhiteboardCanvasInner({
       castOptions,
       registerCharacter,
       knownExpressions,
+      resolvedLineTagsDoc,
+      resolvedTagInventory,
+      registerTagType,
+      onOpenTagsManager,
       onOpenScriptSheet,
       onJumpPortal,
       toggleSection,

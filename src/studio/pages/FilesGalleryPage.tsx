@@ -21,6 +21,7 @@ import {
   MoreHorizontal,
   Search,
   Sparkles,
+  Tag,
   Users,
   X,
 } from "lucide-react";
@@ -75,6 +76,8 @@ export interface FilesGalleryPageProps {
   onCastDelete: (id: string) => void;
   onCastUpdate: (id: string, patch: { token_child_id?: string | null }) => void;
   castUsage: (name: string) => number;
+  lineTagsCount?: number;
+  onOpenTagsModal?: () => void;
   folioMaps: Array<{
     path: string;
     title: string;
@@ -192,6 +195,8 @@ export function FilesGalleryPage({
   onCastDelete,
   onCastUpdate,
   castUsage,
+  lineTagsCount,
+  onOpenTagsModal,
   folioMaps,
   activeMapPath,
   onOpenMap,
@@ -1561,19 +1566,36 @@ export function FilesGalleryPage({
               );
             })}
           </div>
-          <button
-            type="button"
-            data-testid="mss-gallery-open-cast-modal"
-            onClick={() => setCastOpen(true)}
-            className="mss-touch-target inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-opacity hover:opacity-80"
-            style={{
-              borderColor: "var(--mss-border)",
-              color: "var(--mss-ink)",
-            }}
-          >
-            <Users className="h-3.5 w-3.5" aria-hidden="true" />
-            Cast ({castCount})
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="mss-gallery-open-cast-modal"
+              onClick={() => setCastOpen(true)}
+              className="mss-touch-target inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-opacity hover:opacity-80"
+              style={{
+                borderColor: "var(--mss-border)",
+                color: "var(--mss-ink)",
+              }}
+            >
+              <Users className="h-3.5 w-3.5" aria-hidden="true" />
+              Cast ({castCount})
+            </button>
+            {onOpenTagsModal && (
+              <button
+                type="button"
+                data-testid="mss-gallery-open-tags-modal"
+                onClick={onOpenTagsModal}
+                className="mss-touch-target inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-opacity hover:opacity-80"
+                style={{
+                  borderColor: "var(--mss-border)",
+                  color: "var(--mss-ink)",
+                }}
+              >
+                <Tag className="h-3.5 w-3.5" aria-hidden="true" />
+                Tags ({lineTagsCount ?? 5})
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2">

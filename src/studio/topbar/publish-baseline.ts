@@ -8,6 +8,7 @@ import {
   withScriptRef,
 } from "@core/folionote";
 import { getCastFilePath, serializeCharacterRegistry } from "@core/characters";
+import { getLineTagsFilePath, serializeLineTags } from "@core/line-tags";
 import { serializeFolioMap } from "@core/foliomap";
 import {
   DEFAULT_FORMULA_EXPORT_SETTINGS,
@@ -130,6 +131,7 @@ export function applyPublishedBaseline(
     baseCommitSha: result.newCommitSha || project.baseCommitSha,
     files,
     ...rebasePublishedCast(project, committed, deleted),
+    ...rebasePublishedLineTags(project, committed, deleted),
     ...rebasePublishedMaps(project, committed, deleted),
     ...rebasePublishedFormulas(project, committed, deleted),
   };
@@ -254,5 +256,25 @@ function rebasePublishedCast(
     characterRegistryBaseline: published
       ? serializeCharacterRegistry(published)
       : undefined,
+  };
+}
+
+/**
+ * Advances the structured line-tags baseline (`tags.foliotags`) once GitHub
+ * has the new JSON; a published removal drops both sync fields.
+ */
+function rebasePublishedLineTags(
+  project: NarrativeProjectAST,
+  committed: Set<string>,
+  deleted: Set<string>
+): { lineTags?: import("@core/line-tags").LineTagsDocument; lineTagsBaseline?: string } {
+  const tagsPath = normalizePath(getLineTagsFilePath(project.targetDialogueDir));
+  if (deleted.has(tagsPath)) {
+    return { lineTags: undefined, lineTagsBaseline: undefined };
+  }
+  if (!committed.has(tagsPath) || !project.lineTags) return {};
+  return {
+    lineTags: project.lineTags,
+    lineTagsBaseline: serializeLineTags(project.lineTags),
   };
 }

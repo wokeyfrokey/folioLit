@@ -5,19 +5,24 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  addFolioMapEdge,
   computeWeekFlowArrangement,
   computeWeekFlowGates,
   createEmptyFolioMap,
+  cutFolioMapEdges,
   dropRefsInFolioMap,
   findMissingFolioMapRefs,
   isFolioMapPath,
   nextFolioMapId,
+  normalizeFolioMapStem,
   parseFolioMap,
   projectWeekFlowQuestion,
   pruneDanglingWeekFlowRowEdges,
   renameQuestionRefInFolioMap,
   renameRefInFolioMap,
   serializeFolioMap,
+  slugifyFolioMapName,
+  validateFolioMapName,
   type FolioMapDocument,
   type FolioMapNode,
 } from "@core/foliomap";
@@ -839,5 +844,206 @@ describe("Week Flow Map schema, live projections & gate math", () => {
     expect(renameQuestionRefInFolioMap(doc, "old_q", "old_q")).toBe(doc);
     // Deleting a question is intentionally NOT rewritten by the rename helper.
     expect(next.nodes.length).toBe(4);
+  });
+
+  it("WF-12: gate math traverses intermediate dialogue portals + mixed out/row:* wires and excludes dangling row wires", () => {
+    const formulas = wfDoc([
+      wfQuestion("q1", "Gabriel", [
+        { id: "c1", a: "psp", b: "tired", delta: -2 },
+        { id: "c2", a: "psp", b: "mom", delta: 3 },
+      ]),
+      wfQuestion("q2", "Gabriel", [{ id: "c3", a: "psp", b: "tired", delta: 1 }]),
+      wfQuestion("q_ghost", "Gabriel", [{ id: "alive", a: "psp", b: "mom", delta: 10 }]),
+    ]);
+    const map: FolioMapDocument = {
+      version: 1,
+      title: "Portal Traversal",
+      mode: "week_flow",
+      nodes: [
+        wfNode("b1", "questionBeat", { questionId: "q1" }),
+        wfNode("portal", "dialogueFile", { label: "reply.dialogue", path: "reply.dialogue" }),
+        wfNode("b2", "questionBeat", { questionId: "q2" }),
+        wfNode("ghost", "questionBeat", { questionId: "q_ghost" }),
+        wfNode("gabDone", "milestone", { label: "Gab Done", gate: "gab" }),
+        wfNode("notDone", "hub", { label: "Not done", hubKind: "not_done" }),
+      ],
+      edges: [
+        // Row wire + out wire converging through portal into b2 => b1 counted ONCE.
+        { id: "e_r1", source: "b1", target: "portal", sourceHandle: "row:c1" },
+        { id: "e_r2", source: "b1", target: "portal", sourceHandle: "row:c2" },
+        { id: "e_out", source: "b1", target: "b2", sourceHandle: "out" },
+        { id: "e_p_b2", source: "portal", target: "b2" },
+        { id: "e_b2_gab", source: "b2", target: "gabDone", sourceHandle: "out" },
+        // Dangling row wire from deleted combo must NOT feed ghost into Gab Done.
+        { id: "e_ghost_dead", source: "ghost", target: "gabDone", sourceHandle: "row:deleted_combo" },
+        // Loop-back cycle via hub terminates cleanly.
+        { id: "e_loop_in", source: "gabDone", target: "notDone", isLoopBack: true, role: "loop_back" },
+        { id: "e_loop_out", source: "notDone", target: "b1" },
+      ],
+    };
+    const rollups = computeWeekFlowGates(map, formulas, CAST);
+    const gab = rollups.gabDone!;
+    expect(gab.beatIds.sort()).toEqual(["b1", "b2"]);
+    expect(gab.gab.min).toBe(-1); // (-2) + 1
+    expect(gab.gab.max).toBe(4); // (+3) + 1
+    expect(gab.gab.beatIds.sort()).toEqual(["b1", "b2"]);
+    expect(gab.incomplete).toBe(false);
+  });
+
+  it("WF-13: projectWeekFlowQuestion emits structured Thought (human name) and #Category pill metadata", () => {
+    const formulas: ThoughtFormulasDocument = {
+      schema_version: 1,
+      export_settings: { ...DEFAULT_FORMULA_EXPORT_SETTINGS },
+      canonical_tags: ["Object", "Feeling", "Positive"],
+      thoughts: [
+        { thought_id: "psp", thought_name: "Console", tags: ["Object"] },
+        { thought_id: "joy", thought_name: "Joy", tags: ["Feeling", "Positive"] },
+      ],
+      questions: [
+        {
+          question_id: "hru",
+          question_name: "How are you?",
+          question_text: "How are you?",
+          asked_by: "Gabriel",
+          combinations: [
+            {
+              id: "r_t2",
+              slotA: { kind: "thought", value: "psp" },
+              slotB: { kind: "category", value: "Positive" },
+              reply_summary: "Mixed",
+              dialoguePath: "",
+              token_delta: 2,
+            },
+          ],
+          canvas: createEmptyQuestionCanvas(),
+        },
+      ],
+    };
+    const proj = projectWeekFlowQuestion(formulas, "hru", CAST);
+    expect(proj.rows).toHaveLength(1);
+    expect(proj.rows[0]?.slotAKind).toBe("thought");
+    expect(proj.rows[0]?.slotALabel).toBe("Console");
+    expect(proj.rows[0]?.slotBKind).toBe("category");
+    expect(proj.rows[0]?.slotBLabel).toBe("#Positive");
+  });
+
+  it("WF-14: dynamic band arrangement prevents cross-band overlaps for 12-row Gab and Jas beats", () => {
+    const twelveRows = (prefix: string) =>
+      Array.from({ length: 12 }, (_, i) => ({
+        id: `${prefix}${i + 1}`,
+        a: "psp",
+        b: "tired",
+        delta: 1,
+      }));
+    const formulas = wfDoc([
+      wfQuestion("qg", "Gabriel", twelveRows("g")),
+      wfQuestion("qj", "Jasmine", twelveRows("j")),
+    ]);
+    const map: FolioMapDocument = {
+      version: 1,
+      title: "Dense Bands",
+      mode: "week_flow",
+      nodes: [
+        wfNode("start", "milestone", { label: "Week Start", milestoneKind: "week_start" }),
+        wfNode("bg", "questionBeat", { questionId: "qg" }),
+        wfNode("bj", "questionBeat", { questionId: "qj" }),
+        wfNode("portal", "dialogueFile", { label: "end.dialogue", path: "end.dialogue" }),
+      ],
+      edges: [],
+    };
+    const pos = computeWeekFlowArrangement(map, formulas, CAST);
+    const estExpanded = 108 + 12 * 56;
+    for (const coord of Object.values(pos)) {
+      expect(Number.isFinite(coord.x)).toBe(true);
+      expect(Number.isFinite(coord.y)).toBe(true);
+      expect(coord.x % 16).toBe(0);
+      expect(coord.y % 16).toBe(0);
+    }
+    expect(pos.bg!.y + estExpanded).toBeLessThan(pos.bj!.y);
+    expect(pos.bj!.y + estExpanded).toBeLessThan(pos.portal!.y);
+
+    const collapsedGab: FolioMapDocument = {
+      ...map,
+      nodes: map.nodes.map((n) =>
+        n.id === "bg" ? { ...n, data: { questionId: "qg", collapsed: true } } : n
+      ),
+    };
+    const posCollapsed = computeWeekFlowArrangement(collapsedGab, formulas, CAST);
+    expect(posCollapsed.bj!.y).toBeLessThan(pos.bj!.y);
+  });
+
+  it("WF-15: shared map name validation strips .foliomap suffix, blocks duplicates/invalid names, and avoids double extensions", () => {
+    expect(normalizeFolioMapStem("Week 1.foliomap")).toBe("Week 1");
+    expect(normalizeFolioMapStem("week-1.foliomap.FOLIOMAP")).toBe("week-1");
+    expect(slugifyFolioMapName("Week 1.foliomap")).toBe("week-1");
+
+    const existing = ["Week 1", "week-1.foliomap"];
+    for (const candidate of ["Week 1", "week-1", "week-1.foliomap", "Week 1.foliomap"]) {
+      const res = validateFolioMapName(candidate, existing);
+      expect(res.error).toMatch(/already exists/i);
+    }
+    expect(validateFolioMapName(".foliomap", existing).error).toMatch(/before \.foliomap/i);
+    expect(validateFolioMapName("bad/name", existing).error).toMatch(/letters, numbers/i);
+    expect(validateFolioMapName("bad.name", existing).error).toMatch(/letters, numbers/i);
+
+    const ok = validateFolioMapName("Act 2.foliomap", existing);
+    expect(ok.error).toBeNull();
+    expect(ok.stem).toBe("Act 2");
+    expect(ok.slug).toBe("act-2");
+    expect(ok.fileName).toBe("act-2.foliomap");
+  });
+
+  it("WF-16: corrupt JSON falls back agnostic, Normal Story Map omits mode on disk, Week Template round-trips skeleton", () => {
+    const corrupt = parseFolioMap("{bad json", "Fallback");
+    expect(corrupt.mode).toBeUndefined();
+    expect(corrupt.nodes).toEqual([]);
+    expect(corrupt.edges).toEqual([]);
+
+    const agnosticJson = serializeFolioMap(createEmptyFolioMap("Notes", "agnostic"));
+    expect(JSON.parse(agnosticJson).mode).toBeUndefined();
+
+    const weekDoc = createEmptyFolioMap("Week 1", "week_flow");
+    const parsedWeek = parseFolioMap(serializeFolioMap(weekDoc), "Week 1");
+    expect(parsedWeek.mode).toBe("week_flow");
+    expect(parsedWeek.nodes).toHaveLength(5);
+    expect(parsedWeek.edges).toHaveLength(4);
+    expect(parsedWeek.nodes.map((n) => (n.data as { milestoneKind?: string; hubKind?: string }).milestoneKind ?? (n.data as { hubKind?: string }).hubKind)).toEqual([
+      "week_start",
+      "gab_done",
+      "jas_done",
+      "not_done",
+      "week_done",
+    ]);
+  });
+
+  it("WF-17: adding out wire never overwrites row:* wires, cutting one edge preserves siblings, and legacy comboOutcome survives pruning", () => {
+    const formulas = wfDoc([
+      wfQuestion("q1", "Gabriel", [
+        { id: "r1", a: "psp", b: "tired", delta: 1 },
+        { id: "r2", a: "psp", b: "mom", delta: 2 },
+      ]),
+    ]);
+    let doc: FolioMapDocument = {
+      version: 1,
+      title: "Collapsed Safety",
+      mode: "week_flow",
+      nodes: [
+        wfNode("b1", "questionBeat", { questionId: "q1", collapsed: true }),
+        wfNode("legacy", "comboOutcome", { questionId: "q1", rowId: "r1" }),
+        wfNode("done", "milestone", { label: "Gab Done", gate: "gab" }),
+      ],
+      edges: [
+        { id: "e_r1", source: "b1", target: "done", sourceHandle: "row:r1" },
+        { id: "e_r2", source: "b1", target: "done", sourceHandle: "row:r2" },
+        { id: "e_leg", source: "legacy", target: "done" },
+      ],
+    };
+    doc = addFolioMapEdge(doc, { source: "b1", target: "done", sourceHandle: "out" });
+    expect(doc.edges.map((e) => e.sourceHandle ?? "")).toEqual(["row:r1", "row:r2", "", "out"]);
+    const afterCut = cutFolioMapEdges(doc, ["e_r1"]);
+    expect(afterCut.edges.map((e) => e.id)).toEqual(["e_r2", "e_leg", afterCut.edges[2]!.id]);
+    const pruned = pruneDanglingWeekFlowRowEdges(afterCut, formulas);
+    expect(pruned.nodes.some((n) => n.id === "legacy")).toBe(true);
+    expect(pruned.edges.some((e) => e.id === "e_leg")).toBe(true);
   });
 });

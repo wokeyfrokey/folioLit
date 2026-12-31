@@ -23,7 +23,21 @@ import {
   parseCharacterRegistry,
   serializeCharacterRegistry,
 } from "@core/characters";
-import { parseFolioMap, serializeFolioMap, type FolioMapNode } from "@core/foliomap";
+import {
+  LINE_TAGS_FILE_NAME,
+  createDefaultLineTagsDocument,
+  formatLineTag,
+  getLineTagsFilePath,
+  parseLineTags,
+  serializeLineTags,
+} from "@core/line-tags";
+import {
+  isWeekFlowRowHandle,
+  parseFolioMap,
+  serializeFolioMap,
+  type FolioMapEdge,
+  type FolioMapNode,
+} from "@core/foliomap";
 import {
   THOUGHT_FORMULAS_PATH,
   computeTresDeletions,
@@ -633,6 +647,162 @@ export function buildWorkspaceChangesIndex(
         removedCount,
         pendingDelete: liveSerialized === null,
         changes: castChanges,
+        revertDisabled: false,
+      });
+    }
+  }
+
+  // --- Repo-global structured dialogue tags (`tags.foliotags`) synthetic entry ---
+  const tagsPath = getLineTagsFilePath(project.targetDialogueDir);
+  const liveTags = project.lineTags;
+  const liveTagsSerialized = liveTags ? serializeLineTags(liveTags) : null;
+  const defaultTagsSerialized = serializeLineTags(
+    createDefaultLineTagsDocument()
+  );
+  const tagsPending =
+    project.lineTagsBaseline === undefined
+      ? liveTagsSerialized !== null &&
+        liveTagsSerialized !== defaultTagsSerialized
+      : liveTagsSerialized !== project.lineTagsBaseline;
+  if (tagsPending) {
+    const baseTags = project.lineTagsBaseline
+      ? parseLineTags(project.lineTagsBaseline)
+      : createDefaultLineTagsDocument();
+    const liveDoc = liveTags ?? createDefaultLineTagsDocument();
+    const tagChanges: WorkspaceChangeEntry[] = [];
+    const baseTypes = new Map(baseTags.types.map((t) => [t.id, t]));
+    const liveTypes = new Map(liveDoc.types.map((t) => [t.id, t]));
+    for (const t of liveDoc.types) {
+      const prev = baseTypes.get(t.id);
+      if (!prev) {
+        tagChanges.push({
+          id: `line-tags::add-type-${t.id}`,
+          fileId: "line-tags",
+          repoPath: tagsPath,
+          sectionTitle: "Tag Types",
+          lineNumber: 1,
+          beatUid: null,
+          summary: `Added tag type ${t.key}:`,
+          removedLine: null,
+          addedLine: `${t.label} (${t.key}:)`,
+        });
+      } else if (
+        prev.key !== t.key ||
+        prev.label !== t.label ||
+        (prev.color ?? "") !== (t.color ?? "") ||
+        (prev.description ?? "") !== (t.description ?? "")
+      ) {
+        tagChanges.push({
+          id: `line-tags::edit-type-${t.id}`,
+          fileId: "line-tags",
+          repoPath: tagsPath,
+          sectionTitle: "Tag Types",
+          lineNumber: 1,
+          beatUid: null,
+          summary: `Edited tag type ${t.key}:`,
+          removedLine: `${prev.label} (${prev.key}:)`,
+          addedLine: `${t.label} (${t.key}:)`,
+        });
+      }
+    }
+    for (const prev of baseTags.types) {
+      if (!liveTypes.has(prev.id)) {
+        tagChanges.push({
+          id: `line-tags::remove-type-${prev.id}`,
+          fileId: "line-tags",
+          repoPath: tagsPath,
+          sectionTitle: "Tag Types",
+          lineNumber: 1,
+          beatUid: null,
+          summary: `Removed tag type ${prev.key}:`,
+          removedLine: `${prev.label} (${prev.key}:)`,
+          addedLine: null,
+        });
+      }
+    }
+
+    const basePresets = new Map(baseTags.tags.map((p) => [p.id, p]));
+    const livePresets = new Map(liveDoc.tags.map((p) => [p.id, p]));
+    for (const p of liveDoc.tags) {
+      const prev = basePresets.get(p.id);
+      const formatted = formatLineTag(p.typeKey, p.value) ?? p.value;
+      if (!prev) {
+        tagChanges.push({
+          id: `line-tags::add-preset-${p.id}`,
+          fileId: "line-tags",
+          repoPath: tagsPath,
+          sectionTitle: "Canonical Tags",
+          lineNumber: 1,
+          beatUid: null,
+          summary: `Added tag preset`,
+          removedLine: null,
+          addedLine: `[#${formatted}]`,
+        });
+      } else if (
+        prev.typeKey !== p.typeKey ||
+        prev.value !== p.value ||
+        (prev.description ?? "") !== (p.description ?? "")
+      ) {
+        const prevFmt = formatLineTag(prev.typeKey, prev.value) ?? prev.value;
+        tagChanges.push({
+          id: `line-tags::edit-preset-${p.id}`,
+          fileId: "line-tags",
+          repoPath: tagsPath,
+          sectionTitle: "Canonical Tags",
+          lineNumber: 1,
+          beatUid: null,
+          summary: `Edited tag preset`,
+          removedLine: `[#${prevFmt}]`,
+          addedLine: `[#${formatted}]`,
+        });
+      }
+    }
+    for (const prev of baseTags.tags) {
+      if (!livePresets.has(prev.id)) {
+        const prevFmt = formatLineTag(prev.typeKey, prev.value) ?? prev.value;
+        tagChanges.push({
+          id: `line-tags::remove-preset-${prev.id}`,
+          fileId: "line-tags",
+          repoPath: tagsPath,
+          sectionTitle: "Canonical Tags",
+          lineNumber: 1,
+          beatUid: null,
+          summary: `Removed tag preset`,
+          removedLine: `[#${prevFmt}]`,
+          addedLine: null,
+        });
+      }
+    }
+    if (tagChanges.length === 0 && liveTagsSerialized !== null) {
+      tagChanges.push({
+        id: "line-tags::init",
+        fileId: "line-tags",
+        repoPath: tagsPath,
+        sectionTitle: null,
+        lineNumber: 1,
+        beatUid: null,
+        summary: "Saved tags.foliotags",
+        removedLine: null,
+        addedLine: `${liveDoc.types.length} tag types`,
+      });
+    }
+    if (tagChanges.length > 0) {
+      const addedCount = tagChanges.filter((c) => c.addedLine !== null).length;
+      const removedCount = tagChanges.filter(
+        (c) => c.removedLine !== null && c.addedLine === null
+      ).length;
+      totalAdded += addedCount;
+      totalRemoved += removedCount;
+      editedFiles.push({
+        fileId: "line-tags",
+        repoPath: tagsPath,
+        fileName: LINE_TAGS_FILE_NAME,
+        folderPath: extractFolderPath(tagsPath),
+        addedCount,
+        removedCount,
+        pendingDelete: liveTagsSerialized === null,
+        changes: tagChanges,
+        revertDisabled: false,
       });
     }
   }
@@ -655,6 +825,17 @@ export function buildWorkspaceChangesIndex(
         ? `${s.slice(0, 37)}…`
         : s.replace(/\s+/g, " ").trim();
     };
+    const describeEdge = (edge: FolioMapEdge): string => {
+      const parts: string[] = [];
+      if (edge.label) parts.push(brief(edge.label));
+      if (isWeekFlowRowHandle(edge.sourceHandle)) {
+        parts.push(`[${edge.sourceHandle}]`);
+      }
+      if (edge.isLoopBack === true || edge.role === "loop_back") {
+        parts.push("[loop]");
+      }
+      return parts.length > 0 ? parts.join(" ") : "connection";
+    };
     const push = (kind: string, text: string, removed: string | null, added: string | null) => {
       if (added !== null) mapAdded += 1;
       else mapRemoved += 1;
@@ -670,6 +851,16 @@ export function buildWorkspaceChangesIndex(
         addedLine: added,
       });
     };
+    if (rawBaseline !== undefined) {
+      if (baseDoc.title !== doc.title) {
+        push("title", "Renamed map title", brief(baseDoc.title), brief(doc.title));
+      }
+      const prevMode = baseDoc.mode ?? "agnostic";
+      const nextMode = doc.mode ?? "agnostic";
+      if (prevMode !== nextMode) {
+        push("mode", "Changed map mode", prevMode, nextMode);
+      }
+    }
     for (const node of doc.nodes) {
       const prev = baseNodes.get(node.id);
       const desc = describeFolioMapNode(node);
@@ -682,6 +873,21 @@ export function buildWorkspaceChangesIndex(
         prev.position.x !== node.position.x || prev.position.y !== node.position.y;
       const mutated = JSON.stringify(prev.data) !== JSON.stringify(node.data);
       if (mutated) {
+        if (node.type === "questionBeat" && prev.type === "questionBeat") {
+          const prevData = prev.data as { questionId?: string; collapsed?: boolean };
+          const nextData = node.data as { questionId?: string; collapsed?: boolean };
+          const wasCollapsed = Boolean(prevData.collapsed);
+          const isCollapsed = Boolean(nextData.collapsed);
+          if (prevData.questionId === nextData.questionId && wasCollapsed !== isCollapsed) {
+            push(
+              "collapse",
+              isCollapsed ? "Collapsed question beat" : "Expanded question beat",
+              `${brief(prevDesc.label)} (${wasCollapsed ? "collapsed" : "expanded"})`,
+              `${brief(desc.label)} (${isCollapsed ? "collapsed" : "expanded"})`
+            );
+            continue;
+          }
+        }
         push("edit", `Edited map node`, brief(prevDesc.label), brief(desc.label));
       } else if (moved) {
         mapChanges.push({
@@ -702,17 +908,37 @@ export function buildWorkspaceChangesIndex(
         push("remove", `Removed map node`, brief(describeFolioMapNode(prev).label), null);
       }
     }
-    const baseEdgeIds = new Set(baseDoc.edges.map((e) => e.id));
+    const baseEdges = new Map(baseDoc.edges.map((e) => [e.id, e]));
     const liveEdgeIds = new Set(doc.edges.map((e) => e.id));
     for (const e of doc.edges) {
-      if (!baseEdgeIds.has(e.id)) {
-        push("edge", `Linked map nodes`, null, e.label ? brief(e.label) : "connection");
+      const prev = baseEdges.get(e.id);
+      if (!prev) {
+        push("edge", `Linked map nodes`, null, describeEdge(e));
+        continue;
+      }
+      if (
+        (prev.label ?? "") !== (e.label ?? "") ||
+        (prev.sourceHandle ?? "") !== (e.sourceHandle ?? "") ||
+        (prev.targetHandle ?? "") !== (e.targetHandle ?? "") ||
+        Boolean(prev.isLoopBack) !== Boolean(e.isLoopBack) ||
+        (prev.role ?? "") !== (e.role ?? "")
+      ) {
+        push("edge-edit", "Edited connection", describeEdge(prev), describeEdge(e));
       }
     }
     for (const e of baseDoc.edges) {
       if (!liveEdgeIds.has(e.id)) {
-        push("edge", "Unlinked map nodes", e.label ? brief(e.label) : "connection", null);
+        push("edge", "Unlinked map nodes", describeEdge(e), null);
       }
+    }
+    if (rawBaseline === undefined && mapChanges.length === 0) {
+      const fileName = path.split("/").pop() ?? path;
+      push(
+        "create",
+        doc.mode === "week_flow" ? "Created Week Template" : "Created Story Map",
+        null,
+        brief(doc.title || fileName)
+      );
     }
     if (mapChanges.length > 0) {
       totalAdded += mapAdded;

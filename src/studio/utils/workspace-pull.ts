@@ -12,6 +12,7 @@ import type { PulledWorkspace } from "@core/ports/repository-driver.port";
 import { parseFolioNoteFile } from "@core/folionote";
 import { parseCharacterRegistry } from "@core/characters";
 import { parseFolioMap } from "@core/foliomap";
+import { parseLineTags } from "@core/line-tags";
 import {
   parseThoughtFormulasWithStatus,
   serializeThoughtFormulas,
@@ -71,6 +72,22 @@ export function buildProjectCast(pulled: Pick<PulledWorkspace, "characterRegistr
   return {
     characterRegistry: parseCharacterRegistry(raw),
     characterRegistryBaseline: raw,
+  };
+}
+
+/**
+ * Project-level structured line-tags sync fields from a pull: parse the raw
+ * `tags.foliotags` JSON (tolerant) and retain the verbatim text as baseline.
+ */
+export function buildProjectLineTags(pulled: Pick<PulledWorkspace, "lineTags">): {
+  lineTags?: NarrativeProjectAST["lineTags"];
+  lineTagsBaseline?: string;
+} {
+  const raw = pulled.lineTags;
+  if (raw === undefined) return {};
+  return {
+    lineTags: parseLineTags(raw),
+    lineTagsBaseline: raw,
   };
 }
 

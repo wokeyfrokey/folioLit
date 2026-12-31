@@ -11,6 +11,7 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  ArrowUpRight,
   ExternalLink,
   FileCode2,
   StickyNote,
@@ -921,6 +922,140 @@ export const ThoughtMixNode = React.memo(function ThoughtMixNode({
             </button>
           )}
         </div>
+
+        {hasPath && (() => {
+          const normPath = d.dialoguePath
+            .trim()
+            .replace(/\\/g, "/")
+            .replace(/\/+/g, "/")
+            .replace(/^\/+/, "")
+            .replace(/^(\.\/)+/, "")
+            .replace(/\/+$/, "");
+          const nextQId = branchLinks[normPath]?.next_question_id ?? null;
+          const isBrokenNext =
+            nextQId !== null &&
+            nextQId.trim() !== "" &&
+            !existingQuestionIds.has(nextQId.trim().toLowerCase());
+          const usage = branchUsage[normPath];
+          const totalRefs = usage?.totalRefs ?? 1;
+          const isCrossQuestion = (usage?.questionIds.length ?? 0) > 1;
+          const isLinkSpotlight = spotlightBranchLinkPath === normPath;
+          return (
+            <div
+              data-testid="mss-formula-branch-next-row"
+              data-dialogue-path={normPath}
+              className="nodrag nopan flex flex-wrap items-center gap-1 rounded-md border px-1.5 py-1 text-[10px]"
+              style={{
+                borderColor: isBrokenNext
+                  ? "#e11d48"
+                  : isLinkSpotlight
+                    ? "#059669"
+                    : "var(--mss-border)",
+                background: isBrokenNext
+                  ? "var(--mss-pill-neg-bg)"
+                  : "var(--mss-surface-elevated)",
+                boxShadow: isLinkSpotlight
+                  ? "0 0 0 2px rgba(5, 150, 105, 0.35)"
+                  : undefined,
+              }}
+            >
+              <span
+                className="shrink-0 font-semibold uppercase tracking-wide"
+                style={{
+                  color: isBrokenNext ? "#e11d48" : "var(--mss-ink-muted)",
+                }}
+              >
+                Next:
+              </span>
+              <select
+                data-testid="mss-formula-branch-next-select"
+                aria-label="Next question after this branch"
+                value={nextQId ?? ""}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  onSetBranchNextQuestion(normPath, val === "" ? null : val);
+                }}
+                onMouseDown={(e) => e.stopPropagation()}
+                onKeyDown={guardInputKeyDown}
+                className="nodrag nopan min-w-0 flex-1 rounded border bg-transparent px-1 py-0.5 text-[10px] font-medium outline-none"
+                style={{
+                  borderColor: isBrokenNext ? "#e11d48" : "var(--mss-border)",
+                  color: isBrokenNext ? "#e11d48" : "var(--mss-ink)",
+                }}
+              >
+                <option value="">END (no next question)</option>
+                {questions.map((q) => (
+                  <option key={q.question_id} value={q.question_id}>
+                    {q.question_name || q.question_id} ({q.question_id})
+                  </option>
+                ))}
+                {isBrokenNext && nextQId && (
+                  <option value={nextQId}>Missing: {nextQId}</option>
+                )}
+              </select>
+
+              {isBrokenNext && (
+                <button
+                  type="button"
+                  data-testid="mss-formula-branch-clear-broken"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSetBranchNextQuestion(normPath, null);
+                  }}
+                  className="nodrag nopan shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold text-white"
+                  style={{ background: "#e11d48" }}
+                >
+                  Clear to END
+                </button>
+              )}
+
+              {totalRefs > 1 && (
+                <span
+                  data-testid="mss-formula-branch-shared-badge"
+                  title={
+                    isCrossQuestion
+                      ? `Shared across ${totalRefs} mixes in multiple questions — changing Next Question updates all ${totalRefs} rows sharing ${shortFileName(normPath)}`
+                      : `Shared across ${totalRefs} mixes — changing Next Question updates all ${totalRefs} rows sharing ${shortFileName(normPath)}`
+                  }
+                  className="mss-pill shrink-0 border px-1.5 py-0 text-[9px] font-bold"
+                  style={
+                    isCrossQuestion
+                      ? {
+                          borderColor: "#d97706",
+                          background: "var(--mss-pill-condition-bg)",
+                          color: "var(--mss-pill-condition-ink)",
+                        }
+                      : {
+                          borderColor: "var(--mss-border)",
+                          color: "var(--mss-ink-muted)",
+                        }
+                  }
+                >
+                  Shared ×{totalRefs}
+                </span>
+              )}
+
+              {nextQId && !isBrokenNext && (
+                <button
+                  type="button"
+                  data-testid="mss-formula-branch-jump-next"
+                  aria-label={`Jump to next question ${nextQId}`}
+                  title={`Jump to ${nextQId}`}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectQuestion(nextQId);
+                  }}
+                  className="nodrag nopan shrink-0 rounded p-0.5 hover:opacity-75"
+                  style={{ color: "var(--mss-cta)" }}
+                >
+                  <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          );
+        })()}
       </div>
     </div>
   );

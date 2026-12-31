@@ -43,6 +43,9 @@ import {
   useCommitOnLeave,
 } from "./inline-editors";
 import { narrationReparseRisk } from "../../utils/narration-safety";
+import { parseLineTag, rawToTagParts } from "@core/line-tags";
+import { LineTagPopover } from "../../tags/LineTagPopover";
+import { tagPillStyle, tagPrefixBadgeStyle } from "../../tags/tag-colors";
 import { hasBBCode, stripBBCode } from "@drivers/dialects/godot-nathan-hoad/bbcode-utils";
 import { ChevronDown, Code2, Eye, EyeOff } from "lucide-react";
 import { BBCodePreview, RichTextPreviewPopover } from "./RichTextPreviewPopover";
@@ -93,22 +96,17 @@ const DialogueRow = React.memo(function DialogueRow({
   nodeId,
   row,
   showRemove,
-  tagDraftValue,
-  onStartTag,
-  onTagChange,
-  onCommitTag,
-  onCancelTag,
+  onOpenTagPopover,
   onSplitFocus,
 }: {
   nodeId: string;
   row: DialogueBeatRow;
   showRemove: boolean;
-  /** Non-null while THIS row owns the `+ Tag` draft input. */
-  tagDraftValue: string | null;
-  onStartTag: () => void;
-  onTagChange: (value: string) => void;
-  onCommitTag: (raw: string) => void;
-  onCancelTag: () => void;
+  onOpenTagPopover: (
+    mode: "add" | "edit",
+    anchorRect: DOMRect,
+    initialRaw?: string
+  ) => void;
   /** Hands the freshly created half-line's uid up for caret autofocus. */
   onSplitFocus: (newBeatUid: string) => void;
 }) {
@@ -117,6 +115,7 @@ const DialogueRow = React.memo(function DialogueRow({
     castOptions,
     registerCharacter,
     knownExpressions,
+    lineTagsDoc,
     detachNode,
     focusNodeForKeyboard,
   } = useWhiteboardActions();
@@ -232,11 +231,6 @@ const DialogueRow = React.memo(function DialogueRow({
         onSplitFocus
       );
     }, 0);
-  };
-
-  const commitTag = () => {
-    const raw = tagDraftValue ?? "";
-    onCommitTag(raw);
   };
 
   return (
@@ -656,80 +650,98 @@ const DialogueRow = React.memo(function DialogueRow({
           suggestions={knownExpressions}
         />
 
-        {row.tags.map((tag) => {
-          const key = tag.split(":")[0] ?? tag;
-          return (
-            <span
-              key={tag}
-              data-testid="mss-tag-pill"
-              className="mss-pill group inline-flex items-center gap-0.5 border px-1.5 py-0.5 text-[9px] font-medium"
-              style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink-muted)" }}
-            >
-              #{tag}
-              <m.button
-                type="button"
-                aria-label={`Remove tag ${key}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  mutations.removeBeatTag(row.uid, key);
-                }}
-                whileTap={TAP_DETENT}
-                transition={SPRING_TACTILE}
-                className="opacity-40 hover:opacity-100"
-                style={{ color: "var(--mss-danger, #E11D48)" }}
+        {(() => {
+          const typeByKey = new Map(lineTagsDoc.types.map((t) => [t.key, t]));
+          return row.tags.map((tag) => {
+            const parsed = parseLineTag(tag);
+            const typeObj =
+              parsed.typeKey !== null ? typeByKey.get(parsed.typeKey) ?? null : null;
+            const unregistered = parsed.typeKey !== null && !typeObj;
+            return (
+              <span
+                key={tag}
+                data-testid="mss-tag-pill"
+                data-tag-raw={tag}
+                data-tag-type={parsed.typeKey ?? "plain"}
+                className="mss-pill nodrag nopan group inline-flex items-center overflow-hidden border text-[9px] font-medium"
+                style={tagPillStyle(typeObj, {
+                  unregistered,
+                  plain: parsed.typeKey === null,
+                })}
               >
-                ×
-              </m.button>
-            </span>
-          );
-        })}
+                <button
+                  type="button"
+                  data-testid="mss-tag-pill-edit"
+                  aria-label={`Edit tag ${tag}`}
+                  title={
+                    unregistered
+                      ? `Unregistered tag type "${parsed.typeKey}:" — click to edit or register`
+                      : `Click to edit [#${tag}]`
+                  }
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenTagPopover(
+                      "edit",
+                      e.currentTarget.getBoundingClientRect(),
+                      tag
+                    );
+                  }}
+                  className="inline-flex items-center hover:opacity-85"
+                >
+                  {parsed.typeKey !== null ? (
+                    <>
+                      <span
+                        className="px-1 py-0.5 font-mono font-semibold"
+                        style={tagPrefixBadgeStyle(typeObj, { unregistered })}
+                      >
+                        {parsed.typeKey}:
+                      </span>
+                      <span className="px-1 py-0.5">{parsed.value}</span>
+                    </>
+                  ) : (
+                    <span className="px-1.5 py-0.5">#{parsed.value}</span>
+                  )}
+                </button>
+                <m.button
+                  type="button"
+                  aria-label={`Remove tag ${tag}`}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const parts = rawToTagParts(tag);
+                    mutations.removeBeatTag(row.uid, parts.key, parts.value);
+                  }}
+                  whileTap={TAP_DETENT}
+                  transition={SPRING_TACTILE}
+                  className="pr-1 opacity-45 hover:opacity-100"
+                  style={{ color: "var(--mss-danger, #E11D48)" }}
+                >
+                  ×
+                </m.button>
+              </span>
+            );
+          });
+        })()}
 
-        {tagDraftValue === null ? (
-          <m.button
-            type="button"
-            aria-label="Add tag"
-            title="Add a [#tag] or [#tag:value] tag"
-            onClick={(e) => {
-              e.stopPropagation();
-              onStartTag();
-            }}
-            whileHover={HOVER_LIFT}
-            whileTap={TAP_DETENT}
-            transition={SPRING_TACTILE}
-            className="mss-pill border px-1.5 py-0.5 text-[9px] font-semibold"
-            style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink-muted)" }}
-          >
-            + Tag
-          </m.button>
-        ) : (
-          <input
-            type="text"
-            autoFocus
-            value={tagDraftValue}
-            aria-label="New tag"
-            data-testid="mss-inline-new-tag"
-            placeholder="blur:0.4"
-            onChange={(e) => {
-              e.stopPropagation();
-              onTagChange(e.target.value);
-            }}
-            onMouseDown={(e) => e.stopPropagation()}
-            onClick={(e) => e.stopPropagation()}
-            onBlur={commitTag}
-            onKeyDown={(e) => {
-              isolateKey(e);
-              if (e.key === "Enter") {
-                e.preventDefault();
-                commitTag();
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                onCancelTag();
-              }
-            }}
-            className={`${EDIT_CLASS} w-[70px] rounded border px-1 py-0.5 text-[9px] outline-none`}
-            style={{ borderColor: "var(--mss-border)" }}
-          />
-        )}
+        <m.button
+          type="button"
+          data-testid="mss-add-tag-btn"
+          aria-label="Add tag"
+          title="Add a structured or plain tag"
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenTagPopover("add", e.currentTarget.getBoundingClientRect());
+          }}
+          whileHover={HOVER_LIFT}
+          whileTap={TAP_DETENT}
+          transition={SPRING_TACTILE}
+          className="mss-pill nodrag nopan border px-1.5 py-0.5 text-[9px] font-semibold"
+          style={{ borderColor: "var(--mss-border)", color: "var(--mss-ink-muted)" }}
+        >
+          + Tag
+        </m.button>
       </div>
     </div>
   );
@@ -741,15 +753,22 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
 }: NodeProps<StudioNode>) {
   const {
     mutations,
+    lineTagsDoc,
+    tagInventory,
+    registerTagType,
+    openTagsManager,
     requestFunctionDrop,
     openQuickCreate,
     splitCardAtRow,
     armedFunction,
     insertArmedFunction,
   } = useWhiteboardActions();
-  const [tagDraft, setTagDraft] = useState<{ uid: string; value: string } | null>(
-    null
-  );
+  const [tagPopover, setTagPopover] = useState<{
+    uid: string;
+    mode: "add" | "edit";
+    anchorRect: DOMRect;
+    initialRaw?: string;
+  } | null>(null);
   const [dividerHint, setDividerHint] = useState<string | null>(null);
   // While a ƒ pill is mid-drag, every divider grows an invisible ±12px
   // magnetic band so the gap between two lines is hard to miss.
@@ -961,27 +980,9 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
                 row={row}
                 showRemove={true}
                 onSplitFocus={handleSplitFocus}
-                tagDraftValue={tagDraft?.uid === row.uid ? tagDraft.value : null}
-                onStartTag={() => setTagDraft({ uid: row.uid, value: "" })}
-                onTagChange={(value) => setTagDraft({ uid: row.uid, value })}
-                onCommitTag={(raw) => {
-                  const clean = raw.trim().replace(/^#+/, "").replace(/\]$/, "");
-                  setTagDraft(null);
-                  if (clean.length === 0) {
-                    return;
-                  }
-                  const colon = clean.indexOf(":");
-                  if (colon >= 0) {
-                    mutations.addBeatTag(
-                      row.uid,
-                      clean.slice(0, colon).trim(),
-                      clean.slice(colon + 1).trim()
-                    );
-                  } else {
-                    mutations.addBeatTag(row.uid, clean, "");
-                  }
-                }}
-                onCancelTag={() => setTagDraft(null)}
+                onOpenTagPopover={(mode, anchorRect, initialRaw) =>
+                  setTagPopover({ uid: row.uid, mode, anchorRect, initialRaw })
+                }
               />
             </m.div>
           ))}
@@ -1045,6 +1046,44 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
       </m.button>
 
       <TactileSocketHandle nodeId={id} type="source" position={Position.Right} />
+
+      {(() => {
+        if (!tagPopover) return null;
+        const activeTagRow = rows.find((r) => r.uid === tagPopover.uid);
+        if (!activeTagRow) return null;
+        return (
+          <LineTagPopover
+            key={`${tagPopover.uid}:${tagPopover.mode}:${tagPopover.initialRaw ?? ""}`}
+            mode={tagPopover.mode}
+            anchorRect={tagPopover.anchorRect}
+            initialRaw={tagPopover.initialRaw}
+            existingTags={[
+              ...(activeTagRow.expression ? [activeTagRow.expression] : []),
+              ...activeTagRow.tags,
+            ]}
+            lineTagsDoc={lineTagsDoc}
+            inventory={tagInventory}
+            onRegisterType={registerTagType}
+            onSubmit={(next) => {
+              if (tagPopover.mode === "edit" && tagPopover.initialRaw) {
+                const oldParts = rawToTagParts(tagPopover.initialRaw);
+                mutations.updateBeatTag(
+                  tagPopover.uid,
+                  oldParts.key,
+                  oldParts.value,
+                  next.key,
+                  next.value
+                );
+              } else {
+                mutations.addBeatTag(tagPopover.uid, next.key, next.value);
+              }
+              setTagPopover(null);
+            }}
+            onOpenManager={openTagsManager}
+            onClose={() => setTagPopover(null)}
+          />
+        );
+      })()}
     </div>
   );
 });

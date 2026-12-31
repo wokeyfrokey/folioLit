@@ -30,6 +30,70 @@ export const FOLIOMAP_FORMAT_VERSION = 1 as const;
 /** Seed document for workspaces that enter Map view with no maps yet. */
 export const DEFAULT_FOLIOMAP_PATH = `story${FOLIOMAP_EXTENSION}`;
 
+/** Strips whitespace and any repeated trailing `.foliomap` suffix. */
+export function normalizeFolioMapStem(raw: string): string {
+  return raw.trim().replace(/(?:\.foliomap)+$/gi, "").trim();
+}
+
+/** Lowercase hyphenated slug shared by duplicate guards and file naming. */
+export function slugifyFolioMapName(raw: string): string {
+  return normalizeFolioMapStem(raw).toLowerCase().replace(/\s+/g, "-");
+}
+
+export interface FolioMapNameValidation {
+  stem: string;
+  slug: string;
+  fileName: string;
+  error: string | null;
+}
+
+/**
+ * Validates and normalizes a new `.foliomap` name before creation.
+ * Strips trailing `.foliomap` first so `"week-1.foliomap"` normalizes cleanly
+ * and collides with existing `"week-1.foliomap"` instead of rejecting `.` or
+ * generating `.foliomap.foliomap`.
+ */
+export function validateFolioMapName(
+  raw: string,
+  existingNames: readonly string[]
+): FolioMapNameValidation {
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    return { stem: "", slug: "", fileName: "", error: null };
+  }
+  const stem = normalizeFolioMapStem(trimmed);
+  if (stem === "") {
+    return {
+      stem: "",
+      slug: "",
+      fileName: "",
+      error: "Enter a map name before .foliomap.",
+    };
+  }
+  if (/[\\/:*?"<>|.]/.test(stem)) {
+    return {
+      stem: "",
+      slug: "",
+      fileName: "",
+      error: "Use letters, numbers, spaces or - only.",
+    };
+  }
+  const slug = stem.toLowerCase().replace(/\s+/g, "-");
+  const fileName = `${slug}${FOLIOMAP_EXTENSION}`;
+  const duplicate = existingNames.some(
+    (existing) => slugifyFolioMapName(existing) === slug
+  );
+  if (duplicate) {
+    return {
+      stem,
+      slug,
+      fileName,
+      error: `A map named "${stem}" already exists.`,
+    };
+  }
+  return { stem, slug, fileName, error: null };
+}
+
 /**
  * `"week_flow"` = planning-only Week Flow Map (milestones/gates, hubs,
  * live-projected question beats + combo outcomes). `"agnostic"` = the original
@@ -910,6 +974,10 @@ export interface WeekFlowComboProjection {
   label: string;
   slotA: string;
   slotB: string;
+  slotAKind?: "thought" | "category";
+  slotALabel?: string;
+  slotBKind?: "thought" | "category";
+  slotBLabel?: string;
   tier: "T1" | "T2" | "T3";
   tokenDelta: number | null;
   scored: boolean;
@@ -1021,18 +1089,41 @@ export function projectWeekFlowQuestion(
   }
   const speaker = (q.asked_by ?? "").trim() || null;
   const child = resolveTokenChildId(speaker, castEntries);
+  const thoughtNameById = new Map<string, string>();
+  for (const t of formulas?.thoughts ?? []) {
+    thoughtNameById.set(t.thought_id, t.thought_name || t.thought_id);
+  }
+  const slotMeta = (
+    slot: { kind: "thought" | "category"; value: string } | null
+  ): { kind?: "thought" | "category"; label?: string } => {
+    if (!slot) return {};
+    if (slot.kind === "thought") {
+      return {
+        kind: "thought",
+        label: thoughtNameById.get(slot.value) ?? slot.value,
+      };
+    }
+    return {
+      kind: "category",
+      label: slot.value.startsWith("#") ? slot.value : `#${slot.value}`,
+    };
+  };
   const rows: WeekFlowComboProjection[] = [];
   for (const row of q.combinations) {
     const tier = deriveTier(row.slotA, row.slotB);
     if (tier === "draft") continue;
     const a = row.slotA?.value ?? "";
     const b = row.slotB?.value ?? "";
+    const metaA = slotMeta(row.slotA);
+    const metaB = slotMeta(row.slotB);
     const tokenDelta = normalizeTokenDelta(row.token_delta);
     rows.push({
       rowId: row.id,
       label: `${a} + ${b}`,
       slotA: a,
       slotB: b,
+      ...(metaA.kind ? { slotAKind: metaA.kind, slotALabel: metaA.label } : {}),
+      ...(metaB.kind ? { slotBKind: metaB.kind, slotBLabel: metaB.label } : {}),
       tier,
       tokenDelta,
       scored: tokenDelta !== null,
@@ -1148,9 +1239,10 @@ export function computeWeekFlowGates(
   formulas?: ThoughtFormulasDocument | null,
   castEntries?: readonly WeekFlowCastEntry[]
 ): Record<string, WeekFlowGateRollup> {
-  const nodeById = new Map(map.nodes.map((n) => [n.id, n]));
+  const effectiveMap = pruneDanglingWeekFlowRowEdges(map, formulas);
+  const nodeById = new Map(effectiveMap.nodes.map((n) => [n.id, n]));
   const reverseAdj = new Map<string, string[]>();
-  for (const edge of map.edges) {
+  for (const edge of effectiveMap.edges) {
     if (edge.isLoopBack === true || edge.role === "loop_back") continue;
     const src = nodeById.get(edge.source);
     const tgt = nodeById.get(edge.target);
@@ -1163,7 +1255,7 @@ export function computeWeekFlowGates(
   }
 
   const rollups: Record<string, WeekFlowGateRollup> = {};
-  for (const node of map.nodes) {
+  for (const node of effectiveMap.nodes) {
     if (node.type !== "milestone") continue;
     const gate = milestoneGateKind(node.data);
     if (!gate) continue;
@@ -1270,16 +1362,38 @@ const WEEK_FLOW_BAND_Y: Record<"spine" | "gab" | "jas" | "other", number> = {
   jas: 900,
   other: 1480,
 };
+const WEEK_FLOW_BAND_ORDER = ["spine", "gab", "jas", "other"] as const;
+const WEEK_FLOW_BAND_GAP = 64;
 const WEEK_FLOW_ROW_GAP = 28;
-const WEEK_FLOW_COL_WIDTH = 384;
+const WEEK_FLOW_COL_WIDTH = 432;
 const WEEK_FLOW_X0 = 64;
+
+function estimateWeekFlowNodeHeight(
+  n: FolioMapNode,
+  formulas?: ThoughtFormulasDocument | null,
+  castEntries?: readonly WeekFlowCastEntry[]
+): number {
+  if (n.type === "milestone") return 68;
+  if (n.type === "hub") return 60;
+  if (n.type === "comboOutcome") return 56;
+  if (n.type === "note") return 104;
+  if (n.type === "questionBeat") {
+    const qd = n.data as FolioMapQuestionBeatData;
+    if (qd.collapsed === true) return 96;
+    const proj = projectWeekFlowQuestion(formulas, qd.questionId, castEntries);
+    const rows = proj.rows.length;
+    // Header + one naturally sized stacked cell per live combination row.
+    return 108 + (rows > 0 ? rows * 56 : 56);
+  }
+  return 56;
+}
 
 /**
  * Track-aware deterministic arrangement for Week Flow Maps: columns follow
  * forward-edge rank; milestones/hubs ride the top spine; Question beats and
- * their combo outcomes stay in their child track band (gab / jas / other) so
- * parallel child tracks never overlap and loop-back edges can route around
- * the bottom channel without cutting through combo cards.
+ * their combo outcomes stay in their child track band (gab / jas / other) with
+ * sequential band offsets computed from the real tallest card in the preceding
+ * band so expanded multi-row cards never overlap across lanes.
  */
 export function computeWeekFlowArrangement(
   map: FolioMapDocument,
@@ -1341,66 +1455,67 @@ export function computeWeekFlowArrangement(
     }
   }
 
-  // Stack nodes deterministically inside each (lane, rank) bucket.
-  const buckets = new Map<string, FolioMapNode[]>();
+  const typeOrder: Record<string, number> = {
+    milestone: 0,
+    hub: 1,
+    questionBeat: 2,
+    comboOutcome: 3,
+    dialogueFile: 4,
+    dialogueFolder: 5,
+    note: 6,
+  };
+
+  // Group nodes by lane → rank column.
+  const laneBuckets = new Map<
+    (typeof WEEK_FLOW_BAND_ORDER)[number],
+    Map<number, FolioMapNode[]>
+  >();
   for (const n of map.nodes) {
-    const key = `${laneOf(n)}:${rank.get(n.id) ?? 0}`;
-    const list = buckets.get(key);
-    if (list) list.push(n);
-    else buckets.set(key, [n]);
-  }
-  const positions: Record<string, { x: number; y: number }> = {};
-  for (const [key, list] of buckets) {
-    const [lane, rankStr] = key.split(":") as [
-      "spine" | "gab" | "jas" | "other",
-      string,
-    ];
-    const col = Number(rankStr);
-    let cursorY = WEEK_FLOW_BAND_Y[lane];
-    const ordered = list
-      .slice()
-      .sort((a, b) => {
-        const typeOrder: Record<string, number> = {
-          milestone: 0,
-          hub: 1,
-          questionBeat: 2,
-          comboOutcome: 3,
-          dialogueFile: 4,
-          dialogueFolder: 5,
-          note: 6,
-        };
-        return (
-          (typeOrder[a.type] ?? 9) - (typeOrder[b.type] ?? 9) ||
-          a.id.localeCompare(b.id)
-        );
-      });
-    for (const n of ordered) {
-      let h: number;
-      if (n.type === "milestone") h = 64;
-      else if (n.type === "hub") h = 60;
-      else if (n.type === "comboOutcome") h = 56;
-      else if (n.type === "note") h = 104;
-      else if (n.type === "questionBeat") {
-        const qd = n.data as FolioMapQuestionBeatData;
-        if (qd.collapsed === true) {
-          h = 96;
-        } else {
-          const proj = projectWeekFlowQuestion(
-            formulas,
-            qd.questionId,
-            castEntries
-          );
-          const rows = proj.rows.length;
-          // Header + one compact stacked cell per live combination row.
-          h = 104 + (rows > 0 ? rows * 52 : 56);
-        }
-      } else h = 48;
-      positions[n.id] = {
-        x: WEEK_FLOW_X0 + col * WEEK_FLOW_COL_WIDTH,
-        y: cursorY,
-      };
-      cursorY += h + WEEK_FLOW_ROW_GAP;
+    const lane = laneOf(n);
+    const col = rank.get(n.id) ?? 0;
+    let byCol = laneBuckets.get(lane);
+    if (!byCol) {
+      byCol = new Map();
+      laneBuckets.set(lane, byCol);
     }
+    const list = byCol.get(col);
+    if (list) list.push(n);
+    else byCol.set(col, [n]);
+  }
+
+  const positions: Record<string, { x: number; y: number }> = {};
+  let prevBandBottom = 0;
+  for (const lane of WEEK_FLOW_BAND_ORDER) {
+    const byCol = laneBuckets.get(lane);
+    if (!byCol || byCol.size === 0) continue;
+    const startY =
+      prevBandBottom === 0
+        ? WEEK_FLOW_BAND_Y[lane]
+        : Math.max(
+            WEEK_FLOW_BAND_Y[lane],
+            Math.ceil((prevBandBottom + WEEK_FLOW_BAND_GAP) / 16) * 16
+          );
+    let maxBottom = startY;
+    for (const [col, list] of byCol) {
+      let cursorY = startY;
+      const ordered = list
+        .slice()
+        .sort(
+          (a, b) =>
+            (typeOrder[a.type] ?? 9) - (typeOrder[b.type] ?? 9) ||
+            a.id.localeCompare(b.id)
+        );
+      for (const n of ordered) {
+        const h = estimateWeekFlowNodeHeight(n, formulas, castEntries);
+        positions[n.id] = {
+          x: WEEK_FLOW_X0 + col * WEEK_FLOW_COL_WIDTH,
+          y: cursorY,
+        };
+        maxBottom = Math.max(maxBottom, cursorY + h);
+        cursorY += h + WEEK_FLOW_ROW_GAP;
+      }
+    }
+    prevBandBottom = maxBottom;
   }
   return positions;
 }

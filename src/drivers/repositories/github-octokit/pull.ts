@@ -5,6 +5,7 @@ import {
   type ScriptFolder,
 } from "@core/ast/folder-model";
 import { getCastFilePath, isCastFilePath } from "@core/characters";
+import { getLineTagsFilePath, isLineTagsPath } from "@core/line-tags";
 import { isFolioMapPath } from "@core/foliomap";
 import {
   DEFAULT_FORMULA_EXPORT_SETTINGS,
@@ -599,6 +600,22 @@ export async function pullGitHubWorkspace(
       }
     };
     let formulaEntry: { path: string; sha: string } | null = null;
+    const tagsPick: {
+      preferred: { path: string; sha: string } | null;
+      root: { path: string; sha: string } | null;
+      other: { path: string; sha: string } | null;
+    } = { preferred: null, root: null, other: null };
+    const preferredTagsPath = getLineTagsFilePath(normDir).toLowerCase();
+    const considerTagsEntry = (entry: { path: string; sha: string }) => {
+      const cleanTagsPath = entry.path.replace(/\\/g, "/").toLowerCase();
+      if (cleanTagsPath === preferredTagsPath) {
+        tagsPick.preferred = entry;
+      } else if (cleanTagsPath === "tags.foliotags" && !tagsPick.root) {
+        tagsPick.root = entry;
+      } else if (!tagsPick.other) {
+        tagsPick.other = entry;
+      }
+    };
     const customFolderSlugs = new Set<string>();
     let gdCount = 0;
 
@@ -637,14 +654,19 @@ export async function pullGitHubWorkspace(
           mapEntries.push({ path: entry.path, sha: entry.sha });
         } else if (isCastFilePath(entry.path)) {
           considerCastEntry(entry);
+        } else if (isLineTagsPath(entry.path)) {
+          considerTagsEntry(entry);
         }
       } else if (isCastFilePath(entry.path)) {
         // Cast file outside the dialogue dir (repo root / another folder):
         // kept as fallback only, so the active-dir copy always wins.
         considerCastEntry(entry);
+      } else if (isLineTagsPath(entry.path)) {
+        considerTagsEntry(entry);
       }
     }
     const castEntry = castPick.preferred ?? castPick.root ?? castPick.other;
+    const tagsEntry = tagsPick.preferred ?? tagsPick.root ?? tagsPick.other;
 
     const detectedNote = autoDetected
       ? ` · auto-detected “${normDir || "/"}”`
@@ -663,6 +685,7 @@ export async function pullGitHubWorkspace(
       noteEntries.length +
       mapEntries.length +
       (castEntry ? 1 : 0) +
+      (tagsEntry ? 1 : 0) +
       (formulaEntry ? 1 : 0);
     const fetchedDialogue = await mapWithSemaphore(
       dialogueEntries,
@@ -783,6 +806,23 @@ export async function pullGitHubWorkspace(
       });
     }
 
+    // Repo-global structured dialogue tags (`tags.foliotags`).
+    let lineTags: string | undefined;
+    if (tagsEntry) {
+      lineTags = await fetchBlobUtf8(
+        client,
+        session.owner,
+        session.repo,
+        tagsEntry.sha
+      );
+      fetchedCount += 1;
+      emit("fetch", `Read ${tagsEntry.path}`, {
+        current: fetchedCount,
+        total: totalFetches,
+        detail: tagsEntry.path,
+      });
+    }
+
     // Thought Connections sidecar (`thought_formulas.folioformula`) + `.tres` header metadata scan.
     let thoughtFormulas: string | undefined;
     let dataRootDir = DEFAULT_FORMULA_EXPORT_SETTINGS.dataRootDir;
@@ -852,6 +892,7 @@ export async function pullGitHubWorkspace(
       folioNotes,
       folioMaps,
       characterRegistry,
+      ...(lineTags !== undefined ? { lineTags } : {}),
       ...(thoughtFormulas !== undefined ? { thoughtFormulas } : {}),
       ...(Object.keys(existingTresMeta).length > 0 ? { existingTresMeta } : {}),
       allRepoPaths,

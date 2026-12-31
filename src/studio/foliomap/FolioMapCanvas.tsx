@@ -37,6 +37,7 @@ import {
   Lasso,
   MoreHorizontal,
   MousePointer2,
+  Plus,
   Redo2,
   Scissors,
   Trash2,
@@ -52,6 +53,7 @@ import {
   cutFolioMapEdges,
   deleteFolioMapSelection,
   findMissingFolioMapRefs,
+  isWeekFlowRowHandle,
   milestoneGateKind,
   nextFolioMapId,
   pasteFolioMapClipboard,
@@ -197,6 +199,14 @@ function deriveWeekFlow(
 ): WeekFlowDerived {
   const rollups = computeWeekFlowGates(doc, formulas, castEntries);
   const byQuestion = new Map<string, WeekFlowQuestionProjection>();
+  for (const q of formulas?.questions ?? []) {
+    if (!byQuestion.has(q.question_id)) {
+      byQuestion.set(
+        q.question_id,
+        projectWeekFlowQuestion(formulas, q.question_id, castEntries)
+      );
+    }
+  }
   const trackLabels = new Map<string, string>();
   let gab = 0;
   let jas = 0;
@@ -300,6 +310,12 @@ function docToNodes(
       const rows: QuestionBeatRowData[] = (proj?.rows ?? []).map((row) => ({
         rowId: row.rowId,
         label: row.label,
+        ...(row.slotAKind
+          ? { slotAKind: row.slotAKind, slotALabel: row.slotALabel }
+          : {}),
+        ...(row.slotBKind
+          ? { slotBKind: row.slotBKind, slotBLabel: row.slotBLabel }
+          : {}),
         tier: row.tier,
         tokenDelta: row.tokenDelta,
         child: row.child,
@@ -515,10 +531,15 @@ function FolioMapCanvasInner({
 
   const [toolMode, setToolMode] = useState<MapToolMode>(defaultToolMode);
   const [portalSearch, setPortalSearch] = useState("");
+  const [mobilePaletteOpen, setMobilePaletteOpen] = useState(false);
   const [clipboard, setClipboard] = useState<FolioMapClipboard | null>(null);
   const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
   const [selectedEdgeIds, setSelectedEdgeIds] = useState<string[]>([]);
   const [arranging, setArranging] = useState(false);
+
+  useEffect(() => {
+    setMobilePaletteOpen(false);
+  }, [mapPath, mode]);
 
   const [lassoPoints, setLassoPoints] = useState<Point2D[]>([]);
   const lassoClientRef = useRef<Point2D[]>([]);
@@ -639,8 +660,9 @@ function FolioMapCanvasInner({
     const validNodes = new Set(
       doc.nodes.filter((n) => !hiddenIds.has(n.id)).map((n) => n.id)
     );
+    const renderEdges = pruneDanglingWeekFlowRowEdges(doc, formulas).edges;
     const validEdges = new Set(
-      doc.edges
+      renderEdges
         .filter((e) => !hiddenIds.has(e.source) && !hiddenIds.has(e.target))
         .map((e) => e.id)
     );
@@ -683,7 +705,7 @@ function FolioMapCanvasInner({
     setNodes(docToNodes(doc, missingIds, nextNodeSel, weekFlow, knownFiles));
     setEdges(docToEdges(doc, nextEdgeSel, formulas));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc, missingIds, mapPath, weekFlow, knownFiles]);
+  }, [doc, missingIds, mapPath, weekFlow, knownFiles, formulas]);
 
   const handleSelectionChange = useCallback(
     ({ nodes: selNodes, edges: selEdges }: OnSelectionChangeParams) => {
@@ -771,25 +793,43 @@ function FolioMapCanvasInner({
   const onConnect = useCallback(
     (c: Connection) => {
       if (!c.source || !c.target) return;
-      const sourceId = c.source;
-      const targetId = c.target;
       commit((d) => {
+        let sourceId = c.source!;
+        let targetId = c.target!;
+        let sourceHandle = c.sourceHandle;
+        let targetHandle = c.targetHandle;
+        if (
+          !isWeekFlowRowHandle(sourceHandle) &&
+          isWeekFlowRowHandle(targetHandle) &&
+          d.nodes.find((n) => n.id === targetId)?.type === "questionBeat"
+        ) {
+          const tmpId = sourceId;
+          sourceId = targetId;
+          targetId = tmpId;
+          const tmpH = sourceHandle;
+          sourceHandle = targetHandle;
+          targetHandle = tmpH;
+        }
         const src = d.nodes.find((n) => n.id === sourceId);
         const tgt = d.nodes.find((n) => n.id === targetId);
         const weekFlowMode = (d.mode ?? "agnostic") === "week_flow";
-        // Loop-back tagging: every hub outgoing edge is a loop/condition
-        // return; in Week Flow, an edge pointing leftward (to an earlier
-        // rank column) is also a loop-back.
+        // Loop-back tagging: hub incoming/outgoing edges are loop/condition
+        // returns; in Week Flow, non-milestone edges jumping strictly leftward
+        // to an earlier rank column are also loop-backs.
         const loopBack = Boolean(
           src &&
             (src.type === "hub" ||
-              (weekFlowMode && tgt && tgt.position.x <= src.position.x))
+              tgt?.type === "hub" ||
+              (weekFlowMode &&
+                tgt &&
+                tgt.type !== "milestone" &&
+                tgt.position.x + 48 < src.position.x))
         );
         return addFolioMapEdge(d, {
           source: sourceId,
           target: targetId,
-          sourceHandle: c.sourceHandle,
-          targetHandle: c.targetHandle,
+          sourceHandle,
+          targetHandle,
           ...(loopBack ? { isLoopBack: true, role: "loop_back" } : {}),
         });
       });
@@ -1108,6 +1148,15 @@ function FolioMapCanvasInner({
     return { x, y };
   };
 
+  const paletteInsertCenter = useCallback(() => {
+    const rect = flowWrapRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 400, y: 300 };
+    return screenToFlowPosition({
+      x: rect.left + rect.width / 2,
+      y: rect.top + rect.height / 2,
+    });
+  }, [screenToFlowPosition]);
+
   /** Create one unified `questionBeat` card (stacked rows live in the card). */
   const addQuestionBeatAt = useCallback(
     (questionId: string, startX: number, startY: number) => {
@@ -1131,13 +1180,62 @@ function FolioMapCanvasInner({
     [commit]
   );
 
+  const addGateAt = useCallback(
+    (
+      label: string,
+      gate: "gab" | "jas" | "week" | undefined,
+      startX: number,
+      startY: number
+    ) => {
+      commit((d) => {
+        const { x, y } = nudgeFree(d, startX, startY);
+        const node: FolioMapNode = {
+          id: nextFolioMapId(
+            d.nodes.map((n) => n.id),
+            "node_gate"
+          ),
+          type: "milestone",
+          position: {
+            x: snap(x),
+            y: snap(y),
+          },
+          data: gate ? { label, gate } : { label },
+        };
+        return { ...d, nodes: [...d.nodes, node] };
+      });
+    },
+    [commit]
+  );
+
+  const addHubAt = useCallback(
+    (label: string, startX: number, startY: number) => {
+      commit((d) => {
+        const { x, y } = nudgeFree(d, startX, startY);
+        const node: FolioMapNode = {
+          id: nextFolioMapId(
+            d.nodes.map((n) => n.id),
+            "node_hub"
+          ),
+          type: "hub",
+          position: {
+            x: snap(x),
+            y: snap(y),
+          },
+          data: { label },
+        };
+        return { ...d, nodes: [...d.nodes, node] };
+      });
+    },
+    [commit]
+  );
+
   const onDrop = useCallback(
     (e: React.DragEvent) => {
       e.preventDefault();
       setDragOver(false);
       const cursor = screenToFlowPosition({ x: e.clientX, y: e.clientY });
 
-      // 1) Week Flow palette: Questions → beat + combo outcomes.
+      // 1) Week Flow palette: Questions → unified questionBeat card.
       const questionPayload = e.dataTransfer.getData(MIME_MAP_QUESTION).trim();
       if (questionPayload) {
         addQuestionBeatAt(questionPayload, cursor.x - 130, cursor.y - 56);
@@ -1170,22 +1268,7 @@ function FolioMapCanvasInner({
             payload.gate === "week")
             ? payload.gate
             : undefined;
-        commit((d) => {
-          const { x, y } = nudgeFree(d, cursor.x - 110, cursor.y - 48);
-          const node: FolioMapNode = {
-            id: nextFolioMapId(
-              d.nodes.map((n) => n.id),
-              "node_gate"
-            ),
-            type: "milestone",
-            position: {
-              x: snap(x),
-              y: snap(y),
-            },
-            data: gate ? { label, gate } : { label },
-          };
-          return { ...d, nodes: [...d.nodes, node] };
-        });
+        addGateAt(label, gate, cursor.x - 110, cursor.y - 48);
         return;
       }
 
@@ -1201,22 +1284,7 @@ function FolioMapCanvasInner({
         } catch {
           /* keep fallback label */
         }
-        commit((d) => {
-          const { x, y } = nudgeFree(d, cursor.x - 90, cursor.y - 36);
-          const node: FolioMapNode = {
-            id: nextFolioMapId(
-              d.nodes.map((n) => n.id),
-              "node_hub"
-            ),
-            type: "hub",
-            position: {
-              x: snap(x),
-              y: snap(y),
-            },
-            data: { label },
-          };
-          return { ...d, nodes: [...d.nodes, node] };
-        });
+        addHubAt(label, cursor.x - 90, cursor.y - 36);
         return;
       }
 
@@ -1842,11 +1910,36 @@ function FolioMapCanvasInner({
         </div>
 
         {/* Week Flow palette: drag Questions (live projections) + gate/hub anchors. */}
-        {mode === "week_flow" && (
+        {mode === "week_flow" && isMobile && (
+          <button
+            type="button"
+            data-testid="mss-map-week-palette-toggle"
+            aria-expanded={mobilePaletteOpen}
+            aria-controls="mss-map-week-palette-panel"
+            onClick={() => setMobilePaletteOpen((prev) => !prev)}
+            className="mss-pill absolute left-3 top-[4.25rem] z-20 inline-flex min-h-[36px] items-center gap-1.5 border px-3 py-1 text-[11px] font-semibold shadow-sm"
+            style={{
+              borderColor: mobilePaletteOpen
+                ? "var(--mss-cta)"
+                : "var(--mss-border)",
+              background: mobilePaletteOpen
+                ? "var(--accent-soft)"
+                : "var(--mss-card-bg)",
+              color: mobilePaletteOpen ? "var(--mss-cta)" : "var(--mss-ink)",
+            }}
+          >
+            <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Palette</span>
+          </button>
+        )}
+        {mode === "week_flow" && (!isMobile || mobilePaletteOpen) && (
           <aside
+            id="mss-map-week-palette-panel"
             data-testid="mss-map-week-palette"
             aria-label="Week Flow palette"
-            className="absolute bottom-[4.5rem] left-3 top-16 z-20 w-[220px] overflow-y-auto rounded-2xl border p-2.5 text-[11px] shadow-sm sm:top-14"
+            className={`absolute bottom-[4.5rem] left-3 z-20 w-[220px] max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-2xl border p-2.5 text-[11px] shadow-sm ${
+              isMobile ? "top-[6.9rem]" : "top-16 sm:top-14"
+            }`}
             style={{
               borderRadius: 14,
               borderColor: "var(--mss-border)",
@@ -1864,7 +1957,7 @@ function FolioMapCanvasInner({
               className="mb-1 text-[10px] font-semibold"
               style={{ color: "var(--mss-ink-muted)" }}
             >
-              Questions — drag onto the map
+              {isMobile ? "Tap + to place on map" : "Questions — drag onto the map"}
             </div>
             <div className="mb-2 space-y-1">
               {(formulas?.questions ?? []).map((q) => {
@@ -1883,7 +1976,7 @@ function FolioMapCanvasInner({
                     data-testid="mss-map-palette-question"
                     data-question-id={q.question_id}
                     data-child={child ?? "none"}
-                    title={`Drag "${q.question_name || q.question_id}" onto the map to add a live beat + combo outcomes`}
+                    title={`Drag "${q.question_name || q.question_id}" onto the map to add a live Question beat`}
                     onDragStart={(e) => {
                       e.dataTransfer.setData(MIME_MAP_QUESTION, q.question_id);
                       e.dataTransfer.setData("text/plain", q.question_id);
@@ -1902,6 +1995,28 @@ function FolioMapCanvasInner({
                     >
                       {child === "gab" ? "Gab" : child === "jas" ? "Jas" : "—"}
                     </span>
+                    <button
+                      type="button"
+                      aria-label={`Add ${q.question_name || q.question_id} to map`}
+                      title="Place at canvas center"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const center = paletteInsertCenter();
+                        addQuestionBeatAt(
+                          q.question_id,
+                          center.x - 130,
+                          center.y - 56
+                        );
+                        if (isMobile) setMobilePaletteOpen(false);
+                      }}
+                      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border text-[11px] font-bold transition-opacity hover:opacity-80"
+                      style={{
+                        borderColor: "var(--mss-border)",
+                        color: "var(--mss-cta)",
+                      }}
+                    >
+                      <Plus className="h-3 w-3" aria-hidden="true" />
+                    </button>
                   </div>
                 );
               })}
@@ -1922,7 +2037,7 @@ function FolioMapCanvasInner({
                 className="text-[10px] font-semibold"
                 style={{ color: "var(--mss-ink-muted)" }}
               >
-                Anchors — drag onto the map
+                {isMobile ? "Anchors — tap + to place" : "Anchors — drag onto the map"}
               </div>
               {WEEK_FLOW_GATE_ITEMS.map((item) => (
                 <div
@@ -1947,6 +2062,29 @@ function FolioMapCanvasInner({
                   <span className="min-w-0 flex-1 truncate font-medium">
                     {item.label}
                   </span>
+                  <button
+                    type="button"
+                    aria-label={`Add ${item.label} to map`}
+                    title="Place at canvas center"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const center = paletteInsertCenter();
+                      addGateAt(
+                        item.label,
+                        item.gate,
+                        center.x - 110,
+                        center.y - 48
+                      );
+                      if (isMobile) setMobilePaletteOpen(false);
+                    }}
+                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border text-[11px] font-bold transition-opacity hover:opacity-80"
+                    style={{
+                      borderColor: "var(--mss-border)",
+                      color: "var(--mss-cta)",
+                    }}
+                  >
+                    <Plus className="h-3 w-3" aria-hidden="true" />
+                  </button>
                 </div>
               ))}
               <div
@@ -1969,6 +2107,24 @@ function FolioMapCanvasInner({
                 <span className="min-w-0 flex-1 truncate font-medium">
                   Not done
                 </span>
+                <button
+                  type="button"
+                  aria-label="Add Not done hub to map"
+                  title="Place at canvas center"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const center = paletteInsertCenter();
+                    addHubAt("Not done", center.x - 90, center.y - 36);
+                    if (isMobile) setMobilePaletteOpen(false);
+                  }}
+                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border text-[11px] font-bold transition-opacity hover:opacity-80"
+                  style={{
+                    borderColor: "var(--mss-border)",
+                    color: "var(--mss-cta)",
+                  }}
+                >
+                  <Plus className="h-3 w-3" aria-hidden="true" />
+                </button>
               </div>
             </div>
           </aside>

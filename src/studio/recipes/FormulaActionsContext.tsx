@@ -4,6 +4,8 @@
  */
 import { createContext, useContext } from "react";
 import type {
+  BranchLinkEntry,
+  BranchUsageEntry,
   FormulaLintDiagnostic,
   RecipeSlot,
   ThoughtItem,
@@ -31,11 +33,15 @@ export interface FormulaActions {
   canonicalTags: readonly string[];
   /** Canonical `characters.foliocast` characters available as Question speakers. */
   castSpeakers: readonly CastSpeakerOption[];
+  questions: readonly { question_id: string; question_name: string }[];
+  branchLinks: Readonly<Record<string, BranchLinkEntry>>;
+  branchUsage: Readonly<Record<string, BranchUsageEntry>>;
   existingQuestionIds: ReadonlySet<string>;
   knownDialoguePaths: ReadonlySet<string>;
   highlight: CatalogHighlight | null;
   spotlightRowId: string | null;
   spotlightBranchPath: string | null;
+  spotlightBranchLinkPath: string | null;
   lintByRowId: ReadonlyMap<string, FormulaLintDiagnostic[]>;
   lintByQuestionId: ReadonlyMap<string, FormulaLintDiagnostic[]>;
   isCutMode: boolean;
@@ -57,17 +63,26 @@ export interface FormulaActions {
   onCutReplyEdge: (rowId: string) => void;
   onUpdateNoteText: (noteId: string, text: string) => void;
   onOpenScript: (repoPath: string) => void;
+  onSetBranchNextQuestion: (
+    dialoguePath: string,
+    nextQuestionId: string | null
+  ) => void;
+  onSelectQuestion: (questionId: string) => void;
 }
 
 const NOOP: FormulaActions = {
   thoughts: [],
   canonicalTags: [],
   castSpeakers: [],
+  questions: [],
+  branchLinks: {},
+  branchUsage: {},
   existingQuestionIds: new Set(),
   knownDialoguePaths: new Set(),
   highlight: null,
   spotlightRowId: null,
   spotlightBranchPath: null,
+  spotlightBranchLinkPath: null,
   lintByRowId: new Map(),
   lintByQuestionId: new Map(),
   isCutMode: false,
@@ -83,6 +98,8 @@ const NOOP: FormulaActions = {
   onCutReplyEdge: () => {},
   onUpdateNoteText: () => {},
   onOpenScript: () => {},
+  onSetBranchNextQuestion: () => {},
+  onSelectQuestion: () => {},
 };
 
 const FormulaActionsContext = createContext<FormulaActions>(NOOP);

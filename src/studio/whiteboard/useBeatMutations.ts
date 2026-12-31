@@ -41,6 +41,7 @@ import {
   rewireConnection,
   revertBeat as revertBeatMutation,
   setBeatExpression,
+  updateBeatTag,
   updateBeatText,
   updateBranchCondition,
   updateFunctionCall,
@@ -96,7 +97,16 @@ export interface BeatMutationActions {
   editExpression: (beatUid: string, expression: string) => void;
   /** `+ Tag` on a dialogue card: appends `[#key]` or `[#key:value]`. */
   addBeatTag: (beatUid: string, key: string, value: string) => void;
-  removeBeatTag: (beatUid: string, tagKey: string) => void;
+  /** Removes a tag; pass `value` to delete only one value when keys repeat. */
+  removeBeatTag: (beatUid: string, tagKey: string, tagValue?: string) => void;
+  /** Replaces/recategorizes one tag entry in place (e.g. `#Smirk` → `expression:Smirk`). */
+  updateBeatTag: (
+    beatUid: string,
+    oldKey: string,
+    oldValue: string,
+    newKey: string,
+    newValue: string
+  ) => void;
   /** Renames one `- option` row of a choice hub. */
   editChoiceOption: (hubUid: string, optionUid: string, text: string) => void;
   /** Retargets a `=> section` portal card. */
@@ -308,14 +318,28 @@ export function useBeatMutations(
           }
           return next;
         }),
-      removeBeatTag: (beatUid, tagKey) =>
+      removeBeatTag: (beatUid, tagKey, tagValue) =>
         mutateActiveFile((file) => {
-          const next = removeBeatTag(file, beatUid, tagKey);
+          const next = removeBeatTag(file, beatUid, tagKey, tagValue);
           if (next !== file) {
             onNotify?.({
               kind: "edited",
               title: "Removed tag",
-              detail: `[#${tagKey}]`,
+              detail: tagValue ? `[#${tagKey}:${tagValue}]` : `[#${tagKey}]`,
+              file: next,
+              beatUid,
+            });
+          }
+          return next;
+        }),
+      updateBeatTag: (beatUid, oldKey, oldValue, newKey, newValue) =>
+        mutateActiveFile((file) => {
+          const next = updateBeatTag(file, beatUid, oldKey, oldValue, newKey, newValue);
+          if (next !== file) {
+            onNotify?.({
+              kind: "edited",
+              title: "Updated tag",
+              detail: newValue ? `[#${newKey}:${newValue}]` : `[#${newKey}]`,
               file: next,
               beatUid,
             });

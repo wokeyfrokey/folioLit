@@ -59,6 +59,11 @@ export interface PulledWorkspace {
    */
   characterRegistry?: string;
   /**
+   * Raw `tags.foliotags` JSON (repo-global structured dialogue tag types &
+   * canonical tag presets), when present.
+   */
+  lineTags?: string;
+  /**
    * Raw `.foliomap` JSON keyed by repo path (narrative-architecture story
    * maps; multiple per workspace allowed). Absent/empty when the repository
    * has no maps yet.

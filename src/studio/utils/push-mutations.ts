@@ -3,6 +3,11 @@ import {
   getCastFilePath,
   serializeCharacterRegistry,
 } from "@core/characters";
+import {
+  createDefaultLineTagsDocument,
+  getLineTagsFilePath,
+  serializeLineTags,
+} from "@core/line-tags";
 import { serializeFolioMap } from "@core/foliomap";
 import {
   DEFAULT_FORMULA_EXPORT_SETTINGS,
@@ -18,9 +23,10 @@ import type { RepoFileUpsert, RepoMutation } from "@core/ports/repository-driver
  * The single source of truth for what a push actually changes on GitHub:
  * live drafts (upserts), soft-deleted scripts (deletes with sidecars),
  * renames (old-path cleanup incl. stale `.folionote`), dirty `.folionote`
- * sidecar files, `.foliocast`, `.foliomap`, and `thought_formulas.folioformula`
- * (+ generated Godot 4 `.tres` files). Pure + deterministic ordering so unit
- * tests, PublishModal, and change counts never disagree.
+ * sidecar files, `.foliocast`, `tags.foliotags`, `.foliomap`, and
+ * `thought_formulas.folioformula` (+ generated Godot 4 `.tres` files). Pure +
+ * deterministic ordering so unit tests, PublishModal, and change counts never
+ * disagree.
  */
 
 function normalizePath(path: string): string {
@@ -60,6 +66,8 @@ export interface PushMutationPlan {
   notedFileIds: string[];
   /** True when the push creates/updates/deletes `characters.foliocast`. */
   castChanged: boolean;
+  /** True when the push creates/updates/deletes `tags.foliotags`. */
+  lineTagsChanged: boolean;
   /** Repo paths of `.foliomap` files this push creates/updates/deletes. */
   mapPaths: string[];
   /** True when `thought_formulas.folioformula` (+ `.tres`) is included in this push. */
@@ -153,6 +161,33 @@ export function buildWorkspacePushPlan(
     castChanged = true;
   }
 
+  // Structured dialogue tag definitions (`tags.foliotags`): same lifecycle as
+  // `characters.foliocast` — upsert when serialized content differs from baseline,
+  // delete when cleared from a repo that previously tracked one.
+  const lineTagsPath = getLineTagsFilePath(project.targetDialogueDir);
+  const lineTagsSerialized = project.lineTags
+    ? serializeLineTags(project.lineTags)
+    : null;
+  let lineTagsChanged = false;
+  if (
+    lineTagsSerialized &&
+    lineTagsSerialized !== project.lineTagsBaseline &&
+    !(
+      project.lineTagsBaseline === undefined &&
+      !projectLineTagsPending(project)
+    )
+  ) {
+    mutations.push({
+      kind: "upsert",
+      repoPath: lineTagsPath,
+      content: lineTagsSerialized,
+    });
+    lineTagsChanged = true;
+  } else if (!lineTagsSerialized && project.lineTagsBaseline !== undefined) {
+    mutations.push({ kind: "delete", repoPath: lineTagsPath });
+    lineTagsChanged = true;
+  }
+
   // Story maps (`.foliomap`): per-path upsert when live serialization drifts
   // from the synced baseline; delete when the map was removed in-app.
   const mapPaths: string[] = [];
@@ -217,6 +252,7 @@ export function buildWorkspacePushPlan(
     renamedFileIds,
     notedFileIds,
     castChanged,
+    lineTagsChanged,
     mapPaths,
     formulasChanged,
     emittedTresCount,
@@ -266,6 +302,17 @@ export function projectCastPending(project: NarrativeProjectAST): boolean {
     (serialized && serialized !== project.characterRegistryBaseline) ||
       (!serialized && project.characterRegistryBaseline !== undefined)
   );
+}
+
+/** True when `tags.foliotags` differs from what GitHub last saw. */
+export function projectLineTagsPending(project: NarrativeProjectAST): boolean {
+  const doc = project.lineTags;
+  if (!doc) return project.lineTagsBaseline !== undefined;
+  const serialized = serializeLineTags(doc);
+  if (project.lineTagsBaseline === undefined) {
+    return serialized !== serializeLineTags(createDefaultLineTagsDocument());
+  }
+  return serialized !== project.lineTagsBaseline;
 }
 
 /**

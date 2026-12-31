@@ -1,3 +1,4 @@
+import { isLineTagsPath } from "@core/line-tags";
 import { isThoughtFormulasPath } from "@core/thought-formulas";
 import type { NarrativeProjectAST } from "@core/ast/narrative-ast";
 import type { LintDiagnostic, ProjectSchema } from "@core/ast/schema-contract";
@@ -49,8 +50,8 @@ export function assertPathInScope(
   if (!normPath || normPath.split("/").includes("..")) {
     throw new ScopeViolationError(repoPath, targetDialogueDir);
   }
-  // Root sidecar JSON for Thought Connections is always allowlisted.
-  if (isThoughtFormulasPath(normPath)) {
+  // Root sidecar JSON files for Thought Connections & structured line tags are always allowlisted.
+  if (isThoughtFormulasPath(normPath) || isLineTagsPath(normPath)) {
     return normPath;
   }
   if (allowedExtraPrefixes && allowedExtraPrefixes.length > 0) {

@@ -39,6 +39,10 @@ export interface HubNodeData extends Record<string, unknown> {
 export interface QuestionBeatRowData {
   rowId: string;
   label: string;
+  slotAKind?: "thought" | "category";
+  slotALabel?: string;
+  slotBKind?: "thought" | "category";
+  slotBLabel?: string;
   tier: string;
   tokenDelta: number | null;
   child: WeekFlowChild;
@@ -139,6 +143,35 @@ function MissingBadge({ text }: { text: string }) {
         background: "color-mix(in srgb, var(--mss-warning, #d97706) 18%, transparent)",
         color: "var(--mss-warning, #d97706)",
       }}
+    >
+      {text}
+    </span>
+  );
+}
+
+function ComboSlotPill({
+  kind,
+  label,
+}: {
+  kind: "thought" | "category";
+  label: string;
+}) {
+  const isCategory = kind === "category";
+  const text = isCategory && !label.startsWith("#") ? `#${label}` : label;
+  return (
+    <span
+      data-slot-kind={kind}
+      className="min-w-0 max-w-[116px] truncate rounded px-1.5 py-0.5 text-[10px] font-semibold leading-tight"
+      style={{
+        borderWidth: 1,
+        borderStyle: isCategory ? "dashed" : "solid",
+        borderColor: "var(--mss-border)",
+        background: isCategory
+          ? "transparent"
+          : "var(--mss-surface-elevated, rgba(127,127,127,0.12))",
+        color: "var(--mss-ink)",
+      }}
+      title={text}
     >
       {text}
     </span>
@@ -292,10 +325,15 @@ export const QuestionBeatNode = React.memo(function QuestionBeatNode({
   const rowSignature = d.rows.map((r) => r.rowId).join("|");
 
   // Per-row handles + collapse change the card's handle geometry; tell React
-  // Flow to re-measure so existing edges stay anchored to their row circles.
+  // Flow to re-measure immediately and after layout settles so existing edges
+  // stay anchored to their row circles across live edits and view remounts.
   useEffect(() => {
     updateNodeInternals(nodeId);
-  }, [nodeId, rowSignature, d.collapsed, updateNodeInternals]);
+    const raf = window.requestAnimationFrame(() => {
+      updateNodeInternals(nodeId);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [nodeId, rowSignature, d.collapsed, d.exists, updateNodeInternals]);
 
   const rangeText =
     d.min === null || d.max === null
@@ -406,6 +444,7 @@ export const QuestionBeatNode = React.memo(function QuestionBeatNode({
                   ? "Expand combination rows"
                   : "Collapse combination rows"
               }
+              onPointerDown={(e) => e.stopPropagation()}
               onMouseDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
@@ -424,6 +463,7 @@ export const QuestionBeatNode = React.memo(function QuestionBeatNode({
               data-testid="mss-map-beat-open"
               aria-label={`Open question ${d.questionName} in Thought Connections`}
               title="Open in Thought Connections"
+              onPointerDown={(e) => e.stopPropagation()}
               onMouseDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
@@ -468,6 +508,12 @@ export const QuestionBeatNode = React.memo(function QuestionBeatNode({
               const openScript = () => {
                 if (canTeleport) onOpenScript(row.dialoguePath);
               };
+              const hasStructuredSlots = Boolean(
+                row.slotAKind &&
+                  row.slotALabel &&
+                  row.slotBKind &&
+                  row.slotBLabel
+              );
               return (
                 <div
                   key={row.rowId}
@@ -483,10 +529,30 @@ export const QuestionBeatNode = React.memo(function QuestionBeatNode({
                   <div className="flex min-w-0 items-center gap-1.5">
                     <span
                       data-testid="mss-map-question-row-combo"
-                      className="min-w-0 flex-1 truncate text-[11px] font-medium"
+                      className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden text-[11px] font-medium"
                       title={row.label}
                     >
-                      {row.label}
+                      {hasStructuredSlots ? (
+                        <>
+                          <ComboSlotPill
+                            kind={row.slotAKind!}
+                            label={row.slotALabel!}
+                          />
+                          <span
+                            aria-hidden
+                            className="shrink-0 text-[10px]"
+                            style={{ color: "var(--mss-ink-muted)" }}
+                          >
+                            +
+                          </span>
+                          <ComboSlotPill
+                            kind={row.slotBKind!}
+                            label={row.slotBLabel!}
+                          />
+                        </>
+                      ) : (
+                        <span className="truncate">{row.label}</span>
+                      )}
                     </span>
                     {/^T[123]$/.test(row.tier) && (
                       <span
@@ -538,6 +604,7 @@ export const QuestionBeatNode = React.memo(function QuestionBeatNode({
                           data-testid="mss-map-question-row-dialogue"
                           data-state="linked"
                           title={`Open ${row.dialoguePath} in Script view`}
+                          onPointerDown={(e) => e.stopPropagation()}
                           onMouseDown={(e) => e.stopPropagation()}
                           onClick={(e) => {
                             e.stopPropagation();

@@ -8,6 +8,7 @@ import {
   LayoutGrid,
   Map as MapIcon,
   Sparkles,
+  Tag,
   Users,
 } from "lucide-react";
 import {
@@ -89,6 +90,10 @@ export interface FolderSidebarProps {
   onCastUpdate: (id: string, patch: { token_child_id?: string | null }) => void;
   /** Dialogue lines across all scripts currently using this speaker name. */
   castUsage: (name: string) => number;
+  /** Number of registered structured tag types (`tags.foliotags`). */
+  lineTagsCount?: number;
+  /** Opens the shared workspace Tags Manager modal. */
+  onOpenTagsModal?: () => void;
   /**
    * Story maps (`.foliomap`, v3.0.0 Narrative Architecture). Empty/undefined
    * until the workspace has at least one map.
@@ -165,6 +170,8 @@ export function FolderSidebar({
   onCastDelete,
   onCastUpdate,
   castUsage,
+  lineTagsCount,
+  onOpenTagsModal,
   folioMaps,
   activeMapPath,
   onOpenMap,
@@ -727,7 +734,10 @@ export function FolderSidebar({
               {mapCreating && (
                 <MapCreateControl
                   existingNames={existingMapNames}
-                  onCreate={(name, mode) => onCreateMap?.(name, mode)}
+                  onCreate={(name, mode) => {
+                    onCreateMap?.(name, mode);
+                    if (isDrawer) onClose?.();
+                  }}
                   onCancel={cancelMapCreate}
                 />
               )}
@@ -1584,29 +1594,44 @@ export function FolderSidebar({
           </div>
         </div>
 
-        {/* Pinned 2-button footer row */}
+        {/* Pinned footer actions: Cast + Tags side-by-side above API & Schema */}
         <div
-          className="grid shrink-0 grid-cols-2 gap-2 border-t p-2"
+          className="flex shrink-0 flex-col gap-1.5 border-t p-2"
           style={{ borderColor: "var(--mss-border)" }}
         >
-          <button
-            type="button"
-            data-testid="mss-open-cast-modal"
-            onClick={() => setCastModalOpen(true)}
-            className="mss-touch-target inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg border px-2 text-xs font-semibold transition-opacity hover:opacity-80"
-            style={{
-              borderColor: "var(--mss-border)",
-              color: "var(--mss-ink)",
-            }}
-          >
-            <Users className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            Cast ({castCount})
-          </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              data-testid="mss-open-cast-modal"
+              onClick={() => setCastModalOpen(true)}
+              className="mss-touch-target inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg border px-2 text-xs font-semibold transition-opacity hover:opacity-80"
+              style={{
+                borderColor: "var(--mss-border)",
+                color: "var(--mss-ink)",
+              }}
+            >
+              <Users className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              Cast ({castCount})
+            </button>
+            <button
+              type="button"
+              data-testid="mss-open-tags-modal"
+              onClick={() => onOpenTagsModal?.()}
+              className="mss-touch-target inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg border px-2 text-xs font-semibold transition-opacity hover:opacity-80"
+              style={{
+                borderColor: "var(--mss-border)",
+                color: "var(--mss-ink)",
+              }}
+            >
+              <Tag className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              Tags ({lineTagsCount ?? 5})
+            </button>
+          </div>
           <button
             type="button"
             data-testid="mss-open-api-schema"
             onClick={() => setShowApiModal(true)}
-            className="mss-touch-target inline-flex min-h-[36px] items-center justify-center rounded-lg border px-2 text-xs font-medium transition-opacity hover:opacity-80"
+            className="mss-touch-target inline-flex min-h-[32px] w-full items-center justify-center rounded-lg border px-2 text-xs font-medium transition-opacity hover:opacity-80"
             style={{
               borderColor: "var(--mss-border)",
               color: "var(--mss-ink-muted)",

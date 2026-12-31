@@ -58,6 +58,17 @@ export function isTitleNodeId(nodeId: string): boolean {
 
 export { deriveDialogueIdentity, findExpressionTag, sectionUidForBeat };
 
+/**
+ * Only bare expression tags like `[#Smirk]` occupy the dedicated portrait
+ * expression pill (`mss-inline-expression`). Structured `[#expression:Smirk]`
+ * tags flow into `row.tags` as clickable two-part pills so both remain editable
+ * without duplicating or hiding structured metadata.
+ */
+function plainExpressionTag(tags: readonly { key: string; value: string }[]) {
+  const expr = findExpressionTag(tags);
+  return expr && expr.value.length === 0 ? expr : undefined;
+}
+
 export type CanvasNodeType =
   | "title"
   | "dialogue_line"
@@ -311,7 +322,7 @@ function beatSize(node: BeatNode): { width: number; height: number } {
       // wraps past 3 extra tags, plus clearance for the straddling bottom
       // `+ next line` pill and the right-edge quick-insert circle.
       const rows = dialogueProseRows(beatProse(node));
-      const tagCount = node.tags.filter((tag) => tag !== findExpressionTag(node.tags)).length;
+      const tagCount = node.tags.filter((tag) => tag !== plainExpressionTag(node.tags)).length;
       return {
         width: SIZE.dialogue.width + DIALOGUE_RIGHT_CLEARANCE,
         height:
@@ -403,7 +414,7 @@ function beatNodeData(beat: BeatNode): {
   const data: CanvasNodeData = { label: "", beatUid: beat.uid };
 
   if (beat.kind === "dialogue_line") {
-    const expressionTag = findExpressionTag(beat.tags);
+    const expressionTag = plainExpressionTag(beat.tags);
     const identity = deriveDialogueIdentity(beat);
     return {
       type: "dialogue_line",
@@ -503,7 +514,7 @@ function beatNodeData(beat: BeatNode): {
 
 /** One projected row of a grouped dialogue card, from a real AST beat. */
 function rowForBeat(beat: DialogueLineNode): DialogueBeatRow {
-  const expressionTag = findExpressionTag(beat.tags);
+  const expressionTag = plainExpressionTag(beat.tags);
   const identity = deriveDialogueIdentity(beat);
   return {
     uid: beat.uid,
@@ -534,7 +545,7 @@ function groupedDialogueHeight(beats: readonly DialogueLineNode[]): number {
   for (const beat of beats) {
     const proseRows = dialogueProseRows(beatProse(beat));
     const extraTags = beat.tags.filter(
-      (tag) => tag !== findExpressionTag(beat.tags)
+      (tag) => tag !== plainExpressionTag(beat.tags)
     ).length;
     rows +=
       DIALOGUE_ROW_BASE_HEIGHT +

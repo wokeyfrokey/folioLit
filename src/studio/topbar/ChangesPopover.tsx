@@ -61,6 +61,7 @@ export function ChangesPopover({
     // Metadata-only synthetic rows have no dialogue beat to teleport to.
     if (
       entry.fileId === "cast" ||
+      entry.fileId === "line-tags" ||
       entry.fileId === "thought-formulas" ||
       entry.fileId.startsWith("map:")
     ) {

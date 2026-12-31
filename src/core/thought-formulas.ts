@@ -89,12 +89,30 @@ export interface FormulaExportSettings {
   relationship_token_property?: string;
 }
 
+export interface BranchLinkEntry {
+  next_question_id: string | null;
+}
+
+export interface BranchUsageEntry {
+  dialoguePath: string;
+  totalRefs: number;
+  questionIds: string[];
+  isEntry: boolean;
+  nextQuestionId: string | null;
+}
+
 export interface ThoughtFormulasDocument {
   schema_version: 1;
   export_settings: FormulaExportSettings;
   canonical_tags: string[];
   thoughts: ThoughtItem[];
   questions: QuestionEntry[];
+  /**
+   * Keyed by normalized repo-relative `.dialogue` path. Stores the single
+   * downstream `next_question_id` (or omitted/`null` for END) so shared
+   * branches stay consistent across all combo rows and Story Map projections.
+   */
+  branch_links?: Record<string, BranchLinkEntry>;
 }
 
 export interface ExistingTresMetadata {
@@ -179,7 +197,12 @@ export interface FormulaLintDiagnostic {
     | "UNSCORED_COMBO_TOKEN"
     | "UNMAPPED_TOKEN_SPEAKER"
     | "CONVERGED_DIALOGUE_TOKEN_CONFLICT"
-    | "MISSING_DIALOGUE_ADD_TOKENS";
+    | "MISSING_DIALOGUE_ADD_TOKENS"
+    | "BROKEN_BRANCH_LINK_FILE"
+    | "BROKEN_BRANCH_NEXT_QUESTION"
+    | "CROSS_QUESTION_SHARED_BRANCH"
+    | "BRANCH_LINK_CYCLE"
+    | "UNREACHABLE_QUESTION";
   message: string;
   questionId?: string;
   rowId?: string;
@@ -523,6 +546,30 @@ export function parseThoughtFormulasWithStatus(
     }
   }
 
+  const branch_links: Record<string, BranchLinkEntry> = {};
+  if (
+    typeof obj.branch_links === "object" &&
+    obj.branch_links !== null &&
+    !Array.isArray(obj.branch_links)
+  ) {
+    for (const [rawPath, rawEntry] of Object.entries(
+      obj.branch_links as Record<string, unknown>
+    )) {
+      const normPath = normalizeRepoPath(rawPath);
+      if (!normPath) continue;
+      if (typeof rawEntry !== "object" || rawEntry === null) continue;
+      const rec = rawEntry as Record<string, unknown>;
+      const nextQ =
+        typeof rec.next_question_id === "string" &&
+        rec.next_question_id.trim() !== ""
+          ? rec.next_question_id.trim()
+          : null;
+      if (nextQ !== null) {
+        branch_links[normPath] = { next_question_id: nextQ };
+      }
+    }
+  }
+
   return {
     doc: {
       schema_version: THOUGHT_FORMULAS_SCHEMA_VERSION,
@@ -530,6 +577,7 @@ export function parseThoughtFormulasWithStatus(
       canonical_tags,
       thoughts,
       questions,
+      ...(Object.keys(branch_links).length > 0 ? { branch_links } : {}),
     },
   };
 }
@@ -544,7 +592,26 @@ export function parseThoughtFormulas(
 /** Deterministic 2-space JSON serialization with fixed key order and trailing newline. */
 export function serializeThoughtFormulas(doc: ThoughtFormulasDocument): string {
   const s = doc.export_settings;
-  const out = {
+  const normalizedBranchLinks: Record<string, BranchLinkEntry> = {};
+  if (doc.branch_links) {
+    for (const rawPath of Object.keys(doc.branch_links)) {
+      const normPath = normalizeRepoPath(rawPath);
+      const entry = doc.branch_links[rawPath];
+      const nextQ =
+        entry && typeof entry.next_question_id === "string"
+          ? entry.next_question_id.trim()
+          : "";
+      if (normPath && nextQ !== "") {
+        normalizedBranchLinks[normPath] = { next_question_id: nextQ };
+      }
+    }
+  }
+  const sortedBranchLinks: Record<string, BranchLinkEntry> = {};
+  for (const key of Object.keys(normalizedBranchLinks).sort()) {
+    sortedBranchLinks[key] = normalizedBranchLinks[key]!;
+  }
+
+  const out: Record<string, unknown> = {
     schema_version: THOUGHT_FORMULAS_SCHEMA_VERSION,
     export_settings: {
       thoughtScriptPath: s.thoughtScriptPath,
@@ -627,6 +694,9 @@ export function serializeThoughtFormulas(doc: ThoughtFormulasDocument): string {
       return entry;
     }),
   };
+  if (Object.keys(sortedBranchLinks).length > 0) {
+    out.branch_links = sortedBranchLinks;
+  }
   return `${JSON.stringify(out, null, 2)}\n`;
 }
 
@@ -950,7 +1020,7 @@ export function deleteCategoryTag(
   return { ...doc, canonical_tags, thoughts, questions };
 }
 
-/** Updates `row.dialoguePath` and re-keys `canvas.portalNodes` across all Questions. */
+/** Updates `row.dialoguePath`, re-keys `canvas.portalNodes`, and re-keys `branch_links`. */
 export function renameDialogueRefInFormulas(
   doc: ThoughtFormulasDocument,
   oldPath: string,
@@ -986,7 +1056,190 @@ export function renameDialogueRefInFormulas(
     };
   });
 
-  return anyTouched ? { ...doc, questions } : doc;
+  let branchLinks = doc.branch_links;
+  if (
+    branchLinks &&
+    Object.keys(branchLinks).some((k) => normalizeRepoPath(k) === oldNorm)
+  ) {
+    const nextLinks: Record<string, BranchLinkEntry> = {};
+    for (const [k, v] of Object.entries(branchLinks)) {
+      const kn = normalizeRepoPath(k);
+      if (!kn) continue;
+      nextLinks[kn === oldNorm ? newNorm : kn] = v;
+    }
+    branchLinks = nextLinks;
+    anyTouched = true;
+  }
+
+  if (!anyTouched) return doc;
+  return {
+    ...doc,
+    questions,
+    ...(branchLinks !== undefined ? { branch_links: branchLinks } : {}),
+  };
+}
+
+/** Sets or clears (`null`) the downstream `next_question_id` for a `.dialogue` branch. */
+export function setBranchNextQuestion(
+  doc: ThoughtFormulasDocument,
+  dialoguePath: string,
+  nextQuestionId: string | null
+): ThoughtFormulasDocument {
+  const normPath = normalizeRepoPath(dialoguePath);
+  if (!normPath) return doc;
+  const cleanNext =
+    typeof nextQuestionId === "string" && nextQuestionId.trim() !== ""
+      ? nextQuestionId.trim()
+      : null;
+
+  const prevLinks = doc.branch_links ?? {};
+  const nextLinks: Record<string, BranchLinkEntry> = {};
+  for (const [k, v] of Object.entries(prevLinks)) {
+    const kn = normalizeRepoPath(k);
+    if (!kn || kn === normPath) continue;
+    if (v?.next_question_id) {
+      nextLinks[kn] = { next_question_id: v.next_question_id };
+    }
+  }
+  if (cleanNext !== null) {
+    nextLinks[normPath] = { next_question_id: cleanNext };
+  }
+
+  if (Object.keys(nextLinks).length === 0) {
+    const rest = { ...doc };
+    delete rest.branch_links;
+    return rest;
+  }
+  return { ...doc, branch_links: nextLinks };
+}
+
+/** Computes per-`.dialogue` usage counts, owning Question IDs, and Entry status. */
+export function getBranchUsageSummary(
+  doc: ThoughtFormulasDocument
+): Record<string, BranchUsageEntry> {
+  const map = new Map<
+    string,
+    { totalRefs: number; questionIds: string[]; qSet: Set<string> }
+  >();
+  for (const q of doc.questions) {
+    for (const r of q.combinations) {
+      const norm = normalizeRepoPath(r.dialoguePath);
+      if (!norm) continue;
+      let rec = map.get(norm);
+      if (!rec) {
+        rec = { totalRefs: 0, questionIds: [], qSet: new Set() };
+        map.set(norm, rec);
+      }
+      rec.totalRefs += 1;
+      if (!rec.qSet.has(q.question_id)) {
+        rec.qSet.add(q.question_id);
+        rec.questionIds.push(q.question_id);
+      }
+    }
+  }
+
+  const branchLinks = new Map<string, string | null>();
+  for (const [rawPath, entry] of Object.entries(doc.branch_links ?? {})) {
+    const norm = normalizeRepoPath(rawPath);
+    if (!norm) continue;
+    const nextQ =
+      entry && typeof entry.next_question_id === "string"
+        ? entry.next_question_id.trim() || null
+        : null;
+    branchLinks.set(norm, nextQ);
+  }
+
+  const allPaths = new Set<string>([...map.keys(), ...branchLinks.keys()]);
+  const out: Record<string, BranchUsageEntry> = {};
+  for (const path of Array.from(allPaths).sort()) {
+    const refs = map.get(path);
+    const totalRefs = refs?.totalRefs ?? 0;
+    const nextQuestionId = branchLinks.get(path) ?? null;
+    out[path] = {
+      dialoguePath: path,
+      totalRefs,
+      questionIds: refs?.questionIds ?? [],
+      isEntry: totalRefs === 0 && nextQuestionId !== null,
+      nextQuestionId,
+    };
+  }
+  return out;
+}
+
+/** Cascades a `question_id` rename into `questions[].question_id` and `branch_links`. */
+export function renameQuestionId(
+  doc: ThoughtFormulasDocument,
+  oldQuestionId: string,
+  newQuestionId: string
+): ThoughtFormulasDocument {
+  const from = oldQuestionId.trim();
+  const to = newQuestionId.trim();
+  if (!from || !to || from === to) return doc;
+
+  let touched = false;
+  const questions = doc.questions.map((q) => {
+    if (q.question_id !== from) return q;
+    touched = true;
+    return { ...q, question_id: to };
+  });
+
+  let branchLinks = doc.branch_links;
+  if (branchLinks) {
+    let linksTouched = false;
+    const nextLinks: Record<string, BranchLinkEntry> = {};
+    for (const [rawPath, entry] of Object.entries(branchLinks)) {
+      const normPath = normalizeRepoPath(rawPath);
+      if (!normPath) continue;
+      if (entry?.next_question_id === from) {
+        linksTouched = true;
+        nextLinks[normPath] = { next_question_id: to };
+      } else if (entry) {
+        nextLinks[normPath] = entry;
+      }
+    }
+    if (linksTouched) {
+      branchLinks = nextLinks;
+      touched = true;
+    }
+  }
+
+  if (!touched) return doc;
+  return {
+    ...doc,
+    questions,
+    ...(branchLinks !== undefined ? { branch_links: branchLinks } : {}),
+  };
+}
+
+/** Returns all `.dialogue` paths in `branch_links` pointing to `questionId`. */
+export function countQuestionIncomingBranchLinks(
+  doc: ThoughtFormulasDocument | undefined,
+  questionId: string
+): string[] {
+  if (!doc?.branch_links) return [];
+  const target = questionId.trim();
+  if (!target) return [];
+  const out: string[] = [];
+  for (const [rawPath, entry] of Object.entries(doc.branch_links)) {
+    const norm = normalizeRepoPath(rawPath);
+    if (!norm) continue;
+    if (entry?.next_question_id === target) {
+      out.push(norm);
+    }
+  }
+  return out.sort();
+}
+
+/** True when `repoPath` is registered as an active Entry / Standalone branch. */
+export function isEntryDialogueBranch(
+  doc: ThoughtFormulasDocument | undefined,
+  repoPath: string
+): boolean {
+  if (!doc?.branch_links) return false;
+  const norm = normalizeRepoPath(repoPath);
+  if (!norm) return false;
+  const summary = getBranchUsageSummary(doc);
+  return Boolean(summary[norm]?.isEntry);
 }
 
 /**
@@ -1903,7 +2156,186 @@ export function lintThoughtFormulas(
     }
   }
 
-  // Orphan .dialogue scan inside orphanScanFolder
+  // --- Branch ⇄ Question Continuation Graph (`branch_links`) validations ---
+  const normalizedBranchLinks = new Map<string, string>();
+  if (doc.branch_links) {
+    for (const rawPath of Object.keys(doc.branch_links).sort()) {
+      const normPath = normalizeRepoPath(rawPath);
+      const entry = doc.branch_links[rawPath];
+      const nextQ =
+        entry && typeof entry.next_question_id === "string"
+          ? entry.next_question_id.trim()
+          : "";
+      if (normPath && nextQ !== "") {
+        normalizedBranchLinks.set(normPath, nextQ);
+      }
+    }
+  }
+
+  const questionByKey = new Map<string, QuestionEntry>();
+  for (const q of doc.questions) {
+    const k = normKey(q.question_id);
+    if (k && !questionByKey.has(k)) {
+      questionByKey.set(k, q);
+    }
+  }
+
+  // 1) BROKEN_BRANCH_LINK_FILE & 2) BROKEN_BRANCH_NEXT_QUESTION
+  const activeEntryRoots: string[] = [];
+  const activeEntryDialoguePaths = new Set<string>();
+  for (const [normPath, nextQ] of normalizedBranchLinks.entries()) {
+    if (!normalizedWorkspace.has(normPath)) {
+      diagnostics.push({
+        severity: "warning",
+        code: "BROKEN_BRANCH_LINK_FILE",
+        message: `Branch continuation link references missing .dialogue file "${normPath}".`,
+        dialoguePath: normPath,
+      });
+    }
+    const targetQ = questionByKey.get(normKey(nextQ));
+    if (!targetQ) {
+      diagnostics.push({
+        severity: "error",
+        code: "BROKEN_BRANCH_NEXT_QUESTION",
+        message: `Branch "${normPath}" points to missing question "${nextQ}". Reassign or clear to END.`,
+        dialoguePath: normPath,
+      });
+    }
+    if (!referencedDialoguePaths.has(normPath)) {
+      activeEntryDialoguePaths.add(normPath);
+      if (targetQ) {
+        activeEntryRoots.push(targetQ.question_id);
+      }
+    }
+  }
+
+  // 3) CROSS_QUESTION_SHARED_BRANCH: 2+ different Questions pointing to same .dialogue
+  const branchOwners = new Map<
+    string,
+    { questionIds: string[]; questionNames: string[] }
+  >();
+  for (const q of doc.questions) {
+    const seenOnQ = new Set<string>();
+    for (const row of q.combinations) {
+      const dPath = normalizeRepoPath(row.dialoguePath);
+      if (!dPath || seenOnQ.has(dPath)) continue;
+      seenOnQ.add(dPath);
+      let rec = branchOwners.get(dPath);
+      if (!rec) {
+        rec = { questionIds: [], questionNames: [] };
+        branchOwners.set(dPath, rec);
+      }
+      rec.questionIds.push(q.question_id);
+      rec.questionNames.push(q.question_name || q.question_id);
+    }
+  }
+  for (const dPath of Array.from(branchOwners.keys()).sort()) {
+    const rec = branchOwners.get(dPath)!;
+    if (rec.questionIds.length > 1) {
+      diagnostics.push({
+        severity: "warning",
+        code: "CROSS_QUESTION_SHARED_BRANCH",
+        message: `Branch "${dPath}" is shared across ${rec.questionIds.length} questions (${rec.questionNames.join(", ")}). A .dialogue file has one Next Question destination and one add_tokens() script.`,
+        questionId: rec.questionIds[0]!,
+        dialoguePath: dPath,
+      });
+    }
+  }
+
+  // Build Question -> (dialoguePath) -> Question adjacency for cycle & reachability
+  const adj = new Map<string, Array<{ dialoguePath: string; targetId: string }>>();
+  for (const q of doc.questions) {
+    const edges: Array<{ dialoguePath: string; targetId: string }> = [];
+    for (const row of q.combinations) {
+      const dPath = normalizeRepoPath(row.dialoguePath);
+      if (!dPath) continue;
+      const nextQ = normalizedBranchLinks.get(dPath);
+      if (!nextQ) continue;
+      const targetQ = questionByKey.get(normKey(nextQ));
+      if (!targetQ) continue;
+      edges.push({ dialoguePath: dPath, targetId: targetQ.question_id });
+    }
+    adj.set(q.question_id, edges);
+  }
+
+  // 4) BRANCH_LINK_CYCLE (3-color DFS)
+  const color = new Map<string, 0 | 1 | 2>();
+  const stackNodes: string[] = [];
+  const stackEdges: string[] = [];
+  const reportedCycles = new Set<string>();
+
+  const dfsCycle = (u: string): void => {
+    color.set(u, 1);
+    stackNodes.push(u);
+    for (const edge of adj.get(u) ?? []) {
+      const v = edge.targetId;
+      const c = color.get(v) ?? 0;
+      if (c === 1) {
+        const startIdx = stackNodes.indexOf(v);
+        if (startIdx >= 0) {
+          const cycleNodes = stackNodes.slice(startIdx);
+          const cycleEdges = [...stackEdges.slice(startIdx), edge.dialoguePath];
+          const sig = [...cycleNodes].sort().join("|") + "::" + [...cycleEdges].sort().join("|");
+          if (!reportedCycles.has(sig)) {
+            reportedCycles.add(sig);
+            const parts: string[] = [];
+            for (let i = 0; i < cycleNodes.length; i++) {
+              parts.push(cycleNodes[i]!);
+              parts.push(cycleEdges[i]!);
+            }
+            parts.push(v);
+            diagnostics.push({
+              severity: "warning",
+              code: "BRANCH_LINK_CYCLE",
+              message: `Continuation cycle detected: ${parts.join(" → ")}.`,
+              questionId: v,
+              dialoguePath: cycleEdges[0],
+            });
+          }
+        }
+      } else if (c === 0) {
+        stackEdges.push(edge.dialoguePath);
+        dfsCycle(v);
+        stackEdges.pop();
+      }
+    }
+    stackNodes.pop();
+    color.set(u, 2);
+  };
+
+  for (const q of doc.questions) {
+    if ((color.get(q.question_id) ?? 0) === 0) {
+      dfsCycle(q.question_id);
+    }
+  }
+
+  // 5) UNREACHABLE_QUESTION (only when at least one valid Entry root branch exists)
+  if (activeEntryRoots.length > 0) {
+    const reachable = new Set<string>();
+    const queue = [...activeEntryRoots];
+    for (const r of queue) reachable.add(r);
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const edge of adj.get(cur) ?? []) {
+        if (!reachable.has(edge.targetId)) {
+          reachable.add(edge.targetId);
+          queue.push(edge.targetId);
+        }
+      }
+    }
+    for (const q of doc.questions) {
+      if (!reachable.has(q.question_id)) {
+        diagnostics.push({
+          severity: "warning",
+          code: "UNREACHABLE_QUESTION",
+          message: `Question "${q.question_name || q.question_id}" is not reachable from any Entry branch.`,
+          questionId: q.question_id,
+        });
+      }
+    }
+  }
+
+  // Orphan .dialogue scan inside orphanScanFolder (Entry branches are valid roots)
   const orphanDir = normalizeRepoPath(doc.export_settings.orphanScanFolder);
   if (orphanDir) {
     const prefix = `${orphanDir.toLowerCase()}/`;
@@ -1912,7 +2344,8 @@ export function lintThoughtFormulas(
       if (
         p.toLowerCase().endsWith(".dialogue") &&
         p.toLowerCase().startsWith(prefix) &&
-        !referencedDialoguePaths.has(p)
+        !referencedDialoguePaths.has(p) &&
+        !activeEntryDialoguePaths.has(p)
       ) {
         diagnostics.push({
           severity: "warning",

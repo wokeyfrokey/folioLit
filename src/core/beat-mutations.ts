@@ -2092,6 +2092,7 @@ export function addBeatTag(
   value = ""
 ): ScriptFileAST {
   const tagKey = key.replace(/^[#\[\]:]+|[#\[\]]+$/g, "").trim();
+  const tagValue = value.trim();
   if (tagKey.length === 0) {
     return file;
   }
@@ -2101,14 +2102,20 @@ export function addBeatTag(
       if (node.kind !== "dialogue_line") {
         return node;
       }
-      if (node.tags.some((tag) => tag.key === tagKey)) {
+      if (
+        node.tags.some(
+          (tag) =>
+            tag.key.toLowerCase() === tagKey.toLowerCase() &&
+            tag.value.toLowerCase() === tagValue.toLowerCase()
+        )
+      ) {
         return node;
       }
       changed = true;
       const base = resolveIdentity(node);
       return {
         ...base,
-        tags: [...base.tags, { key: tagKey, value: value.trim(), raw: "" }],
+        tags: [...base.tags, { key: tagKey, value: tagValue, raw: "" }],
         span: markSpanDirty(base.span),
       };
     })
@@ -2116,25 +2123,93 @@ export function addBeatTag(
   return changed ? commitCoreMutation(file, sections) : file;
 }
 
-/** Drops one tag from a dialogue line by key. */
+/**
+ * Drops one tag from a dialogue line. When `value` is provided, only the exact
+ * `(key, value)` pair (case-insensitive) is removed so sibling tags of the same
+ * type survive; omitting `value` preserves legacy delete-by-key behavior.
+ */
 export function removeBeatTag(
   file: ScriptFileAST,
   beatUid: string,
-  key: string
+  key: string,
+  value?: string
 ): ScriptFileAST {
+  const wantedKey = key.trim().toLowerCase();
+  const wantedVal = value !== undefined ? value.trim().toLowerCase() : null;
   let changed = false;
   const sections = mapAllSections(file, (section) =>
     mapBeatTree(section, beatUid, (node) => {
       if (node.kind !== "dialogue_line") {
         return node;
       }
-      const kept = node.tags.filter((tag) => tag.key !== key);
+      const kept = node.tags.filter((tag) =>
+        wantedVal === null
+          ? tag.key !== key
+          : !(
+              tag.key.trim().toLowerCase() === wantedKey &&
+              tag.value.trim().toLowerCase() === wantedVal
+            )
+      );
       if (kept.length === node.tags.length) {
         return node;
       }
       changed = true;
       const base = resolveIdentity(node);
       return { ...base, tags: kept, span: markSpanDirty(base.span) };
+    })
+  );
+  return changed ? commitCoreMutation(file, sections) : file;
+}
+
+/** Replaces an existing `(oldKey, oldValue)` tag on a dialogue line in place. */
+export function updateBeatTag(
+  file: ScriptFileAST,
+  beatUid: string,
+  oldKey: string,
+  oldValue: string,
+  newKey: string,
+  newValue: string
+): ScriptFileAST {
+  const fromKey = oldKey.trim().toLowerCase();
+  const fromVal = oldValue.trim().toLowerCase();
+  const nextKey = newKey.replace(/^[#\[\]:]+|[#\[\]]+$/g, "").trim();
+  const nextVal = newValue.trim();
+  if (nextKey.length === 0) {
+    return file;
+  }
+  let changed = false;
+  const sections = mapAllSections(file, (section) =>
+    mapBeatTree(section, beatUid, (node) => {
+      if (node.kind !== "dialogue_line") {
+        return node;
+      }
+      const idx = node.tags.findIndex(
+        (tag) =>
+          tag.key.trim().toLowerCase() === fromKey &&
+          tag.value.trim().toLowerCase() === fromVal
+      );
+      if (idx < 0) {
+        return node;
+      }
+      const current = node.tags[idx]!;
+      if (current.key === nextKey && current.value === nextVal) {
+        return node;
+      }
+      const dupIndex = node.tags.findIndex(
+        (tag, i) =>
+          i !== idx &&
+          tag.key.trim().toLowerCase() === nextKey.toLowerCase() &&
+          tag.value.trim().toLowerCase() === nextVal.toLowerCase()
+      );
+      changed = true;
+      const base = resolveIdentity(node);
+      const tags =
+        dupIndex >= 0
+          ? base.tags.filter((_, i) => i !== idx)
+          : base.tags.map((tag, i) =>
+              i === idx ? { key: nextKey, value: nextVal, raw: "" } : tag
+            );
+      return { ...base, tags, span: markSpanDirty(base.span) };
     })
   );
   return changed ? commitCoreMutation(file, sections) : file;
