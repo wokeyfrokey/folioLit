@@ -22,6 +22,9 @@ export interface FolioMapActions {
   onOpenQuestion: (questionId: string) => void;
   /** Week Flow: collapse/expand a `questionBeat`'s combo outcome cards. */
   onToggleBeatCollapse: (nodeId: string) => void;
+  /** Week Flow (read-only): teleport to Thought Connections focused on the
+   *  `.dialogue` path's Next Question (`branch_links`) picker. */
+  onOpenBranchLink: (dialoguePath: string) => void;
   /** True while the dedicated Cut Connection tool is active. */
   isCutMode: boolean;
 }
@@ -34,6 +37,7 @@ const NOOP: FolioMapActions = {
   onEditEdgeLabel: () => {},
   onOpenQuestion: () => {},
   onToggleBeatCollapse: () => {},
+  onOpenBranchLink: () => {},
   isCutMode: false,
 };
 

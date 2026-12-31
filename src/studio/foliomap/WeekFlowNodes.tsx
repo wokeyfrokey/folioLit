@@ -50,6 +50,10 @@ export interface QuestionBeatRowData {
   replySummary: string;
   /** True when a dialogue path is assigned but no live `.dialogue` file exists. */
   dialogueMissing: boolean;
+  /** Read-only `branch_links` projection (week_flow only): next Question name,
+   *  `"END"` when unlinked, or `"missing"` for a deleted target Question. */
+  nextQuestionState?: "linked" | "end" | "missing";
+  nextQuestionLabel?: string;
 }
 
 export interface QuestionBeatNodeData extends Record<string, unknown> {
@@ -317,8 +321,13 @@ export const QuestionBeatNode = React.memo(function QuestionBeatNode({
   data,
   selected,
 }: NodeProps) {
-  const { onOpenQuestion, onOpenScript, onToggleBeatCollapse, isCutMode } =
-    useFolioMapActions();
+  const {
+    onOpenQuestion,
+    onOpenScript,
+    onToggleBeatCollapse,
+    onOpenBranchLink,
+    isCutMode,
+  } = useFolioMapActions();
   const d = data as unknown as QuestionBeatNodeData;
   const nodeId = d.nodeId || id;
   const updateNodeInternals = useUpdateNodeInternals();
@@ -639,6 +648,56 @@ export const QuestionBeatNode = React.memo(function QuestionBeatNode({
                       >
                         Unassigned
                       </span>
+                    )}
+                    {hasPath && row.nextQuestionState && (
+                      <button
+                        type="button"
+                        data-testid="mss-map-question-row-next"
+                        data-next-state={row.nextQuestionState}
+                        title={
+                          row.nextQuestionState === "linked"
+                            ? `Next question: ${row.nextQuestionLabel} — edit in Thought Connections`
+                            : row.nextQuestionState === "missing"
+                              ? "Next Question points to a deleted question — fix in Thought Connections"
+                              : "No next question (END) — set in Thought Connections"
+                        }
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (!isCutMode) onOpenBranchLink(row.dialoguePath);
+                        }}
+                        className="nodrag nopan inline-flex shrink-0 items-center gap-0.5 rounded border px-1.5 py-0.5 text-[9px] font-semibold"
+                        style={
+                          row.nextQuestionState === "missing"
+                            ? {
+                                borderColor: "#e11d48",
+                                background: "var(--mss-pill-neg-bg, #fff1f2)",
+                                color: "var(--mss-pill-neg-ink, #be123c)",
+                              }
+                            : row.nextQuestionState === "linked"
+                              ? {
+                                  borderColor: "#059669",
+                                  background:
+                                    "color-mix(in srgb, #059669 12%, transparent)",
+                                  color: "#059669",
+                                }
+                              : {
+                                  borderColor: "var(--mss-border)",
+                                  borderStyle: "dashed",
+                                  color: "var(--mss-ink-muted)",
+                                }
+                        }
+                      >
+                        <span className="max-w-[92px] truncate">
+                          →{" "}
+                          {row.nextQuestionState === "linked"
+                            ? row.nextQuestionLabel
+                            : row.nextQuestionState === "missing"
+                              ? "missing"
+                              : "END"}
+                        </span>
+                      </button>
                     )}
                   </div>
                   <MapSocketHandle

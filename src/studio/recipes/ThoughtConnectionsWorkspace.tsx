@@ -61,6 +61,8 @@ import {
   renameCategoryTag,
   renameThoughtId,
   reorderWithinTier,
+  getBranchUsageSummary,
+  setBranchNextQuestion,
   suggestBranchFilenameForRow,
   type DerivedTier,
   type ExistingTresMetadata,
@@ -108,6 +110,7 @@ import {
   computeFormulaSugiyamaLayout,
 } from "./formula-layout-adapter";
 import { DialogueBranchPickerSheet } from "./DialogueBranchPickerSheet";
+import { EntryBranchesPanel } from "./EntryBranchesPanel";
 import { ThoughtBenchmarkSimulator } from "./ThoughtBenchmarkSimulator";
 import { ThoughtCatalogPanel } from "./ThoughtCatalogPanel";
 import { ThoughtMobileStackView } from "./ThoughtMobileStackView";
@@ -454,7 +457,22 @@ export interface ThoughtConnectionsWorkspaceProps {
   externalTresRequest?: number;
   /** Opens the Words & Categories bank (e.g. from the Sidebar Tag Bank). */
   openWordsRequest?: number;
+  /** Teleport focus: highlight a `.dialogue` branch's Next Question picker. */
+  branchLinkFocus?: { dialoguePath: string; nonce: number } | null;
 }
+
+/** Same repo-relative `.dialogue` key normalization used by `branch_links`. */
+function normalizeBranchPath(path: string): string {
+  return path
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/\/+/g, "/")
+    .replace(/^\/+/, "")
+    .replace(/^(\.\/)+/, "")
+    .replace(/\/+$/, "");
+}
+
+const EMPTY_BRANCH_LINKS: Readonly<Record<string, never>> = Object.freeze({});
 
 export function ThoughtConnectionsWorkspace(
   props: ThoughtConnectionsWorkspaceProps
@@ -492,6 +510,7 @@ function ThoughtConnectionsWorkspaceInner({
   canRedo,
   externalTresRequest,
   openWordsRequest,
+  branchLinkFocus,
 }: ThoughtConnectionsWorkspaceProps) {
   const { isMobile, isTablet, isDesktop, isTouchDevice } = useViewportMode();
   const isCompact = isMobile || isTablet;
@@ -749,6 +768,12 @@ function ThoughtConnectionsWorkspaceInner({
   const [highlight, setHighlight] = useState<CatalogHighlight | null>(null);
   const [spotlightRowId, setSpotlightRowId] = useState<string | null>(null);
   const [spotlightBranchPath, setSpotlightBranchPath] = useState<string | null>(null);
+  // Teleport/highlight focus for a `.dialogue` path's Next Question picker
+  // (combo rows + Entry branches panel share this transient ring).
+  const [spotlightBranchLinkPath, setSpotlightBranchLinkPath] = useState<
+    string | null
+  >(null);
+  const [entryPanelOpen, setEntryPanelOpen] = useState(false);
   const [sidebarDragActive, setSidebarDragActive] = useState(false);
   const [canvasDropHint, setCanvasDropHint] = useState<string | null>(null);
 
@@ -837,6 +862,7 @@ function ThoughtConnectionsWorkspaceInner({
     setSelectedEdgeIds([]);
     setSpotlightRowId(null);
     setSpotlightBranchPath(null);
+    setSpotlightBranchLinkPath(null);
     const pendingId = pendingFocusNodeIdRef.current;
     if (!pendingId || !activeQuestion) return;
     pendingFocusNodeIdRef.current = null;
@@ -1299,9 +1325,67 @@ function ThoughtConnectionsWorkspaceInner({
     []
   );
 
+  // Cross-view teleport (Story Map → Thought Connections): jump to the owning
+  // Question, ring its row's Next Question picker, and auto-open the Entry
+  // panel when the path is a standalone entry branch instead.
+  useEffect(() => {
+    if (!branchLinkFocus) return;
+    const norm = normalizeBranchPath(branchLinkFocus.dialoguePath);
+    if (!norm) return;
+    const current = docRef.current;
+    const owner = current.questions.find((q) =>
+      q.combinations.some((r) => normalizeBranchPath(r.dialoguePath) === norm)
+    );
+    if (owner && owner.question_id !== activeQRef.current?.question_id) {
+      onActiveQuestionIdChange?.(owner.question_id);
+    }
+    if (!owner && current.branch_links?.[norm]?.next_question_id) {
+      setEntryPanelOpen(true);
+    }
+    setSpotlightBranchLinkPath(norm);
+    const timer = window.setTimeout(
+      () => setSpotlightBranchLinkPath(null),
+      2600
+    );
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [branchLinkFocus?.nonce]);
+
   const existingQuestionIds = useMemo(
     () => new Set(doc.questions.map((q) => q.question_id.toLowerCase())),
     [doc.questions]
+  );
+
+  // Branch ⇄ Question continuation graph (`branch_links`, document-wide).
+  // Stable empty-object identity keeps the actions memo from thrashing when
+  // legacy documents have no `branch_links` key at all.
+  const branchLinks = doc.branch_links ?? EMPTY_BRANCH_LINKS;
+  const branchUsage = useMemo(() => getBranchUsageSummary(doc), [doc]);
+  const questionOptions = useMemo(
+    () =>
+      doc.questions.map((q) => ({
+        question_id: q.question_id,
+        question_name: q.question_name,
+      })),
+    [doc.questions]
+  );
+
+  const handleSetBranchNextQuestion = useCallback(
+    (dialoguePath: string, nextQuestionId: string | null) => {
+      onChange(setBranchNextQuestion(docRef.current, dialoguePath, nextQuestionId), {
+        coalesceKey: `branch-next:${normalizeBranchPath(dialoguePath)}`,
+      });
+    },
+    [onChange]
+  );
+
+  const handleSelectQuestionFromBranch = useCallback(
+    (questionId: string) => {
+      if (questionId && questionId !== activeQRef.current?.question_id) {
+        onActiveQuestionIdChange?.(questionId);
+      }
+    },
+    [onActiveQuestionIdChange]
   );
 
   const actions = useMemo<FormulaActions>(
@@ -1309,11 +1393,15 @@ function ThoughtConnectionsWorkspaceInner({
       thoughts: doc.thoughts,
       canonicalTags: doc.canonical_tags,
       castSpeakers: castSpeakers ?? [],
+      questions: questionOptions,
+      branchLinks,
+      branchUsage,
       existingQuestionIds,
       knownDialoguePaths,
       highlight,
       spotlightRowId,
       spotlightBranchPath,
+      spotlightBranchLinkPath,
       lintByRowId,
       lintByQuestionId,
       isCutMode: toolMode === "cut",
@@ -1326,6 +1414,8 @@ function ThoughtConnectionsWorkspaceInner({
       onAssignMixDialogue,
       onClearMixDialogue,
       onOpenBranchPicker,
+      onSetBranchNextQuestion: handleSetBranchNextQuestion,
+      onSelectQuestion: handleSelectQuestionFromBranch,
       onCutReplyEdge: onClearMixDialogue,
       onUpdateNoteText,
       onOpenScript,
@@ -1334,11 +1424,15 @@ function ThoughtConnectionsWorkspaceInner({
       doc.thoughts,
       doc.canonical_tags,
       castSpeakers,
+      questionOptions,
+      branchLinks,
+      branchUsage,
       existingQuestionIds,
       knownDialoguePaths,
       highlight,
       spotlightRowId,
       spotlightBranchPath,
+      spotlightBranchLinkPath,
       lintByRowId,
       lintByQuestionId,
       toolMode,
@@ -1351,6 +1445,8 @@ function ThoughtConnectionsWorkspaceInner({
       onAssignMixDialogue,
       onClearMixDialogue,
       onOpenBranchPicker,
+      handleSetBranchNextQuestion,
+      handleSelectQuestionFromBranch,
       onUpdateNoteText,
       onOpenScript,
     ]
@@ -2160,6 +2256,22 @@ function ThoughtConnectionsWorkspaceInner({
     toolMode === "cut" ? "mss-map-cut-mode" : ""
   }`.trim();
 
+  // Entry / Standalone Branches strip (branch_links authoring; collapses).
+  const entryPanel = (
+    <EntryBranchesPanel
+      questions={questionOptions}
+      knownDialoguePaths={knownDialoguePaths}
+      branchLinks={branchLinks}
+      branchUsage={branchUsage}
+      spotlightBranchLinkPath={spotlightBranchLinkPath}
+      open={entryPanelOpen}
+      onToggleOpen={() => setEntryPanelOpen((o) => !o)}
+      onSetBranchNextQuestion={handleSetBranchNextQuestion}
+      onOpenScript={onOpenScript}
+      onSelectQuestion={handleSelectQuestionFromBranch}
+    />
+  );
+
   return (
     <div
       data-testid="mss-formula-workspace"
@@ -2197,6 +2309,8 @@ function ThoughtConnectionsWorkspaceInner({
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Center pane: Vertical Recipe Stack on mobile default, 3-column canvas otherwise */}
         {isMobile && mobileView === "stack" && activeQuestion ? (
+          <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          {entryPanel}
           <ThoughtMobileStackView
             question={activeQuestion}
             thoughts={doc.thoughts}
@@ -2221,11 +2335,19 @@ function ThoughtConnectionsWorkspaceInner({
             onOpenBranchPicker={onOpenBranchPicker}
             onClearMixDialogue={onClearMixDialogue}
             onOpenScript={onOpenScript}
+            branchLinks={branchLinks}
+            branchUsage={branchUsage}
+            branchQuestions={questionOptions}
+            onSetBranchNextQuestion={handleSetBranchNextQuestion}
+            onSelectQuestion={handleSelectQuestionFromBranch}
           />
+          </div>
         ) : (
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {entryPanel}
         <div
           ref={wrapperRef}
-          className={`relative min-w-0 flex-1 overflow-hidden ${wrapperModeClass}`}
+          className={`relative min-h-0 flex-1 overflow-hidden ${wrapperModeClass}`}
           onDragOver={handleCanvasDragOver}
           onDrop={handleCanvasDrop}
         >
@@ -2551,6 +2673,7 @@ function ThoughtConnectionsWorkspaceInner({
               {canvasDropHint}
             </div>
           )}
+        </div>
         </div>
         )}
 

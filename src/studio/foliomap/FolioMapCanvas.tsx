@@ -255,12 +255,46 @@ function hiddenComboNodeIds(doc: FolioMapDocument): Set<string> {
   return hidden;
 }
 
+/** React Flow id prefix marking render-only `branch_links` projection edges. */
+const PROJECTED_EDGE_PREFIX = "projected-branch:";
+
+interface BranchLinkView {
+  links: Readonly<Record<string, { next_question_id: string | null }>>;
+  nameById: ReadonlyMap<string, string>;
+}
+
+/** Same repo-relative key normalization used by `branch_links`. */
+function normalizeBranchKey(path: string): string {
+  return path
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/\/+/g, "/")
+    .replace(/^\/+/, "")
+    .replace(/^(\.\/)+/, "")
+    .replace(/\/+$/, "");
+}
+
+/** Read-only continuation state of a `.dialogue` path in `branch_links`. */
+function resolveBranchNext(
+  branchView: BranchLinkView,
+  dialoguePath: string
+): { state: "linked" | "end" | "missing"; label: string } {
+  const next =
+    branchView.links[normalizeBranchKey(dialoguePath)]?.next_question_id ?? null;
+  if (!next) return { state: "end", label: "" };
+  const name = branchView.nameById.get(next);
+  return name
+    ? { state: "linked", label: name }
+    : { state: "missing", label: next };
+}
+
 function docToNodes(
   doc: FolioMapDocument,
   missing: ReadonlySet<string>,
   selectedIds: ReadonlySet<string>,
   derived: WeekFlowDerived,
-  knownFiles?: ReadonlySet<string>
+  knownFiles?: ReadonlySet<string>,
+  branchView?: BranchLinkView | null
 ): Node[] {
   const hiddenIds = hiddenComboNodeIds(doc);
   const knownPaths = new Set(
@@ -278,9 +312,21 @@ function docToNodes(
     }
     if (n.type === "dialogueFile" || n.type === "dialogueFolder") {
       const ref = n.data as { label: string; path: string };
+      const next =
+        branchView && n.type === "dialogueFile"
+          ? resolveBranchNext(branchView, ref.path)
+          : null;
       return {
         ...base,
-        data: { label: ref.label, path: ref.path, missing: missing.has(n.id) },
+        data: {
+          label: ref.label,
+          path: ref.path,
+          missing: missing.has(n.id),
+          branchNext:
+            next && next.state !== "end"
+              ? { label: next.label, state: next.state }
+              : null,
+        },
       };
     }
     if (n.type === "milestone") {
@@ -323,6 +369,17 @@ function docToNodes(
         replySummary: row.replySummary,
         dialogueMissing:
           row.dialoguePath !== "" && !knownPaths.has(row.dialoguePath),
+        ...(branchView && row.dialoguePath
+          ? (() => {
+              const next = resolveBranchNext(branchView, row.dialoguePath);
+              return {
+                nextQuestionState: next.state,
+                ...(next.state === "linked" || next.state === "missing"
+                  ? { nextQuestionLabel: next.label }
+                  : {}),
+              };
+            })()
+          : {}),
       }));
       const data: QuestionBeatNodeData = {
         nodeId: n.id,
@@ -368,7 +425,8 @@ function docToNodes(
 function docToEdges(
   doc: FolioMapDocument,
   selectedIds: ReadonlySet<string>,
-  formulas?: ThoughtFormulasDocument | null
+  formulas?: ThoughtFormulasDocument | null,
+  branchView?: BranchLinkView | null
 ): Edge[] {
   // Render-time narrowing only: dangling `row:<deletedCombination>` wires are
   // ignored, collapsed question cards temporarily project row wires onto their
@@ -388,7 +446,7 @@ function docToEdges(
       )
       .map((n) => n.id)
   );
-  return renderDoc.edges.map((e) => {
+  const edges: Edge[] = renderDoc.edges.map((e) => {
     const loopBack =
       e.isLoopBack === true || e.role === "loop_back" || hubIds.has(e.source);
     const sourceNode = nodeById.get(e.source);
@@ -429,6 +487,64 @@ function docToEdges(
       },
     };
   });
+
+  // Read-only Thought Connections continuation projection: dashed portal →
+  // beat edges sourced from `branch_links`. Render-only (never persisted),
+  // non-selectable, cut-immune; skipped when a manual edge already connects
+  // the same pair so writers' wires are never shadowed.
+  if (branchView) {
+    const beatByQuestion = new Map<string, string>();
+    const portals: { id: string; path: string }[] = [];
+    for (const n of renderDoc.nodes) {
+      if (n.type === "questionBeat") {
+        beatByQuestion.set(
+          (n.data as FolioMapQuestionBeatData).questionId,
+          n.id
+        );
+      } else if (n.type === "dialogueFile") {
+        portals.push({
+          id: n.id,
+          path: normalizeBranchKey((n.data as { path: string }).path),
+        });
+      }
+    }
+    const connected = new Set(
+      renderDoc.edges.map((e) => `${e.source}->${e.target}`)
+    );
+    for (const portal of portals) {
+      const next = branchView.links[portal.path]?.next_question_id ?? null;
+      if (!next) continue;
+      const beatId = beatByQuestion.get(next);
+      if (!beatId) continue;
+      if (
+        connected.has(`${portal.id}->${beatId}`) ||
+        connected.has(`${beatId}->${portal.id}`)
+      ) {
+        continue;
+      }
+      const name = branchView.nameById.get(next);
+      const label = `→ ${name ?? "missing"}`;
+      edges.push({
+        id: `${PROJECTED_EDGE_PREFIX}${portal.path}->${beatId}`,
+        type: "mapEdge",
+        source: portal.id,
+        target: beatId,
+        sourceHandle: "right",
+        targetHandle: "in",
+        label,
+        selectable: false,
+        focusable: false,
+        animated: false,
+        data: {
+          parallelOffset: 0,
+          edgeLabel: label,
+          projectedFromFormula: true,
+          branchPath: portal.path,
+        },
+      });
+    }
+  }
+  return edges;
 }
 
 function sampleEdgePolyline(
@@ -468,6 +584,9 @@ export interface FolioMapCanvasProps {
   castEntries?: readonly WeekFlowCastEntry[];
   /** Teleport from a Week Flow question beat into Thought Connections. */
   onOpenQuestion?: (questionId: string) => void;
+  /** Read-only `branch_links` teleport: focus that `.dialogue` path's Next
+   *  Question picker in Thought Connections. */
+  onOpenBranchLink?: (dialoguePath: string) => void;
   onChange: (next: FolioMapDocument) => void;
   onOpenScript: (repoPath: string) => void;
   onFocusFolder: (repoPath: string) => void;
@@ -495,6 +614,7 @@ function FolioMapCanvasInner({
   formulas,
   castEntries,
   onOpenQuestion,
+  onOpenBranchLink,
   onChange,
   onOpenScript,
   onFocusFolder,
@@ -582,11 +702,29 @@ function FolioMapCanvasInner({
     [mode, doc, formulas, castEntries]
   );
 
+  // Week Flow only: read-only `branch_links` projection source for row
+  // badges, portal pills, and dashed continuation edges.
+  const branchView = useMemo<BranchLinkView | null>(() => {
+    if (mode !== "week_flow" || !formulas?.branch_links) return null;
+    const nameById = new Map<string, string>();
+    for (const q of formulas.questions) {
+      nameById.set(q.question_id, q.question_name || q.question_id);
+    }
+    return { links: formulas.branch_links, nameById };
+  }, [mode, formulas]);
+
   const [nodes, setNodes, onNodesChange] = useNodesState(
-    docToNodes(doc, missingIds, selectedNodeIdsRef.current, weekFlow, knownFiles)
+    docToNodes(
+      doc,
+      missingIds,
+      selectedNodeIdsRef.current,
+      weekFlow,
+      knownFiles,
+      branchView
+    )
   );
   const [edges, setEdges, onEdgesChange] = useEdgesState(
-    docToEdges(doc, selectedEdgeIdsRef.current, formulas)
+    docToEdges(doc, selectedEdgeIdsRef.current, formulas, branchView)
   );
 
   // Selection-loop immunity: sync selection refs + React state in the SAME
@@ -702,10 +840,12 @@ function FolioMapCanvasInner({
       sameIdListSet(prev, nextEdgeSel) ? prev : nextEdgeList
     );
 
-    setNodes(docToNodes(doc, missingIds, nextNodeSel, weekFlow, knownFiles));
-    setEdges(docToEdges(doc, nextEdgeSel, formulas));
+    setNodes(
+      docToNodes(doc, missingIds, nextNodeSel, weekFlow, knownFiles, branchView)
+    );
+    setEdges(docToEdges(doc, nextEdgeSel, formulas, branchView));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc, missingIds, mapPath, weekFlow, knownFiles, formulas]);
+  }, [doc, missingIds, mapPath, weekFlow, knownFiles, formulas, branchView]);
 
   const handleSelectionChange = useCallback(
     ({ nodes: selNodes, edges: selEdges }: OnSelectionChangeParams) => {
@@ -865,6 +1005,9 @@ function FolioMapCanvasInner({
 
   const onCutEdge = useCallback(
     (edgeId: string) => {
+      // Render-only `branch_links` projections are cut-immune (source of
+      // truth stays in Thought Connections; `.foliomap` never persists them).
+      if (edgeId.startsWith(PROJECTED_EDGE_PREFIX)) return;
       commit((d) => cutFolioMapEdges(d, [edgeId]));
     },
     [commit]
@@ -880,7 +1023,10 @@ function FolioMapCanvasInner({
 
   const onEdgesDelete = useCallback(
     (deleted: Edge[]) => {
-      const ids = deleted.map((e) => e.id);
+      const ids = deleted
+        .map((e) => e.id)
+        .filter((id) => !id.startsWith(PROJECTED_EDGE_PREFIX));
+      if (ids.length === 0) return;
       commit((d) => cutFolioMapEdges(d, ids));
     },
     [commit]
@@ -1387,6 +1533,8 @@ function FolioMapCanvasInner({
         .querySelectorAll<SVGPathElement>("path.mss-map-edge-path[data-edge-id]")
         .forEach((pathEl) => {
           const edgeId = pathEl.getAttribute("data-edge-id");
+          // Dashed `branch_links` projections are render-only: slice-immune.
+          if (!edgeId || pathEl.hasAttribute("data-projected-edge")) return;
           if (edgeId) pathByEdgeId.set(edgeId, pathEl);
         });
 
@@ -1631,6 +1779,8 @@ function FolioMapCanvasInner({
       onCutEdge,
       onEditEdgeLabel,
       onOpenQuestion: (questionId: string) => onOpenQuestion?.(questionId),
+      onOpenBranchLink: (dialoguePath: string) =>
+        onOpenBranchLink?.(dialoguePath),
       onToggleBeatCollapse,
       isCutMode: toolMode === "cut",
     }),
@@ -1641,6 +1791,7 @@ function FolioMapCanvasInner({
       onCutEdge,
       onEditEdgeLabel,
       onOpenQuestion,
+      onOpenBranchLink,
       onToggleBeatCollapse,
       toolMode,
     ]
@@ -1715,11 +1866,29 @@ function FolioMapCanvasInner({
             pageViewportCache.setViewport(`map:${mapPath}`, getViewport());
           }}
           onEdgeClick={(_, edge) => {
+            const ed = (edge.data ?? {}) as {
+              projectedFromFormula?: boolean;
+              branchPath?: string;
+            };
+            if (ed.projectedFromFormula) {
+              if (!justSlicedRef.current && ed.branchPath) {
+                onOpenBranchLink?.(ed.branchPath);
+              }
+              return;
+            }
             if (toolMode === "cut" && !justSlicedRef.current) {
               onCutEdge(edge.id);
             }
           }}
           onEdgeDoubleClick={(_, edge) => {
+            const ed = (edge.data ?? {}) as {
+              projectedFromFormula?: boolean;
+              branchPath?: string;
+            };
+            if (ed.projectedFromFormula) {
+              if (ed.branchPath) onOpenBranchLink?.(ed.branchPath);
+              return;
+            }
             if (toolMode === "cut") return;
             setLabelDraft({
               edgeId: edge.id,

@@ -14,6 +14,8 @@ export interface DialogueRefNodeData extends Record<string, unknown> {
   label: string;
   path: string;
   missing: boolean;
+  /** Read-only week_flow `branch_links` projection (only set on file portals). */
+  branchNext?: { label: string; state: "linked" | "missing" } | null;
 }
 
 /** Sidebar labels arrive as full file names (`Intro.dialogue`); the card
@@ -37,7 +39,7 @@ function PortalShell({
   selected?: boolean;
   onActivate: () => void;
 }) {
-  const { isCutMode } = useFolioMapActions();
+  const { isCutMode, onOpenBranchLink } = useFolioMapActions();
   return (
     <div
       data-testid={testId}
@@ -83,6 +85,38 @@ function PortalShell({
       <span title={data.label} className="min-w-0 flex-1 truncate">
         {displayName(data.label)}
       </span>
+      {data.branchNext && !isCutMode && (
+        <button
+          type="button"
+          data-testid="mss-map-portal-next"
+          data-next-state={data.branchNext.state}
+          title="Next Question from Thought Connections — click to edit"
+          onPointerDown={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenBranchLink(data.path);
+          }}
+          className="nodrag nopan mss-pill shrink-0 border px-1.5 py-0.5 text-[9px] font-bold"
+          style={
+            data.branchNext.state === "missing"
+              ? {
+                  borderColor: "#e11d48",
+                  background: "var(--mss-pill-neg-bg, #fff1f2)",
+                  color: "var(--mss-pill-neg-ink, #be123c)",
+                }
+              : {
+                  borderColor: "#059669",
+                  background: "color-mix(in srgb, #059669 12%, transparent)",
+                  color: "#059669",
+                }
+          }
+        >
+          <span className="max-w-[104px] truncate">
+            → {data.branchNext.label}
+          </span>
+        </button>
+      )}
       {trailing && !selected && (
         <span aria-hidden className="shrink-0 text-[10px] opacity-70">
           {trailing}

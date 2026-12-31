@@ -108,6 +108,7 @@ import {
   type FolioMapMode,
 } from "@core/foliomap";
 import {
+  countQuestionIncomingBranchLinks,
   createEmptyQuestionCanvas,
   createEmptyThoughtFormulas,
   findQuestionsReferencingDialogue,
@@ -2174,6 +2175,13 @@ function AppInner() {
   const [teleportRequest, setTeleportRequest] =
     useState<WhiteboardTeleportRequest | null>(null);
 
+  // Story Map → Thought Connections teleport for a `branch_links` picker.
+  const branchLinkNonceRef = useRef(0);
+  const [branchLinkFocus, setBranchLinkFocus] = useState<{
+    dialoguePath: string;
+    nonce: number;
+  } | null>(null);
+
   const handleTeleportToTarget = useCallback(
     (target: TeleportTarget) => {
       if (!project) return;
@@ -2207,6 +2215,65 @@ function AppInner() {
     },
     [project, viewMode, routePage, navigateRoute]
   );
+
+  /** Read-only Story Map teleport: open Thought Connections focused on the
+   *  `.dialogue` path's Next Question (`branch_links`) picker. */
+  const handleOpenBranchLink = useCallback(
+    (dialoguePath: string) => {
+      const norm = dialoguePath
+        .trim()
+        .replace(/\\/g, "/")
+        .replace(/^\/+/, "")
+        .replace(/^(\.\/)+/, "")
+        .replace(/\/+$/, "");
+      if (!norm) return;
+      const formulas = projectRef.current?.thoughtFormulas;
+      const owner = formulas?.questions.find((q) =>
+        q.combinations.some(
+          (r) =>
+            r.dialoguePath
+              .trim()
+              .replace(/\\/g, "/")
+              .replace(/^\/+/, "")
+              .replace(/^(\.\/)+/, "")
+              .replace(/\/+$/, "") === norm
+        )
+      );
+      if (owner) setActiveQuestionId(owner.question_id);
+      branchLinkNonceRef.current += 1;
+      setBranchLinkFocus({
+        dialoguePath: norm,
+        nonce: branchLinkNonceRef.current,
+      });
+      lastAppliedRouteRef.current = "thoughts";
+      setViewMode("formulas");
+      navigateRoute("thoughts");
+    },
+    [navigateRoute]
+  );
+
+  /** `branch_links` paths whose Next Question targets a Question being deleted. */
+  const getQuestionBranchLinkPaths = useCallback(
+    (questionId: string) =>
+      countQuestionIncomingBranchLinks(
+        projectRef.current?.thoughtFormulas,
+        questionId
+      ),
+    []
+  );
+
+  /** True when a `.dialogue` file is registered as a branch continuation. */
+  const isBranchLinkedFile = useCallback((repoPath: string) => {
+    const links = projectRef.current?.thoughtFormulas?.branch_links;
+    if (!links) return false;
+    const norm = repoPath
+      .trim()
+      .replace(/\\/g, "/")
+      .replace(/^\/+/, "")
+      .replace(/^(\.\/)+/, "")
+      .replace(/\/+$/, "");
+    return Boolean(links[norm]?.next_question_id);
+  }, []);
 
   const handleJumpToTagOccurrence = useCallback(
     (occ: { filePath: string; beatUid: string; sectionTitle: string | null; lineNumber: number }) => {
@@ -3136,6 +3203,8 @@ function AppInner() {
                   onCreateQuestion={handleCreateQuestion}
                   onRenameQuestion={handleRenameQuestion}
                   onDeleteQuestion={handleDeleteQuestion}
+                  getQuestionBranchLinkPaths={getQuestionBranchLinkPaths}
+                  isBranchLinkedFile={isBranchLinkedFile}
                   onOpenTagBank={handleOpenTagBank}
                   getDialogueFormulaRefs={getDialogueFormulaRefs}
                   onCreateFolder={handleCreateFolder}
@@ -3218,6 +3287,8 @@ function AppInner() {
                       onCreateQuestion={handleCreateQuestion}
                       onRenameQuestion={handleRenameQuestion}
                       onDeleteQuestion={handleDeleteQuestion}
+                      getQuestionBranchLinkPaths={getQuestionBranchLinkPaths}
+                      isBranchLinkedFile={isBranchLinkedFile}
                       onOpenTagBank={handleOpenTagBank}
                     />
                   )}
@@ -3314,6 +3385,7 @@ function AppInner() {
                             setViewMode("formulas");
                             navigateRoute("thoughts");
                           },
+                          onOpenBranchLink: handleOpenBranchLink,
                           onChange: handleMapChange,
                           onOpenScript: openScriptFromMap,
                           onFocusFolder: focusFolderFromMap,
@@ -3350,6 +3422,7 @@ function AppInner() {
                       canRedo={canRedoFormulas}
                       externalTresRequest={tresRequestNonce}
                       openWordsRequest={tagBankRequestNonce}
+                      branchLinkFocus={branchLinkFocus}
                     />
                   )}
                 </m.div>

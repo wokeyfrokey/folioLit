@@ -17,6 +17,11 @@ export interface MapEdgeData extends Record<string, unknown> {
   edgeLabel?: string;
   /** Loop-back edge (hub "Not done" → earlier beat): routed below the tracks. */
   isLoopBack?: boolean;
+  /** Read-only `branch_links` projection from Thought Connections: never
+   *  persisted, cuttable, or label-editable; clicking teleports to Thoughts. */
+  projectedFromFormula?: boolean;
+  /** Normalized `.dialogue` path keyed in `branch_links` (teleport target). */
+  branchPath?: string;
 }
 
 /** Routes a loop-back edge down into the bottom return channel so it never
@@ -83,7 +88,8 @@ export const MapEdge = React.memo(function MapEdge({
   selected,
   data,
 }: EdgeProps) {
-  const { onCutEdge, onEditEdgeLabel, isCutMode } = useFolioMapActions();
+  const { onCutEdge, onEditEdgeLabel, onOpenBranchLink, isCutMode } =
+    useFolioMapActions();
   const [hovered, setHovered] = useState(false);
   const leaveTimer = useRef<number | null>(null);
 
@@ -116,6 +122,7 @@ export const MapEdge = React.memo(function MapEdge({
   const effectiveOffset = rawOffset * dirSign;
 
   const loopBack = edgeData.isLoopBack === true;
+  const projected = edgeData.projectedFromFormula === true;
   const geom = loopBack
     ? buildLoopBackPath(sourceX, sourceY, targetX, targetY)
     : effectiveOffset === 0
@@ -147,16 +154,26 @@ export const MapEdge = React.memo(function MapEdge({
         ? edgeData.edgeLabel
         : "";
 
-  const showCutButton = Boolean(selected || hovered || isCutMode);
-  const stroke =
-    isCutMode && hovered
+  const showCutButton =
+    !projected && Boolean(selected || hovered || isCutMode);
+  const stroke = projected
+    ? hovered || selected
+      ? "#047857"
+      : "#059669"
+    : isCutMode && hovered
       ? "#e11d48"
       : selected || hovered
         ? "var(--mss-cta)"
         : loopBack
           ? "var(--mss-warning, #d97706)"
           : "var(--mss-ink-muted)";
-  const strokeWidth = selected || hovered ? 2.25 : loopBack ? 1.8 : 1.6;
+  const strokeWidth = projected
+    ? 1.6
+    : selected || hovered
+      ? 2.25
+      : loopBack
+        ? 1.8
+        : 1.6;
 
   return (
     <>
@@ -170,7 +187,7 @@ export const MapEdge = React.memo(function MapEdge({
           className="react-flow__edge-interaction"
           style={{
             pointerEvents: "stroke",
-            cursor: isCutMode ? "crosshair" : "pointer",
+            cursor: projected ? "pointer" : isCutMode ? "crosshair" : "pointer",
           }}
         />
         <path
@@ -178,12 +195,18 @@ export const MapEdge = React.memo(function MapEdge({
           fill="none"
           data-edge-id={id}
           data-loop-back={loopBack ? "true" : undefined}
+          data-projected-edge={projected ? "true" : undefined}
           className="mss-map-edge-path react-flow__edge-path"
           style={{
             stroke,
             strokeWidth,
-            strokeDasharray:
-              isCutMode && hovered ? "6 4" : loopBack ? "7 5" : undefined,
+            strokeDasharray: projected
+              ? "2 6"
+              : isCutMode && hovered
+                ? "6 4"
+                : loopBack
+                  ? "7 5"
+                  : undefined,
             transition: "stroke 120ms ease, stroke-width 120ms ease",
           }}
         />
@@ -204,21 +227,38 @@ export const MapEdge = React.memo(function MapEdge({
             {displayLabel && (
               <span
                 data-testid="mss-map-edge-label-pill"
+                data-projected={projected ? "true" : undefined}
+                title={
+                  projected
+                    ? "Next Question from Thought Connections — click to edit"
+                    : undefined
+                }
                 onDoubleClick={(e) => {
                   e.stopPropagation();
+                  if (projected) return;
                   onEditEdgeLabel(id, displayLabel);
                 }}
                 onClick={(e) => {
+                  e.stopPropagation();
+                  if (projected) {
+                    if (edgeData.branchPath) onOpenBranchLink(edgeData.branchPath);
+                    return;
+                  }
                   if (isCutMode) {
-                    e.stopPropagation();
                     onCutEdge(id);
                   }
                 }}
                 className="mss-pill shrink-0 cursor-pointer whitespace-nowrap border px-2 py-0.5 text-[11px] font-medium shadow-sm"
                 style={{
-                  borderColor: selected ? "var(--mss-cta)" : "var(--mss-border)",
-                  background: "var(--mss-card-bg)",
-                  color: "var(--mss-ink)",
+                  borderColor: projected
+                    ? "#059669"
+                    : selected
+                      ? "var(--mss-cta)"
+                      : "var(--mss-border)",
+                  background: projected
+                    ? "color-mix(in srgb, #059669 10%, var(--mss-card-bg))"
+                    : "var(--mss-card-bg)",
+                  color: projected ? "#047857" : "var(--mss-ink)",
                 }}
               >
                 {displayLabel}

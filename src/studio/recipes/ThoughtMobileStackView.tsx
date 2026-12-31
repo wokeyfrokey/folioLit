@@ -27,6 +27,8 @@ import {
 import {
   deriveTier,
   isValidFormulaId,
+  type BranchLinkEntry,
+  type BranchUsageEntry,
   type DerivedTier,
   type FormulaLintDiagnostic,
   type QuestionEntry,
@@ -68,6 +70,15 @@ export interface ThoughtMobileStackViewProps {
   onOpenBranchPicker: (rowId: string) => void;
   onClearMixDialogue: (rowId: string) => void;
   onOpenScript: (repoPath: string) => void;
+  /** Branch ⇄ Question continuation graph (`branch_links`). */
+  branchLinks?: Readonly<Record<string, BranchLinkEntry>>;
+  branchUsage?: Readonly<Record<string, BranchUsageEntry>>;
+  branchQuestions?: readonly { question_id: string; question_name: string }[];
+  onSetBranchNextQuestion?: (
+    dialoguePath: string,
+    nextQuestionId: string | null
+  ) => void;
+  onSelectQuestion?: (questionId: string) => void;
 }
 
 const TIER_ORDER: readonly DerivedTier[] = ["T1", "T2", "T3", "draft"];
@@ -222,10 +233,25 @@ export function ThoughtMobileStackView({
   onOpenBranchPicker,
   onClearMixDialogue,
   onOpenScript,
+  branchLinks,
+  branchUsage,
+  branchQuestions,
+  onSetBranchNextQuestion,
+  onSelectQuestion,
 }: ThoughtMobileStackViewProps) {
   const { getScrollTop, setScrollTop } = usePageViewportCache();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const scrollKey = `thoughts-stack:${question.question_id}`;
+
+  // Same repo-relative key normalization as `branch_links`.
+  const branchKey = (p: string) =>
+    p
+      .trim()
+      .replace(/\\/g, "/")
+      .replace(/\/+/g, "/")
+      .replace(/^\/+/, "")
+      .replace(/^(\.\/)+/, "")
+      .replace(/\/+$/, "");
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -778,6 +804,123 @@ export function ThoughtMobileStackView({
                         </button>
                       )}
                     </div>
+                    {/* Next Question after this branch (`branch_links`, keyed by dialoguePath) */}
+                    {hasPath &&
+                      branchLinks &&
+                      onSetBranchNextQuestion &&
+                      (() => {
+                        const norm = branchKey(row.dialoguePath);
+                        const nextQId =
+                          branchLinks[norm]?.next_question_id ?? null;
+                        const isBroken =
+                          nextQId !== null &&
+                          !existingQuestionIds.has(nextQId.trim().toLowerCase());
+                        const usage = branchUsage?.[norm];
+                        const totalRefs = usage?.totalRefs ?? 1;
+                        const isCrossQuestion =
+                          (usage?.questionIds.length ?? 0) > 1;
+                        return (
+                          <div
+                            data-testid="mss-mobile-branch-next-row"
+                            className="flex flex-wrap items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px]"
+                            style={{
+                              borderColor: isBroken
+                                ? "#e11d48"
+                                : "var(--mss-border)",
+                              background: isBroken
+                                ? "var(--mss-pill-neg-bg)"
+                                : "var(--mss-surface-elevated)",
+                            }}
+                          >
+                            <span
+                              className="shrink-0 font-semibold uppercase tracking-wide"
+                              style={{
+                                color: isBroken
+                                  ? "#e11d48"
+                                  : "var(--mss-ink-muted)",
+                              }}
+                            >
+                              Next:
+                            </span>
+                            <select
+                              data-testid="mss-mobile-branch-next-select"
+                              aria-label="Next question after this branch"
+                              value={nextQId ?? ""}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                onSetBranchNextQuestion(
+                                  norm,
+                                  val === "" ? null : val
+                                );
+                              }}
+                              className="min-w-0 flex-1 rounded border bg-transparent px-1 py-1 text-[11px] font-medium outline-none"
+                              style={{
+                                borderColor: "var(--mss-border)",
+                                color: "var(--mss-ink)",
+                              }}
+                            >
+                              <option value="">END (no next question)</option>
+                              {(branchQuestions ?? []).map((q) => (
+                                <option
+                                  key={q.question_id}
+                                  value={q.question_id}
+                                >
+                                  {q.question_name || q.question_id} (
+                                  {q.question_id})
+                                </option>
+                              ))}
+                              {isBroken && nextQId && (
+                                <option value={nextQId}>
+                                  Missing: {nextQId}
+                                </option>
+                              )}
+                            </select>
+                            {totalRefs > 1 && (
+                              <span
+                                data-testid="mss-mobile-branch-shared-badge"
+                                className="mss-pill shrink-0 border px-1.5 py-0 text-[9px] font-bold"
+                                style={
+                                  isCrossQuestion
+                                    ? {
+                                        borderColor: "#d97706",
+                                        color: "var(--mss-pill-condition-ink)",
+                                      }
+                                    : {
+                                        borderColor: "var(--mss-border)",
+                                        color: "var(--mss-ink-muted)",
+                                      }
+                                }
+                              >
+                                Shared ×{totalRefs}
+                              </span>
+                            )}
+                            {isBroken && nextQId && (
+                              <button
+                                type="button"
+                                data-testid="mss-mobile-branch-clear-broken"
+                                onClick={() => onSetBranchNextQuestion(norm, null)}
+                                className="shrink-0 rounded bg-[#e11d48] px-1.5 py-1 text-[9px] font-bold text-white"
+                              >
+                                Clear to END
+                              </button>
+                            )}
+                            {nextQId &&
+                              !isBroken &&
+                              onSelectQuestion && (
+                                <button
+                                  type="button"
+                                  aria-label={`Jump to next question ${nextQId}`}
+                                  data-testid="mss-mobile-branch-jump-next"
+                                  onClick={() => onSelectQuestion(nextQId)}
+                                  className="shrink-0 px-1 text-[11px] font-semibold"
+                                  style={{ color: "var(--mss-cta)" }}
+                                >
+                                  ↗
+                                </button>
+                              )}
+                          </div>
+                        );
+                      })()}
                   </article>
                 );
               })

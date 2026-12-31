@@ -123,6 +123,10 @@ export interface FolderSidebarProps {
   onCreateQuestion?: (name: string) => void;
   onRenameQuestion?: (questionId: string, newName: string) => void;
   onDeleteQuestion?: (questionId: string) => void;
+  /** `branch_links` paths whose Next Question targets a Question being deleted. */
+  getQuestionBranchLinkPaths?: (questionId: string) => string[];
+  /** True when a `.dialogue` file is registered in `branch_links`. */
+  isBranchLinkedFile?: (repoPath: string) => boolean;
   /** Opens `#/thoughts` with the Words & Categories bank visible. */
   onOpenTagBank?: () => void;
   getDialogueFormulaRefs?: (
@@ -185,6 +189,8 @@ export function FolderSidebar({
   onCreateQuestion,
   onRenameQuestion,
   onDeleteQuestion,
+  getQuestionBranchLinkPaths,
+  isBranchLinkedFile,
   onOpenTagBank,
   getDialogueFormulaRefs,
   filesRouteActive = false,
@@ -1741,6 +1747,22 @@ export function FolderSidebar({
                       . Deleting will mark those links as Missing.
                     </p>
                   )}
+                  {isBranchLinkedFile?.(confirm.repoPath) && (
+                    <p
+                      data-testid="mss-file-delete-branch-link-warning"
+                      className="rounded-lg border px-2 py-1.5 text-[11px]"
+                      style={{
+                        borderColor: "#e11d48",
+                        background: "var(--mss-pill-neg-bg)",
+                        color: "var(--mss-pill-neg-ink)",
+                      }}
+                    >
+                      This file is a <strong>branch continuation</strong> in{" "}
+                      <code>branch_links</code>. Deleting it leaves a broken
+                      branch link until you clear or re-point it in Thought
+                      Connections.
+                    </p>
+                  )}
                   <p style={{ color: "var(--mss-ink-muted)" }}>
                     You can undo until you push. On your next push, GitHub will
                     delete the file from the branch for everyone.
@@ -1770,6 +1792,30 @@ export function FolderSidebar({
                   </strong>{" "}
                   from <code>thought_formulas.folioformula</code>.
                 </p>
+                {(() => {
+                  const linked =
+                    getQuestionBranchLinkPaths?.(confirm.questionId) ?? [];
+                  if (linked.length === 0) return null;
+                  return (
+                    <p
+                      data-testid="mss-question-delete-branch-links"
+                      className="rounded-lg border px-2 py-1.5 text-[11px]"
+                      style={{
+                        borderColor: "#e11d48",
+                        background: "var(--mss-pill-neg-bg)",
+                        color: "var(--mss-pill-neg-ink)",
+                      }}
+                    >
+                      <strong>
+                        {linked.length} branch link
+                        {linked.length === 1 ? "" : "s"}
+                      </strong>{" "}
+                      in <code>branch_links</code> point here (
+                      {linked.join(", ")}). They stay flagged as broken until
+                      you reassign or Clear to END in Thought Connections.
+                    </p>
+                  );
+                })()}
                 <p style={{ color: "var(--mss-ink-muted)" }}>
                   Referenced <code>.dialogue</code> scripts are never deleted. You
                   can undo with Ctrl/Cmd+Z.

@@ -575,9 +575,14 @@ export const ThoughtMixNode = React.memo(function ThoughtMixNode({
   const {
     thoughts,
     canonicalTags,
+    questions,
+    branchLinks,
+    branchUsage,
+    existingQuestionIds,
     knownDialoguePaths,
     highlight,
     spotlightRowId,
+    spotlightBranchLinkPath,
     lintByRowId,
     sidebarDragActive,
     onUpdateMixSlot,
@@ -587,6 +592,8 @@ export const ThoughtMixNode = React.memo(function ThoughtMixNode({
     onAssignMixDialogue,
     onClearMixDialogue,
     onOpenBranchPicker,
+    onSetBranchNextQuestion,
+    onSelectQuestion,
     onOpenScript,
   } = useFormulaActions();
 
