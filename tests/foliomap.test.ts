@@ -302,10 +302,15 @@ describe("foliomap core", () => {
     expect(byLabel.get("Gab Done")!.position.x).toBeLessThan(
       byLabel.get("Week Done")!.position.x
     );
-    expect(byLabel.get("Gab Done")!.position.y).toBeLessThan(
-      byLabel.get("Not done")!.position.y
+    // Gate hubs sit LEFT of the `Not done` hub so its incoming wires read
+    // forward instead of forcing backward U-loops through the card columns.
+    expect(byLabel.get("Gab Done")!.position.x).toBeLessThan(
+      byLabel.get("Not done")!.position.x
     );
-    expect(byLabel.get("Not done")!.position.y).toBeLessThan(
+    expect(byLabel.get("Jas Done")!.position.x).toBeLessThan(
+      byLabel.get("Not done")!.position.x
+    );
+    expect(byLabel.get("Gab Done")!.position.y).toBeLessThan(
       byLabel.get("Jas Done")!.position.y
     );
     expect(week.edges).toHaveLength(4);

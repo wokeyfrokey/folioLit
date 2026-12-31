@@ -79,6 +79,14 @@ import { buildWorkspaceChangesIndex } from "./studio/utils/workspace-changes";
 import { buildFilesFromPull, buildProjectCast, buildProjectFolioMaps, buildProjectLineTags, buildProjectThoughtFormulas } from "./studio/utils/workspace-pull";
 import { projectCastPending, projectFolioMapsPending, projectLineTagsPending, projectThoughtFormulasPending } from "./studio/utils/push-mutations";
 import {
+  LOCAL_SANDBOX_SCOPE_KEY,
+  buildDraftScopeKey,
+  projectFromSnapshot,
+  revertWorkspaceToBaseline,
+  type WorkspaceDraftRecord,
+} from "@core/workspace-draft";
+import { useWorkspaceDraftPersistence } from "./studio/useWorkspaceDraftPersistence";
+import {
   addTagPreset,
   addTagType,
   buildWorkspaceTagInventory,
@@ -2282,15 +2290,68 @@ function AppInner() {
     [changesIndex]
   );
 
+  // ---- Local draft autosave (IndexedDB, scoped per `repo::branch`) ----------
+  const draftDialect = useMemo(() => driverRegistry.getActiveDialect(), []);
+  const draftScopeKey = useMemo(
+    () =>
+      !project
+        ? null
+        : isSandbox
+          ? LOCAL_SANDBOX_SCOPE_KEY
+          : buildDraftScopeKey(project.repoSlug, project.branch),
+    [project, isSandbox]
+  );
+  const handleHydrateDraft = useCallback((draft: WorkspaceDraftRecord) => {
+    const restored = projectFromSnapshot(draft.working);
+    setProject(restored);
+    // Selections must survive: active script/map may be gone from the draft.
+    setActiveFileId((prev) => {
+      const file = prev ? restored.files[prev] : undefined;
+      if (file && !file.pendingDelete) return prev;
+      return (
+        Object.values(restored.files)
+          .filter((f) => !f.pendingDelete)
+          .sort((a, b) => a.repoPath.localeCompare(b.repoPath))[0]?.fileId ??
+        null
+      );
+    });
+    setActiveMapPathRaw((prev) =>
+      prev && restored.folioMaps?.[prev]
+        ? prev
+        : Object.keys(restored.folioMaps ?? {})[0] ?? null
+    );
+  }, []);
+  const {
+    draftStatus,
+    lastSavedAt,
+    saveDraftNow,
+    clearDraft,
+    storageAvailable: draftStorageAvailable,
+  } = useWorkspaceDraftPersistence({
+    project,
+    scopeKey: draftScopeKey,
+    isDirty: editedCount > 0,
+    dialect: draftDialect,
+    notify,
+    onHydrateDraft: handleHydrateDraft,
+  });
+
+  // Unload warning only when something genuinely can't be recovered: staged
+  // canvas nodes are not part of the draft, and file edits are unsafe while
+  // the draft store is erroring or unavailable. Otherwise refresh is silent.
+  const draftFlushSafe = draftStorageAvailable && draftStatus !== "error";
   useEffect(() => {
-    if (totalStagedCount <= 0 && editedCount <= 0) return;
+    const needsGuard =
+      totalStagedCount > 0 || (editedCount > 0 && !draftFlushSafe);
+    if (!needsGuard) return;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = "";
     };
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [totalStagedCount, editedCount]);
+  }, [totalStagedCount, editedCount, draftFlushSafe]);
+
   const diagnostics = useMemo(() => {
     // LIVE project (see note above): chip content feeds layout measurement.
     if (!project || !schema) return [];
@@ -2543,6 +2604,49 @@ function AppInner() {
   );
 
   /**
+   * Atomic Discard-All (ChangesPopover): one state rewrite restores every
+   * tracked file + sidecar from the synced HEAD baseline, resets all undo/redo
+   * stacks so reverted edits can't be re-done, and wipes the branch's local
+   * IndexedDB draft.
+   */
+  const handleRevertAllToHead = useCallback(() => {
+    const source = projectRef.current;
+    if (!source) return;
+    const reverted = revertWorkspaceToBaseline(
+      source,
+      driverRegistry.getActiveDialect()
+    );
+    clearAllHistory();
+    setProject(reverted);
+    setActiveFileId((prev) =>
+      prev && reverted.files[prev]
+        ? prev
+        : Object.keys(reverted.files)[0] ?? null
+    );
+    setActiveMapPathRaw((prev) =>
+      prev && reverted.folioMaps?.[prev]
+        ? prev
+        : Object.keys(reverted.folioMaps ?? {})[0] ?? null
+    );
+    if (viewMode === "map" && !reverted.folioMaps) {
+      lastScriptViewModeRef.current = "diagram";
+      lastAppliedRouteRef.current = "script";
+      setViewMode("diagram");
+      navigateRoute("script");
+    }
+    clearDraft();
+    const shortSha = reverted.baseCommitSha?.slice(0, 7);
+    notify({
+      kind: "info",
+      title: shortSha
+        ? `Reverted all changes to ${reverted.branch} @ ${shortSha}`
+        : "Reverted all changes to baseline",
+      detail:
+        "Every uncommitted script, map, cast, tag, and formula is back at HEAD.",
+    });
+  }, [clearAllHistory, clearDraft, notify, viewMode, navigateRoute]);
+
+  /**
    * Sidebar file management. Renames keep the file open (the fileId never
    * changes; only fileName/repoPath move); deletes ride the `pendingDelete`
    * contract so ChangesPopover + push stay honest, with a graceful canvas
@@ -2782,6 +2886,9 @@ function AppInner() {
         prev ? { ...prev, targetDialogueDir: pulled.targetDialogueDir } : prev
       );
       setRemoteAhead(false);
+      // Clean pull replaced the workspace with HEAD — drop any saved draft for
+      // this scope explicitly instead of relying on the clean-effect timing.
+      clearDraft();
       notify({
         kind: "info",
         title: alreadyUpToDate
@@ -2809,7 +2916,7 @@ function AppInner() {
     } finally {
       setSyncBusy(false);
     }
-  }, [session, clearAllHistory, notify]);
+  }, [session, clearAllHistory, clearDraft, notify]);
 
   /**
    * Pull that KEEPS unpublished drafts: re-parses each file's synced baseline,
@@ -2933,6 +3040,12 @@ function AppInner() {
       const source = projectRef.current;
       if (!session || !source || branchName === source.branch) return;
       const previousBranch = source.branch;
+      // The switch pull replaces the whole workspace; capture whether that
+      // discards local edits so the OLD branch's saved draft is deleted with
+      // them (BranchMenu already made the user confirm "Discard & Switch").
+      const hadLocalChanges =
+        buildWorkspaceChangesIndex(source, driverRegistry.getActiveDialect())
+          .editedFileCount > 0;
       setSyncBusy(true);
       try {
         const driver = driverRegistry.getActiveRepository();
@@ -2968,6 +3081,15 @@ function AppInner() {
         setSession(nextSession);
         setRemoteAhead(false);
         setActiveFileId((prev) => (prev && files[prev] ? prev : Object.keys(files)[0] ?? null));
+        if (hadLocalChanges) {
+          // Deleted by the confirmed Discard & Switch: a later return to the
+          // old branch must not resurrect edits the user chose to throw away.
+          clearDraft(
+            isSandbox
+              ? LOCAL_SANDBOX_SCOPE_KEY
+              : buildDraftScopeKey(source.repoSlug, previousBranch)
+          );
+        }
         const params = new URLSearchParams(window.location.search);
         params.set("branch", branchName);
         if (pulled.targetDialogueDir) {
@@ -3004,7 +3126,7 @@ function AppInner() {
         setSyncBusy(false);
       }
     },
-    [session, clearAllHistory, notify]
+    [session, clearAllHistory, clearDraft, isSandbox, notify]
   );
 
   /**
@@ -3145,6 +3267,19 @@ function AppInner() {
                 changesIndex={changesIndex}
                 onTeleportToTarget={handleTeleportToTarget}
                 onRevertFile={handleRevertFile}
+                onRevertAll={handleRevertAllToHead}
+                revertAllTargetLabel={
+                  isSandbox
+                    ? "local baseline"
+                    : `${project.branch}${
+                        project.baseCommitSha
+                          ? ` @ ${project.baseCommitSha.slice(0, 7)}`
+                          : " HEAD"
+                      }`
+                }
+                draftStatus={draftStatus}
+                draftSavedAt={lastSavedAt}
+                onSaveDraftNow={saveDraftNow}
                 viewMode={viewMode}
                 filesActive={activePage === "files"}
                 onChangeViewMode={(mode) => {
@@ -3612,6 +3747,8 @@ function AppInner() {
                   // The published AST is the new baseline; old undo steps would
                   // resurrect already-committed drafts against it.
                   clearAllHistory();
+                  // GitHub now holds everything — the local draft is obsolete.
+                  clearDraft();
                   setProject((prev) => {
                     if (!prev) return prev;
                     return applyPublishedBaseline(

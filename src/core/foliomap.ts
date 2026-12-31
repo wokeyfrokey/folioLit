@@ -256,11 +256,14 @@ function cloneFolioMapNodeData(
 }
 
 const WEEK_FLOW_STARTER_POSITIONS = {
-  weekStart: { x: 64, y: 352 },
-  gabDone: { x: 576, y: 192 },
-  jasDone: { x: 576, y: 512 },
-  notDone: { x: 576, y: 352 },
-  weekDone: { x: 1088, y: 352 },
+  // Strict left-to-right lanes on the 16px grid: gate hubs sit to the LEFT of
+  // every consumer, so `Gab/Jas Done -> Not done` wires read forward instead
+  // of forcing backward U-loops through the card columns.
+  weekStart: { x: 80, y: 256 },
+  gabDone: { x: 336, y: 144 },
+  jasDone: { x: 336, y: 384 },
+  notDone: { x: 656, y: 384 },
+  weekDone: { x: 656, y: 144 },
 } as const;
 
 /**

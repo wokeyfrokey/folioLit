@@ -4,6 +4,50 @@ All notable changes to FolioLit (Master Script Studio) are documented here.
 Versions follow semantic release numbering; GitHub is the source of truth for
 issue threads.
 
+## v3.2.2 — Stability & Reliability Release (2026-12-31)
+
+### Fixed — Week Flow Story Map Rendering
+- **Detached map wires.** Map socket handles now resolve edge anchors on their exact
+  visible dot (10px layout box) while keeping the 32px desktop / 44px touch hit area on
+  a transparent `::before` halo, so wires dock onto every dot with zero gap.
+- **Backward-looping wires.** Loop-back edges are drawn as clean below-the-tracks
+  dashed curves that start and end exactly on their handles and never cut through card
+  bodies; the Week Template starter layout is re-seeded strictly left-to-right
+  (`Week Start → Gab/Jas Done → Not done / Week Done` on the 16px grid) so gate hubs
+  sit left of their consumers.
+- **Crescent left borders & mismatched card shapes.** Milestone cards use a uniform
+  `12px` radius / `1.5px` border / `10×14px` padding with a 3px inner accent bar
+  (replacing the pinched `border-left: 4px` crescents); the `Not done` hub is a dashed
+  rounded card and rollup labels use muted ink tokens.
+- **Labeled Week Flow palette.** Every palette row leads with a distinct icon and label
+  and its `+` button carries a unique accessible name (`Add <label> to map`).
+
+### Added — Refresh-Safe Local Draft Persistence
+- **IndexedDB autosave (`src/core/workspace-draft.ts`, `src/drivers/storage/workspace-draft-db.ts`, `src/studio/useWorkspaceDraftPersistence.ts`).**
+  Uncommitted workspace edits (scripts, notes, cast, tags, maps, formulas + the clean
+  HEAD baseline) autosave after a 600ms debounce into `foliolit_workspace_drafts`, keyed
+  per `owner/repo::branch` (`local-sandbox` offline). `Ctrl/Cmd+S` flushes immediately;
+  tab hide / `pagehide` flush pending writes; a refresh restores the exact unpublished
+  diff with a non-blocking toast. Autosave is suspended while a scope's hydration read
+  is pending, and corrupt / blocked / quota-exceeded storage degrades cleanly.
+- **Atomic "Discard all changes / Revert to HEAD" (`ChangesPopover`).**
+  Two-step confirmation (`Discard all changes` → `Revert all to HEAD`) restores every
+  tracked `.dialogue`, folder, `.folionote`, `characters.foliocast`, `*.foliomap`, and
+  `thought_formulas.folioformula` from the synced baseline, clears all undo/redo stacks
+  (Redo cannot resurrect discarded edits), re-selects a surviving script/map, and
+  deletes the branch's saved draft. Drafts are also removed on successful push, clean
+  pull, undo-to-clean, and confirmed Discard & Switch.
+
+### Added — Reliability Suite
+- **`tests/e2e/workspace-draft-recovery.spec.ts`** — DR-01 refresh preserves
+  uncommitted dialogue + Story Map draft, DR-02 atomic revert with Redo immunity and
+  draft deletion, DR-03 Week Template anchors non-overlapping, palette uniquely
+  labeled, zero overflow at 1440/390.
+- **`tests/workspace-draft.test.ts`** — pure draft model: scope keys, validation,
+  dirty comparison, snapshot isolation, atomic revert invariants.
+- **Production-bundle smoke check** — the reliability and Thought Connections
+  (React #185) specs verified against the minified `dist/` build via `vite preview`.
+
 ## v3.2.1 — Final Stability Release (2026-12-30)
 
 ### Fixed — Thought Connections Canvas Crash (React #185)

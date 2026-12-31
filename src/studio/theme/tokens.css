@@ -307,6 +307,29 @@
   cursor: grabbing;
 }
 
+/* Map/Thought socket docking: React Flow resolves each edge endpoint from the
+ * handle's layout box (offsetLeft + width + width/2 on outward-facing sides),
+ * so an oversized hit box slides every wire anchor 16px past the visible dot
+ * and leaves a blank gap at each socket. Keep the layout box dot-sized (10px)
+ * so paths land exactly on the dot, and restore the 32px desktop touch zone
+ * with an invisible ::before halo — pseudo-elements participate in pointer
+ * hit-testing, so grab/connect affordance is unchanged. */
+.react-flow__handle.mss-map-handle,
+.react-flow__handle.connectionindicator.mss-map-handle {
+  width: 10px;
+  height: 10px;
+  min-width: 10px;
+  min-height: 10px;
+}
+
+.react-flow__handle.mss-map-handle::before {
+  content: "";
+  position: absolute;
+  inset: -11px;
+  border-radius: 9999px;
+  background: transparent;
+}
+
 .react-flow__minimap {
   overflow: hidden;
 }
@@ -346,10 +369,21 @@
 
 @media (hover: none), (pointer: coarse), (max-width: 767px) {
   .react-flow__handle,
-  .react-flow__handle.connectionindicator,
-  .mss-map-handle {
+  .react-flow__handle.connectionindicator {
     width: 44px !important;
     height: 44px !important;
+  }
+
+  /* Map sockets keep the dot-sized docking box on touch too — the 44px target
+     comes from the ::before halo so wires still dock flush on the dot. */
+  .react-flow__handle.mss-map-handle,
+  .react-flow__handle.connectionindicator.mss-map-handle {
+    width: 10px !important;
+    height: 10px !important;
+  }
+
+  .react-flow__handle.mss-map-handle::before {
+    inset: -17px;
   }
 
   .mss-map-edge-cut-btn {
@@ -363,6 +397,16 @@
 
   .react-flow__handle-right {
     right: -12px !important;
+  }
+
+  .react-flow__handle-left.mss-map-handle {
+    left: 0 !important;
+    right: auto !important;
+  }
+
+  .react-flow__handle-right.mss-map-handle {
+    right: 0 !important;
+    left: auto !important;
   }
 
   .mss-speaker-trigger {

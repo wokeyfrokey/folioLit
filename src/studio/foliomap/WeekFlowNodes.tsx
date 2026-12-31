@@ -214,9 +214,9 @@ export const MilestoneNode = React.memo(function MilestoneNode({
   }
   const accent =
     gate === "gab"
-      ? "#059669"
+      ? "var(--tier-t1, #059669)"
       : gate === "jas"
-        ? "#0284c7"
+        ? "var(--tier-t2, #0284c7)"
         : gate === "week"
           ? "var(--mss-cta)"
           : "var(--mss-ink-muted)";
@@ -225,55 +225,69 @@ export const MilestoneNode = React.memo(function MilestoneNode({
       data-testid="mss-map-milestone-node"
       data-gate={gate ?? ""}
       data-incomplete={d.incomplete ? "true" : "false"}
-      className="w-[220px] rounded-xl border px-3 py-2 text-xs shadow-sm"
-      style={{
-        borderColor: selected ? "var(--mss-cta)" : isGate ? accent : "var(--mss-border)",
-        borderLeftWidth: 4,
-        borderLeftColor: accent,
-        boxShadow: selected
-          ? "0 0 0 2px color-mix(in srgb, var(--mss-cta) 28%, transparent)"
-          : undefined,
-        background: "var(--mss-card-bg)",
-        color: "var(--mss-ink)",
-      }}
+      className="relative w-[220px] text-xs"
       title={d.label}
     >
       <MapSocketHandle id="left" type="target" position={Position.Left} />
-      <div className="flex items-center gap-1.5">
-        <span aria-hidden className="shrink-0">
-          🏁
-        </span>
-        <span className="min-w-0 flex-1 truncate font-bold">{d.label}</span>
-        {isGate && d.incomplete && (
-          <span
-            data-testid="mss-map-gate-incomplete"
-            title={`Incomplete gate: ${d.issueCount ?? 0} issue${
-              (d.issueCount ?? 0) === 1 ? "" : "s"
-            } upstream (unscored rows / missing question / unmapped speaker)`}
-            className="shrink-0 rounded px-1 py-0.5 text-[9px] font-bold"
+      {/* Uniform card anatomy: 12px radius, 1.5px border, 10px/14px padding,
+          one subtle shadow. The gate hue reads as a 3px inner accent bar
+          inside an overflow-hidden surface — never a thick border-left, which
+          pinches a crescent bulge at the rounded corners. */}
+      <div
+        className="relative overflow-hidden rounded-xl px-3.5 py-2.5"
+        style={{
+          border: selected
+            ? "1.5px solid var(--mss-cta)"
+            : "1.5px solid var(--mss-border)",
+          boxShadow: selected
+            ? "0 0 0 2px color-mix(in srgb, var(--mss-cta) 28%, transparent)"
+            : "0 1px 3px rgba(15, 23, 42, 0.08)",
+          background: "var(--mss-card-bg)",
+          color: "var(--mss-ink)",
+        }}
+      >
+        <span
+          aria-hidden
+          className="absolute inset-y-0 left-0 w-[3px]"
+          style={{ background: accent }}
+        />
+        <div className="flex items-center gap-1.5">
+          <span aria-hidden className="shrink-0">
+            🏁
+          </span>
+          <span className="min-w-0 flex-1 truncate font-bold">{d.label}</span>
+          {isGate && d.incomplete && (
+            <span
+              data-testid="mss-map-gate-incomplete"
+              title={`Incomplete gate: ${d.issueCount ?? 0} issue${
+                (d.issueCount ?? 0) === 1 ? "" : "s"
+              } upstream (unscored rows / missing question / unmapped speaker)`}
+              className="shrink-0 rounded px-1 py-0.5 text-[9px] font-bold"
+              style={{
+                background:
+                  "color-mix(in srgb, var(--mss-warning, #d97706) 18%, transparent)",
+                color: "var(--mss-warning, #d97706)",
+              }}
+            >
+              chk
+            </span>
+          )}
+        </div>
+        {isGate && (
+          <div
+            data-testid="mss-map-gate-rollup"
+            data-gate={gate}
+            data-incomplete={d.incomplete ? "true" : "false"}
+            className="mt-1 truncate rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold"
             style={{
-              background: "color-mix(in srgb, var(--mss-warning, #d97706) 18%, transparent)",
-              color: "var(--mss-warning, #d97706)",
+              background: "var(--mss-surface-elevated, rgba(127,127,127,0.10))",
+              color: "var(--mss-ink-muted)",
             }}
           >
-            chk
-          </span>
+            {rollupLine}
+          </div>
         )}
       </div>
-      {isGate && (
-        <div
-          data-testid="mss-map-gate-rollup"
-          data-gate={gate}
-          data-incomplete={d.incomplete ? "true" : "false"}
-          className="mt-1 truncate rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold"
-          style={{
-            background: "var(--mss-surface-elevated, rgba(127,127,127,0.10))",
-            color: accent,
-          }}
-        >
-          {rollupLine}
-        </div>
-      )}
       <MapSocketHandle id="right" type="source" position={Position.Right} />
     </div>
   );
@@ -288,24 +302,32 @@ export const HubNode = React.memo(function HubNode({ data, selected }: NodeProps
   return (
     <div
       data-testid="mss-map-hub-node"
-      className="w-[180px] rounded-full border px-3 py-2 text-xs shadow-sm"
-      style={{
-        borderColor: selected ? "var(--mss-cta)" : "var(--mss-border)",
-        borderStyle: "dashed",
-        boxShadow: selected
-          ? "0 0 0 2px color-mix(in srgb, var(--mss-cta) 28%, transparent)"
-          : undefined,
-        background: "var(--mss-card-bg)",
-        color: "var(--mss-ink)",
-      }}
+      className="relative w-[180px] text-xs"
       title={`${d.label} — outgoing edges are loop-backs`}
     >
       <MapSocketHandle id="left" type="target" position={Position.Left} />
-      <div className="flex items-center gap-1.5">
-        <span aria-hidden className="shrink-0">
-          🔀
+      {/* Same 12px rounded anatomy as the milestone cards (dashed border keeps
+          the "condition hub" semantics); the old pill capsule no longer
+          mismatches the rectangular gate cards beside it. */}
+      <div
+        className="rounded-xl px-3.5 py-2.5"
+        style={{
+          border: selected
+            ? "1.5px solid var(--mss-cta)"
+            : "1.5px dashed var(--mss-border)",
+          boxShadow: selected
+            ? "0 0 0 2px color-mix(in srgb, var(--mss-cta) 28%, transparent)"
+            : "0 1px 3px rgba(15, 23, 42, 0.08)",
+          background: "var(--mss-card-bg)",
+          color: "var(--mss-ink)",
+        }}
+      >
+        <div className="flex items-center gap-1.5">
+          <span aria-hidden className="shrink-0">
+            🔀
         </span>
         <span className="min-w-0 flex-1 truncate font-semibold">{d.label}</span>
+        </div>
       </div>
       <MapSocketHandle id="right" type="source" position={Position.Right} />
     </div>

@@ -36,12 +36,18 @@ function buildLoopBackPath(
   targetX: number,
   targetY: number
 ): { path: string; labelX: number; labelY: number } {
-  const sy = sourceY + 24;
-  const ty = targetY + 24;
-  const drop = Math.max(sy, ty) + 96;
-  const path = `M ${sourceX},${sy} C ${sourceX},${drop} ${targetX},${drop} ${targetX},${ty}`;
+  // Endpoints stay exactly on the source/target handle anchors — every offset
+  // lives in the intermediate control points so the wire never detaches from
+  // its dot. The route exits right, sweeps on a below-the-tracks lane
+  // (>= 96px clearance under the deepest card), and re-enters the target
+  // handle horizontally from its outside, so it can never slice through a
+  // node body even when the target sits in the same or a backward column.
+  const drop = Math.max(sourceY, targetY) + 96;
+  const c1x = sourceX + 80;
+  const c2x = targetX - 80;
+  const path = `M ${sourceX},${sourceY} C ${c1x},${drop} ${c2x},${drop} ${targetX},${targetY}`;
   const labelX = (sourceX + targetX) / 2;
-  const labelY = (sy + ty + 6 * drop) / 8;
+  const labelY = (sourceY + targetY + 6 * drop) / 8;
   return { path, labelX, labelY };
 }
 

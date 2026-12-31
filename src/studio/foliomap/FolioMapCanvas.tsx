@@ -31,8 +31,12 @@ import {
 import "@xyflow/react/dist/style.css";
 import {
   BoxSelect,
+  CircleCheck,
+  CircleUser,
   ClipboardPaste,
   Copy,
+  Flag,
+  GitBranch,
   Hand,
   Lasso,
   MoreHorizontal,
@@ -41,8 +45,10 @@ import {
   Redo2,
   Scissors,
   Trash2,
+  Trophy,
   Undo2,
   Workflow,
+  type LucideIcon,
 } from "lucide-react";
 import {
   addFolioMapEdge,
@@ -140,11 +146,23 @@ const MIME_MAP_HUB = "application/x-foliolit-map-hub";
 const WEEK_FLOW_GATE_ITEMS: ReadonlyArray<{
   label: string;
   gate?: "gab" | "jas" | "week";
+  icon: LucideIcon;
+  accent: string;
 }> = [
-  { label: "Week Start" },
-  { label: "Gab Done", gate: "gab" },
-  { label: "Jas Done", gate: "jas" },
-  { label: "Week Done", gate: "week" },
+  { label: "Week Start", icon: Flag, accent: "var(--mss-ink-muted)" },
+  {
+    label: "Gab Done",
+    gate: "gab",
+    icon: CircleCheck,
+    accent: "var(--tier-t1, #059669)",
+  },
+  {
+    label: "Jas Done",
+    gate: "jas",
+    icon: CircleUser,
+    accent: "var(--tier-t2, #0284c7)",
+  },
+  { label: "Week Done", gate: "week", icon: Trophy, accent: "var(--mss-cta)" },
 ];
 
 function defaultNodeSize(type: string): { w: number; h: number } {
@@ -2438,7 +2456,11 @@ function FolioMapCanvasInner({
                   className="flex cursor-grab items-center gap-1.5 rounded border px-1.5 py-1 select-none"
                   style={{ borderColor: "var(--mss-border)" }}
                 >
-                  <span aria-hidden>🏁</span>
+                  <item.icon
+                    className="h-3.5 w-3.5 shrink-0"
+                    style={{ color: item.accent }}
+                    aria-hidden="true"
+                  />
                   <span className="min-w-0 flex-1 truncate font-medium">
                     {item.label}
                   </span>
@@ -2483,7 +2505,11 @@ function FolioMapCanvasInner({
                 className="flex cursor-grab items-center gap-1.5 rounded border px-1.5 py-1 select-none"
                 style={{ borderColor: "var(--mss-border)" }}
               >
-                <span aria-hidden>🔀</span>
+                <GitBranch
+                  className="h-3.5 w-3.5 shrink-0"
+                  style={{ color: "var(--mss-warning, #d97706)" }}
+                  aria-hidden="true"
+                />
                 <span className="min-w-0 flex-1 truncate font-medium">
                   Not done
                 </span>

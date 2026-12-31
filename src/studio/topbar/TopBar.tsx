@@ -21,6 +21,12 @@ export interface TopBarProps {
   changesIndex?: WorkspaceChangesIndex;
   onTeleportToTarget?: (target: TeleportTarget) => void;
   onRevertFile?: (fileId: string) => void;
+  /** Atomic Discard-All + local draft status, forwarded to ChangesPopover. */
+  onRevertAll?: () => void;
+  revertAllTargetLabel?: string;
+  draftStatus?: "clean" | "saving" | "saved" | "error";
+  draftSavedAt?: number | null;
+  onSaveDraftNow?: () => void;
   viewMode: "diagram" | "debug" | "split" | "map" | "formulas";
   /** On `#/files`, show no workspace tab as active while keeping them clickable. */
   filesActive?: boolean;
@@ -94,6 +100,11 @@ export function TopBar({
   changesIndex,
   onTeleportToTarget,
   onRevertFile,
+  onRevertAll,
+  revertAllTargetLabel,
+  draftStatus,
+  draftSavedAt,
+  onSaveDraftNow,
   viewMode,
   filesActive = false,
   onChangeViewMode,
@@ -581,6 +592,11 @@ export function TopBar({
             changesIndex={changesIndex ?? EMPTY_CHANGES_INDEX}
             onTeleportToTarget={(target) => onTeleportToTarget?.(target)}
             onRevertFile={onRevertFile}
+            onRevertAll={onRevertAll}
+            revertAllTargetLabel={revertAllTargetLabel}
+            draftStatus={draftStatus}
+            draftSavedAt={draftSavedAt}
+            onSaveDraftNow={onSaveDraftNow}
             onClose={() => setChangesOpen(false)}
           />
         )}
@@ -853,6 +869,11 @@ export function TopBar({
                 changesIndex={changesIndex ?? EMPTY_CHANGES_INDEX}
                 onTeleportToTarget={(target) => onTeleportToTarget?.(target)}
                 onRevertFile={onRevertFile}
+                onRevertAll={onRevertAll}
+                revertAllTargetLabel={revertAllTargetLabel}
+                draftStatus={draftStatus}
+                draftSavedAt={draftSavedAt}
+                onSaveDraftNow={onSaveDraftNow}
                 onClose={() => setChangesOpen(false)}
               />
             )}

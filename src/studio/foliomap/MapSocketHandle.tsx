@@ -42,7 +42,7 @@ export function MapSocketHandle({
       position={position}
       title={title}
       data-testid="mss-map-socket"
-      className="mss-map-handle nodrag flex h-8 w-8 items-center justify-center cursor-grab active:cursor-grabbing"
+      className="mss-map-handle nodrag flex h-2.5 w-2.5 items-center justify-center cursor-grab active:cursor-grabbing"
       style={{ background: "transparent", border: "none", boxShadow: "none" }}
     >
       <span
