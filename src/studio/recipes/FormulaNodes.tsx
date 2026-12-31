@@ -1,8 +1,8 @@
 /**
- * Module-scoped custom React Flow nodes for the Thought Connections 3-column canvas:
+ * Module-scoped custom React Flow nodes for the Thought Connections 2-column
+ * canvas:
  * - Col 0: `QuestionAnchorNode`
- * - Col 1: `ThoughtMixNode`
- * - Col 2: `DialogueBranchNode`
+ * - Col 1: `ThoughtMixNode` (`.dialogue` controls live inline on the card)
  * - Floating sidecar: `FormulaNoteNode`
  */
 import React, { useEffect, useState } from "react";
@@ -45,13 +45,6 @@ export interface ThoughtMixNodeData extends Record<string, unknown> {
   dialoguePath: string;
   token_delta: number | null;
   tokenChild: "gab" | "jas" | null;
-}
-
-export interface DialogueBranchNodeData extends Record<string, unknown> {
-  path: string;
-  label: string;
-  incomingCount: number;
-  missing: boolean;
 }
 
 export interface FormulaNoteNodeData extends Record<string, unknown> {
@@ -664,7 +657,6 @@ export const ThoughtMixNode = React.memo(function ThoughtMixNode({
       }}
     >
       <MapSocketHandle id="in" type="target" position={Position.Left} />
-      <MapSocketHandle id="reply" type="source" position={Position.Right} />
 
       {/* Header: tier pill + priority steppers + lint indicator */}
       <div
@@ -1064,116 +1056,6 @@ export const ThoughtMixNode = React.memo(function ThoughtMixNode({
           );
         })()}
       </div>
-    </div>
-  );
-});
-
-// ---------------------------------------------------------------------------
-// Col 2: Dialogue Branch Portal
-// ---------------------------------------------------------------------------
-
-export const DialogueBranchNode = React.memo(function DialogueBranchNode({
-  data,
-  selected,
-}: NodeProps) {
-  const { spotlightBranchPath, isCutMode, onOpenScript } = useFormulaActions();
-  const d = data as DialogueBranchNodeData;
-  const isSpotlight =
-    spotlightBranchPath !== null &&
-    spotlightBranchPath.trim() === d.path.trim();
-
-  const canOpen = !d.missing && !isCutMode;
-
-  return (
-    <div
-      data-testid="mss-formula-branch-node"
-      data-path={d.path}
-      onDoubleClick={(e) => {
-        if (!canOpen) return;
-        e.stopPropagation();
-        onOpenScript(d.path);
-      }}
-      className="mss-map-portal relative flex w-[256px] items-center justify-between gap-2 rounded-xl border px-3 py-2.5 shadow-sm transition-all"
-      style={{
-        background: d.missing ? "var(--mss-pill-neg-bg)" : "var(--mss-card-bg)",
-        borderColor: isSpotlight
-          ? "#059669"
-          : d.missing
-            ? "#e11d48"
-            : selected
-              ? "var(--mss-cta)"
-              : "var(--mss-border)",
-        boxShadow: isSpotlight
-          ? "0 0 0 3px rgba(5, 150, 105, 0.35)"
-          : selected
-            ? "0 0 0 2px var(--accent-glow)"
-            : undefined,
-        color: d.missing ? "var(--mss-pill-neg-ink)" : "var(--mss-ink)",
-      }}
-    >
-      <MapSocketHandle id="in" type="target" position={Position.Left} />
-
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5">
-          <FileCode2
-            className="h-3.5 w-3.5 shrink-0"
-            style={{
-              color: d.missing ? "#e11d48" : "var(--mss-pill-portal-ink)",
-            }}
-            aria-hidden="true"
-          />
-          <span
-            className="truncate text-xs font-semibold"
-            title={d.path}
-          >
-            {d.label || shortFileName(d.path)}
-          </span>
-        </div>
-        <div className="mt-0.5 flex items-center gap-1.5 text-[10px]">
-          <span
-            className="mss-pill px-1.5 py-0 font-mono text-[9px] font-semibold"
-            style={{
-              background: d.missing ? "#e11d48" : "var(--mss-pill-portal-bg)",
-              color: d.missing ? "#fff" : "var(--mss-pill-portal-ink)",
-            }}
-          >
-            {d.missing ? "MISSING" : ".dialogue"}
-          </span>
-          <span
-            style={{
-              color: d.missing ? "var(--mss-pill-neg-ink)" : "var(--mss-ink-muted)",
-            }}
-          >
-            {d.incomingCount} {d.incomingCount === 1 ? "mix" : "mixes"} →
-          </span>
-        </div>
-      </div>
-
-      <button
-        type="button"
-        disabled={!canOpen}
-        aria-label={`Open ${d.label}`}
-        title={
-          d.missing
-            ? "Referenced file not found in workspace"
-            : isCutMode
-              ? "Exit Cut mode to open script"
-              : "Open script in Diagram view"
-        }
-        onMouseDown={(e) => e.stopPropagation()}
-        onClick={(e) => {
-          e.stopPropagation();
-          if (canOpen) onOpenScript(d.path);
-        }}
-        className="nodrag nopan flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-semibold disabled:opacity-40 hover:opacity-85"
-        style={{
-          borderColor: "var(--mss-border)",
-          background: "var(--mss-surface-elevated)",
-          color: "var(--mss-cta)",
-        }}
-      >
-        Open ↗
-      </button>
     </div>
   );
 });

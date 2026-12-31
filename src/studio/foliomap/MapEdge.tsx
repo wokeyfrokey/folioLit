@@ -22,6 +22,10 @@ export interface MapEdgeData extends Record<string, unknown> {
   projectedFromFormula?: boolean;
   /** Normalized `.dialogue` path keyed in `branch_links` (teleport target). */
   branchPath?: string;
+  /** Live Story-Map `branch_links` row wire: render-only but CUTTABLE —
+   *  cutting syncs `next_question_id` back to END in the sidecar. */
+  projectedFromBranchLink?: boolean;
+  branchLinkPath?: string;
 }
 
 /** Routes a loop-back edge down into the bottom return channel so it never
@@ -123,6 +127,8 @@ export const MapEdge = React.memo(function MapEdge({
 
   const loopBack = edgeData.isLoopBack === true;
   const projected = edgeData.projectedFromFormula === true;
+  const branchWire = edgeData.projectedFromBranchLink === true;
+  const projectedLook = projected || branchWire;
   const geom = loopBack
     ? buildLoopBackPath(sourceX, sourceY, targetX, targetY)
     : effectiveOffset === 0
@@ -156,7 +162,7 @@ export const MapEdge = React.memo(function MapEdge({
 
   const showCutButton =
     !projected && Boolean(selected || hovered || isCutMode);
-  const stroke = projected
+  const stroke = projectedLook
     ? hovered || selected
       ? "#047857"
       : "#059669"
@@ -167,7 +173,7 @@ export const MapEdge = React.memo(function MapEdge({
         : loopBack
           ? "var(--mss-warning, #d97706)"
           : "var(--mss-ink-muted)";
-  const strokeWidth = projected
+  const strokeWidth = projectedLook
     ? 1.6
     : selected || hovered
       ? 2.25
@@ -196,17 +202,20 @@ export const MapEdge = React.memo(function MapEdge({
           data-edge-id={id}
           data-loop-back={loopBack ? "true" : undefined}
           data-projected-edge={projected ? "true" : undefined}
+          data-branch-wire={branchWire ? "true" : undefined}
           className="mss-map-edge-path react-flow__edge-path"
           style={{
             stroke,
             strokeWidth,
             strokeDasharray: projected
               ? "2 6"
-              : isCutMode && hovered
-                ? "6 4"
-                : loopBack
-                  ? "7 5"
-                  : undefined,
+              : branchWire
+                ? "5 5"
+                : isCutMode && hovered
+                  ? "6 4"
+                  : loopBack
+                    ? "7 5"
+                    : undefined,
             transition: "stroke 120ms ease, stroke-width 120ms ease",
           }}
         />
@@ -227,21 +236,24 @@ export const MapEdge = React.memo(function MapEdge({
             {displayLabel && (
               <span
                 data-testid="mss-map-edge-label-pill"
-                data-projected={projected ? "true" : undefined}
+                data-projected={projectedLook ? "true" : undefined}
                 title={
                   projected
                     ? "Next Question from Thought Connections — click to edit"
-                    : undefined
+                    : branchWire
+                      ? "Live branch_links wire — cutting clears NEXT: back to END"
+                      : undefined
                 }
                 onDoubleClick={(e) => {
                   e.stopPropagation();
-                  if (projected) return;
+                  if (projectedLook) return;
                   onEditEdgeLabel(id, displayLabel);
                 }}
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (projected) {
-                    if (edgeData.branchPath) onOpenBranchLink(edgeData.branchPath);
+                  if (projectedLook) {
+                    const path = edgeData.branchPath ?? edgeData.branchLinkPath;
+                    if (path) onOpenBranchLink(path);
                     return;
                   }
                   if (isCutMode) {
@@ -250,15 +262,15 @@ export const MapEdge = React.memo(function MapEdge({
                 }}
                 className="mss-pill shrink-0 cursor-pointer whitespace-nowrap border px-2 py-0.5 text-[11px] font-medium shadow-sm"
                 style={{
-                  borderColor: projected
+                  borderColor: projectedLook
                     ? "#059669"
                     : selected
                       ? "var(--mss-cta)"
                       : "var(--mss-border)",
-                  background: projected
+                  background: projectedLook
                     ? "color-mix(in srgb, #059669 10%, var(--mss-card-bg))"
                     : "var(--mss-card-bg)",
-                  color: projected ? "#047857" : "var(--mss-ink)",
+                  color: projectedLook ? "#047857" : "var(--mss-ink)",
                 }}
               >
                 {displayLabel}

@@ -1,8 +1,8 @@
 /**
  * Thought Connections 3-pane authoring workspace:
- * - Center: 3-column Sugiyama React Flow canvas over the active Question
- *   (Col 0 QuestionAnchorNode → Col 1 ThoughtMixNode → Col 2 DialogueBranchNode)
- *   plus sidecar-only FormulaNoteNode cards.
+ * - Center: 2-column Sugiyama React Flow canvas over the active Question
+ *   (Col 0 QuestionAnchorNode → Col 1 ThoughtMixNode, `.dialogue` controls
+ *   inline on each mix card) plus sidecar-only FormulaNoteNode cards.
  * - Right: collapsible/resizable Words & Categories Table (`ThoughtCatalogPanel`).
  * - Bottom: collapsible Live Mix Tester & Linter (`ThoughtSimulatorBar`).
  * - Optional Modal: `.tres` Preview & Export Settings (`TresPreviewDrawer`).
@@ -48,7 +48,7 @@ import {
   Undo2,
   Workflow,
 } from "lucide-react";
-import { polylinesIntersect, type MapPoint } from "@core/foliomap";
+import { type MapPoint } from "@core/foliomap";
 import { resolveTokenChildId } from "@core/characters";
 import {
   canonicalizeSlots,
@@ -93,17 +93,14 @@ import {
 } from "./FormulaActionsContext";
 import { FormulaEdge, type FormulaEdgeData } from "./FormulaEdge";
 import {
-  DialogueBranchNode,
   FormulaNoteNode,
   QuestionAnchorNode,
   ThoughtMixNode,
-  type DialogueBranchNodeData,
   type FormulaNoteNodeData,
   type QuestionAnchorNodeData,
   type ThoughtMixNodeData,
 } from "./FormulaNodes";
 import {
-  BRANCH_NODE_SIZE,
   FORMULA_GRID,
   MIX_NODE_SIZE,
   QUESTION_NODE_SIZE,
@@ -121,7 +118,6 @@ import { TresPreviewDrawer } from "./TresPreviewDrawer";
 const formulaNodeTypes = {
   questionAnchor: QuestionAnchorNode,
   thoughtMix: ThoughtMixNode,
-  dialogueBranch: DialogueBranchNode,
   formulaNote: FormulaNoteNode,
 } as const satisfies NodeTypes;
 
@@ -152,37 +148,6 @@ function sameIdSet(a: readonly string[], b: readonly string[]): boolean {
     if (!set.has(id)) return false;
   }
   return true;
-}
-
-function shortFileName(repoPath: string): string {
-  const parts = repoPath.split("/");
-  return parts[parts.length - 1] || repoPath;
-}
-
-function sampleEdgePolyline(
-  pathEl: SVGPathElement,
-  wrapperRect: DOMRect
-): MapPoint[] | null {
-  if (
-    typeof pathEl.getTotalLength !== "function" ||
-    typeof pathEl.getPointAtLength !== "function"
-  ) {
-    return null;
-  }
-  const len = pathEl.getTotalLength();
-  if (!Number.isFinite(len) || len <= 0) return null;
-  const ctm = pathEl.getScreenCTM();
-  if (!ctm) return null;
-  const steps = Math.max(16, Math.min(48, Math.ceil(len / 12)));
-  const pts: MapPoint[] = [];
-  for (let i = 0; i <= steps; i++) {
-    const pt = pathEl.getPointAtLength((i / steps) * len);
-    pts.push({
-      x: pt.x * ctm.a + pt.y * ctm.c + ctm.e - wrapperRect.left,
-      y: pt.x * ctm.b + pt.y * ctm.d + ctm.f - wrapperRect.top,
-    });
-  }
-  return pts;
 }
 
 function nudgeForCollision(
@@ -233,9 +198,9 @@ function cachedData<T extends Record<string, unknown>>(
 
 function buildGraphFromQuestion(
   question: QuestionEntry,
-  knownDialoguePaths: ReadonlySet<string>,
+  _knownDialoguePaths: ReadonlySet<string>,
   selectedNodeIds: ReadonlySet<string>,
-  selectedEdgeIds: ReadonlySet<string>,
+  _selectedEdgeIds: ReadonlySet<string>,
   spotlightRowId: string | null,
   nodeDataCache?: NodeDataCache,
   castEntries?: readonly { name: string; token_child_id?: string | null }[]
@@ -265,16 +230,7 @@ function buildGraphFromQuestion(
     }
   }
 
-  // Incoming count per dialogue branch path.
-  const incomingCounts = new Map<string, number>();
-  const portalPathSet = new Set<string>(Object.keys(question.canvas.portalNodes));
-  for (const row of question.combinations) {
-    const p = row.dialoguePath.trim();
-    if (!p) continue;
-    portalPathSet.add(p);
-    incomingCounts.set(p, (incomingCounts.get(p) ?? 0) + 1);
-  }
-
+  // Incoming count per dialogue branch path (Shared ×N inline pill on mix cards).
   const nodes: Node[] = [];
   const edges: Edge[] = [];
   const seenNodeIds = new Set<string>();
@@ -327,7 +283,8 @@ function buildGraphFromQuestion(
       } satisfies ThoughtMixNodeData),
     });
 
-    // Dashed guide wire from Question tier socket → Mix card.
+    // Dashed guide wire from Question tier socket → Mix card. The simulator
+    // spotlight now rides this edge (Col 2 reply portals are gone).
     const guideHandle =
       meta.tier === "T1"
         ? "tier-T1"
@@ -347,51 +304,8 @@ function buildGraphFromQuestion(
         edgeKind: "guide",
         rowId: row.id,
         tier: meta.tier,
+        isSpotlight: spotlightRowId === row.id,
       } satisfies FormulaEdgeData,
-    });
-
-    // Solid reply wire from Mix card → Dialogue branch portal.
-    const p = row.dialoguePath.trim();
-    if (p) {
-      const eId = `reply:${row.id}`;
-      edges.push({
-        id: eId,
-        type: "formulaEdge",
-        source: mNodeId,
-        sourceHandle: "reply",
-        target: `b:${p}`,
-        targetHandle: "in",
-        selected: selectedEdgeIds.has(eId),
-        data: {
-          edgeKind: "reply",
-          rowId: row.id,
-          isSpotlight: spotlightRowId === row.id,
-        } satisfies FormulaEdgeData,
-      });
-    }
-  });
-
-  // Col 2: DialogueBranchNodes
-  const sortedPaths = Array.from(portalPathSet).sort();
-  sortedPaths.forEach((p, idx) => {
-    const savedPos = question.canvas.portalNodes[p];
-    const pos = savedPos ?? {
-      x: 912,
-      y: snap(48 + idx * (BRANCH_NODE_SIZE.height + 24)),
-    };
-    const bNodeId = `b:${p}`;
-    seenNodeIds.add(bNodeId);
-    nodes.push({
-      id: bNodeId,
-      type: "dialogueBranch",
-      position: { ...pos },
-      selected: selectedNodeIds.has(bNodeId),
-      data: cachedData(nodeDataCache, bNodeId, {
-        path: p,
-        label: shortFileName(p),
-        incomingCount: incomingCounts.get(p) ?? 0,
-        missing: !knownDialoguePaths.has(p),
-      } satisfies DialogueBranchNodeData),
     });
   });
 
@@ -1231,22 +1145,8 @@ function ThoughtConnectionsWorkspaceInner({
         const combinations = q.combinations.map((r) =>
           r.id === rowId ? { ...r, dialoguePath: clean } : r
         );
-        const portalNodes = Object.prototype.hasOwnProperty.call(
-          q.canvas.portalNodes,
-          clean
-        )
-          ? q.canvas.portalNodes
-          : {
-              ...q.canvas.portalNodes,
-              [clean]: nudgeForCollision(
-                {
-                  x: 912,
-                  y: q.canvas.mixPositions[rowId]?.y ?? 48,
-                },
-                Object.values(q.canvas.portalNodes)
-              ),
-            };
-        return { ...q, combinations, canvas: { ...q.canvas, portalNodes } };
+        // Dialogue lives inline on the mix card; never spawn floating portals.
+        return { ...q, combinations };
       });
     },
     [updateActiveQuestion]
@@ -1457,7 +1357,12 @@ function ThoughtConnectionsWorkspaceInner({
   // -------------------------------------------------------------------------
 
   const handleAddMix = useCallback(
-    (opts?: { slotA?: RecipeSlot | null; position?: { x: number; y: number } }) => {
+    (opts?: {
+      slotA?: RecipeSlot | null;
+      position?: { x: number; y: number };
+      /** Pre-bind a dropped `.dialogue` file (no floating portal is created). */
+      dialoguePath?: string;
+    }) => {
       const created: { id: string | null } = { id: null };
       updateActiveQuestion((q) => {
         const id = generateFormulaUuid("mix");
@@ -1477,7 +1382,7 @@ function ThoughtConnectionsWorkspaceInner({
           slotA: opts?.slotA ?? null,
           slotB: null,
           reply_summary: "",
-          dialoguePath: "",
+          dialoguePath: opts?.dialoguePath ?? "",
         };
         return {
           ...q,
@@ -1590,25 +1495,12 @@ function ThoughtConnectionsWorkspaceInner({
   const handleDeleteSelection = useCallback(() => {
     if (selectedNodeIds.length === 0 && selectedEdgeIds.length === 0) return;
     const nodeSel = new Set(selectedNodeIds);
-    const edgeSel = new Set(selectedEdgeIds);
 
     updateActiveQuestion((q) => {
-      // Cutting reply edges clears `row.dialoguePath` without deleting the portal/mix.
-      const cutRowIds = new Set<string>();
-      for (const eId of edgeSel) {
-        if (eId.startsWith("reply:")) cutRowIds.add(eId.slice("reply:".length));
-      }
-
       // Deleting mix cards removes the rows and their stored coordinates.
       const deletedMixIds = new Set<string>();
       for (const nId of nodeSel) {
         if (nId.startsWith("m:")) deletedMixIds.add(nId.slice(2));
-      }
-
-      // Deleting portal cards unlinks incoming mixes and removes portalNodes key.
-      const deletedBranchPaths = new Set<string>();
-      for (const nId of nodeSel) {
-        if (nId.startsWith("b:")) deletedBranchPaths.add(nId.slice(2));
       }
 
       // Deleting sidecar notes removes them from `canvas.notes`.
@@ -1617,43 +1509,25 @@ function ThoughtConnectionsWorkspaceInner({
         if (nId.startsWith("n:")) deletedNoteIds.add(nId.slice(2));
       }
 
-      if (
-        cutRowIds.size === 0 &&
-        deletedMixIds.size === 0 &&
-        deletedBranchPaths.size === 0 &&
-        deletedNoteIds.size === 0
-      ) {
+      if (deletedMixIds.size === 0 && deletedNoteIds.size === 0) {
         return q;
       }
 
-      const combinations = q.combinations
-        .filter((r) => !deletedMixIds.has(r.id))
-        .map((r) => {
-          if (
-            cutRowIds.has(r.id) ||
-            (r.dialoguePath.trim() && deletedBranchPaths.has(r.dialoguePath.trim()))
-          ) {
-            return { ...r, dialoguePath: "" };
-          }
-          return r;
-        });
+      const combinations = q.combinations.filter((r) => !deletedMixIds.has(r.id));
 
       const mixPositions: Record<string, { x: number; y: number }> = {};
       for (const [k, v] of Object.entries(q.canvas.mixPositions)) {
         if (!deletedMixIds.has(k)) mixPositions[k] = v;
       }
 
-      const portalNodes: Record<string, { x: number; y: number }> = {};
-      for (const [k, v] of Object.entries(q.canvas.portalNodes)) {
-        if (!deletedBranchPaths.has(k)) portalNodes[k] = v;
-      }
-
+      // Legacy portal coordinates are tolerated but never rendered; keep them
+      // untouched for byte-stable sidecar round-trips.
       const notes = q.canvas.notes.filter((n) => !deletedNoteIds.has(n.id));
 
       return {
         ...q,
         combinations,
-        canvas: { ...q.canvas, mixPositions, portalNodes, notes },
+        canvas: { ...q.canvas, mixPositions, notes },
       };
     });
 
@@ -1677,7 +1551,6 @@ function ThoughtConnectionsWorkspaceInner({
         ...prev.canvas,
         questionPos: laid.questionPos,
         mixPositions: laid.mixPositions,
-        portalNodes: laid.portalNodes,
       },
     }));
     requestAnimationFrame(() => {
@@ -1689,22 +1562,11 @@ function ThoughtConnectionsWorkspaceInner({
   // React Flow event handlers
   // -------------------------------------------------------------------------
 
-  const handleConnect = useCallback(
-    (conn: Connection) => {
-      if (!conn.source || !conn.target) return;
-      // Enforce max 1 outgoing reply wire per ThoughtMixNode → DialogueBranchNode.
-      if (conn.source.startsWith("m:") && conn.target.startsWith("b:")) {
-        const rowId = conn.source.slice(2);
-        const path = conn.target.slice(2);
-        onAssignMixDialogue(rowId, path);
-      } else if (conn.source.startsWith("b:") && conn.target.startsWith("m:")) {
-        const rowId = conn.target.slice(2);
-        const path = conn.source.slice(2);
-        onAssignMixDialogue(rowId, path);
-      }
-    },
-    [onAssignMixDialogue]
-  );
+  // Dialogue wires are gone: `.dialogue` binding happens inline on the mix
+  // card (pill, picker, drop zone), so canvas connections are not offered.
+  const handleConnect = useCallback((_conn: Connection) => {
+    /* no-op */
+  }, []);
 
   const handleNodeDragStop = useCallback(
     (_e: unknown, _node: Node, draggedNodes: Node[]) => {
@@ -1712,7 +1574,7 @@ function ThoughtConnectionsWorkspaceInner({
       updateActiveQuestion((q) => {
         let questionPos = q.canvas.questionPos;
         let mixPositions = q.canvas.mixPositions;
-        let portalNodes = q.canvas.portalNodes;
+        const { portalNodes } = q.canvas;
         let notes = q.canvas.notes;
         let touched = false;
 
@@ -1724,10 +1586,6 @@ function ThoughtConnectionsWorkspaceInner({
           } else if (n.id.startsWith("m:")) {
             const rowId = n.id.slice(2);
             mixPositions = { ...mixPositions, [rowId]: snapped };
-            touched = true;
-          } else if (n.id.startsWith("b:")) {
-            const path = n.id.slice(2);
-            portalNodes = { ...portalNodes, [path]: snapped };
             touched = true;
           } else if (n.id.startsWith("n:")) {
             const noteId = n.id.slice(2);
@@ -1749,25 +1607,22 @@ function ThoughtConnectionsWorkspaceInner({
   );
 
   const handleSelectionChange = useCallback(
-    ({ nodes: selNodes, edges: selEdges }: OnSelectionChangeParams) => {
+    ({ nodes: selNodes }: OnSelectionChangeParams) => {
       const nIds = selNodes.map((n) => n.id);
-      const eIds = selEdges.map((e) => e.id).filter((id) => id.startsWith("reply:"));
-      // Order-insensitive comparison: the listener walks `nodeLookup`
-      // insertion order while the id state keeps click order — without this,
-      // an unchanged selection could still look "different" and ping-pong.
+      // Guide wires are render-only (selectable:false) — edge selection is
+      // no longer a concept since reply portals were removed.
       setSelectedNodeIds((prev) => (sameIdSet(prev, nIds) ? prev : nIds));
-      setSelectedEdgeIds((prev) => (sameIdSet(prev, eIds) ? prev : eIds));
+      setSelectedEdgeIds((prev) => (prev.length === 0 ? prev : []));
     },
     []
   );
 
   const handleEdgeClick = useCallback(
-    (_e: React.MouseEvent, edge: Edge) => {
-      if (toolMode === "cut" && edge.id.startsWith("reply:")) {
-        onClearMixDialogue(edge.id.slice("reply:".length));
-      }
+    (_e: React.MouseEvent, _edge: Edge) => {
+      // No cuttable wires remain on the Thought Connections canvas:
+      // `.dialogue` unbinding happens through the mix card's `×` control.
     },
-    [toolMode, onClearMixDialogue]
+    []
   );
 
   // Canvas drag-over & drop for sidebar `.dialogue` files and Words rows.
@@ -1799,22 +1654,17 @@ function ThoughtConnectionsWorkspaceInner({
             return;
           }
           const clean = parsed.path.trim();
-          updateActiveQuestion((q) => {
-            if (Object.prototype.hasOwnProperty.call(q.canvas.portalNodes, clean)) {
-              return q;
-            }
-            const pos = nudgeForCollision(
+          // Empty-canvas drops spawn a draft mix card pre-bound to the file —
+          // never a floating portal node (mix cards own their `.dialogue`).
+          handleAddMix({
+            position: nudgeForCollision(
               flowPos,
-              Object.values(q.canvas.portalNodes)
-            );
-            return {
-              ...q,
-              canvas: {
-                ...q.canvas,
-                portalNodes: { ...q.canvas.portalNodes, [clean]: pos },
-              },
-            };
+              Object.values(activeQRef.current?.canvas.mixPositions ?? {})
+            ),
+            dialoguePath: clean,
           });
+          setCanvasDropHint("Draft mix created — assign both thoughts.");
+          setTimeout(() => setCanvasDropHint(null), 1800);
         } catch {
           /* ignore malformed drag payload */
         }
@@ -1879,7 +1729,7 @@ function ThoughtConnectionsWorkspaceInner({
     }
   };
 
-  const handleOverlayPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handleOverlayPointerUp = (_e: React.PointerEvent<HTMLDivElement>) => {
     const rect = wrapperRef.current?.getBoundingClientRect();
 
     if (toolMode === "lasso" && lassoRef.current.length > 0) {
@@ -1914,42 +1764,12 @@ function ThoughtConnectionsWorkspaceInner({
       const span = Math.hypot(end.x - start.x, end.y - start.y);
 
       if (span < CUT_DRAG_THRESHOLD) {
-        // Click fallback: temporarily check element under pointer.
-        const el = e.currentTarget;
-        const prev = el.style.pointerEvents;
-        el.style.pointerEvents = "none";
-        const hit = document.elementFromPoint(e.clientX, e.clientY);
-        el.style.pointerEvents = prev;
-        const edgePath = hit
-          ?.closest(".react-flow__edge")
-          ?.querySelector<SVGPathElement>(".mss-formula-reply-edge");
-        const rowId = edgePath?.dataset.rowId;
-        if (rowId) onClearMixDialogue(rowId);
+        // Click fallback: no cuttable wires remain on this canvas.
         return;
       }
 
-      // Knife-slice all intersected reply edges in ONE atomic undoable update.
-      const pathEls =
-        wrapperRef.current?.querySelectorAll<SVGPathElement>(
-          ".mss-formula-reply-edge"
-        ) ?? [];
-      const cutRowIds = new Set<string>();
-      pathEls.forEach((pathEl) => {
-        const rowId = pathEl.dataset.rowId;
-        if (!rowId) return;
-        const poly = sampleEdgePolyline(pathEl, rect);
-        if (poly && polylinesIntersect(stroke, poly)) {
-          cutRowIds.add(rowId);
-        }
-      });
-      if (cutRowIds.size > 0) {
-        updateActiveQuestion((q) => ({
-          ...q,
-          combinations: q.combinations.map((r) =>
-            cutRowIds.has(r.id) ? { ...r, dialoguePath: "" } : r
-          ),
-        }));
-      }
+      // Reply-edge knife slicing is obsolete: `.dialogue` unbinding lives on
+      // the mix card's `×` control.
     }
   };
 
@@ -2174,12 +1994,26 @@ function ThoughtConnectionsWorkspaceInner({
 
   const handleFocusIssue = useCallback(
     (diag: FormulaLintDiagnostic) => {
+      const normPath = (p: string) =>
+        p
+          .trim()
+          .replace(/\\/g, "/")
+          .replace(/^\/+/, "")
+          .replace(/^(\.\/)+/, "")
+          .replace(/\/+$/, "");
+      // Branch-lint diagnostics with only a dialoguePath now focus the first
+      // mix card owning that path (reply portals no longer exist).
+      const rowForPath = diag.dialoguePath
+        ? activeQRef.current?.combinations.find(
+            (r) => normPath(r.dialoguePath) === normPath(diag.dialoguePath!)
+          )
+        : undefined;
       const targetId = diag.rowId
         ? `m:${diag.rowId}`
-        : diag.dialoguePath
-          ? `b:${diag.dialoguePath}`
-          : diag.questionId
-            ? `q:${diag.questionId}`
+        : rowForPath
+          ? `m:${rowForPath.id}`
+          : diag.dialoguePath || diag.questionId
+            ? `q:${activeQRef.current?.question_id ?? ""}`
             : null;
       if (diag.questionId && diag.questionId !== activeQRef.current?.question_id) {
         pendingFocusNodeIdRef.current = targetId;

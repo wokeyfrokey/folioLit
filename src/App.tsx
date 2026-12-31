@@ -116,6 +116,7 @@ import {
   lintThoughtFormulas,
   parseThoughtFormulas,
   renameQuestionSpeaker,
+  setBranchNextQuestion,
   slugifyFormulaId,
   type ThoughtFormulasDocument,
 } from "@core/thought-formulas";
@@ -573,9 +574,30 @@ function AppInner() {
     redo: redoMapSnapshot,
     clear: clearMapHistory,
     clearAll: clearAllMapHistory,
+    depth: mapHistoryDepth,
     canUndo: canUndoMap,
     canRedo: canRedoMap,
   } = useFolioMapHistory(activeMapPath);
+
+  /** One composite undo entry pairing a `.foliomap` step with the
+   *  `thought_formulas.branch_links` write it came from, so a single map
+   *  Ctrl+Z/Ctrl+Shift+Z reverts/reapplies BOTH stores together. */
+  const branchLinkPairRef = useRef<{
+    path: string;
+    mapBefore: FolioMapDocument;
+    mapNext: FolioMapDocument;
+    formulasBefore: ThoughtFormulasDocument;
+    formulasNext: ThoughtFormulasDocument;
+    mapPastDepth: number;
+  } | null>(null);
+  const branchLinkRedoRef = useRef<{
+    path: string;
+    mapBefore: FolioMapDocument;
+    mapNext: FolioMapDocument;
+    formulasBefore: ThoughtFormulasDocument;
+    formulasNext: ThoughtFormulasDocument;
+    futureDepth: number;
+  } | null>(null);
 
   const {
     record: recordFormulasSnapshot,
@@ -1228,12 +1250,40 @@ function AppInner() {
     if (!source || !path) return;
     const current = source.folioMaps?.[path];
     if (!current) return;
+    const currentFormulas =
+      source.thoughtFormulas ?? createEmptyThoughtFormulas();
+    const pair = branchLinkPairRef.current;
+    if (
+      pair &&
+      pair.path === path &&
+      pair.mapNext === current &&
+      pair.formulasNext === currentFormulas &&
+      mapHistoryDepth(path).past === pair.mapPastDepth
+    ) {
+      // Paired branch_links step: revert the map AND the sidecar at once.
+      branchLinkPairRef.current = null;
+      undoMapSnapshot(path, current);
+      const futureDepth = mapHistoryDepth(path).future;
+      branchLinkRedoRef.current = { ...pair, futureDepth };
+      undoFormulasSnapshot(currentFormulas);
+      setProject((p) =>
+        p
+          ? {
+              ...p,
+              folioMaps: { ...(p.folioMaps ?? {}), [path]: pair.mapBefore },
+              thoughtFormulas: pair.formulasBefore,
+            }
+          : p
+      );
+      return;
+    }
+    branchLinkRedoRef.current = null;
     const restored = undoMapSnapshot(path, current);
     if (!restored) return;
     setProject((p) =>
       p ? { ...p, folioMaps: { ...(p.folioMaps ?? {}), [path]: restored } } : p
     );
-  }, [undoMapSnapshot]);
+  }, [undoMapSnapshot, undoFormulasSnapshot, mapHistoryDepth]);
 
   const handleMapRedo = useCallback(() => {
     const source = projectRef.current;
@@ -1241,12 +1291,37 @@ function AppInner() {
     if (!source || !path) return;
     const current = source.folioMaps?.[path];
     if (!current) return;
+    const currentFormulas =
+      source.thoughtFormulas ?? createEmptyThoughtFormulas();
+    const pair = branchLinkRedoRef.current;
+    if (
+      pair &&
+      pair.path === path &&
+      pair.mapBefore === current &&
+      pair.formulasBefore === currentFormulas &&
+      mapHistoryDepth(path).future === pair.futureDepth
+    ) {
+      // Paired branch_links step: re-apply the map AND the sidecar at once.
+      branchLinkRedoRef.current = null;
+      redoMapSnapshot(path, current);
+      redoFormulasSnapshot(currentFormulas);
+      setProject((p) =>
+        p
+          ? {
+              ...p,
+              folioMaps: { ...(p.folioMaps ?? {}), [path]: pair.mapNext },
+              thoughtFormulas: pair.formulasNext,
+            }
+          : p
+      );
+      return;
+    }
     const reapplied = redoMapSnapshot(path, current);
     if (!reapplied) return;
     setProject((p) =>
       p ? { ...p, folioMaps: { ...(p.folioMaps ?? {}), [path]: reapplied } } : p
     );
-  }, [redoMapSnapshot]);
+  }, [redoMapSnapshot, redoFormulasSnapshot, mapHistoryDepth]);
 
   const handleCreateMap = useCallback(
     (rawName: string, mode: FolioMapMode = "agnostic") => {
@@ -1422,6 +1497,57 @@ function AppInner() {
       setProject((prev) => (prev ? { ...prev, thoughtFormulas: next } : prev));
     },
     [recordFormulasSnapshot]
+  );
+
+  /**
+   * Two-way `branch_links` sync from Story Map wiring: writes
+   * `branch_links[dialoguePath].next_question_id` (single source of truth)
+   * and records ONE map undo step (plus an optional paired `.foliomap`
+   * mutation) so a single map Ctrl+Z reverts both stores.
+   */
+  const handleSetBranchLinkNextQuestion = useCallback(
+    (
+      dialoguePath: string,
+      nextQuestionId: string | null,
+      mapNext?: FolioMapDocument
+    ) => {
+      const source = projectRef.current;
+      const path = activeMapPathRef.current;
+      if (!source || !path) return;
+      const mapBefore = source.folioMaps?.[path];
+      if (!mapBefore) return;
+      const formulasBefore =
+        source.thoughtFormulas ?? createEmptyThoughtFormulas();
+      const formulasNext = setBranchNextQuestion(
+        formulasBefore,
+        dialoguePath,
+        nextQuestionId
+      );
+      const nextMap = mapNext ?? mapBefore;
+      if (formulasNext === formulasBefore && nextMap === mapBefore) return;
+      recordMapSnapshot(path, mapBefore);
+      const mapPastDepth = mapHistoryDepth(path).past;
+      branchLinkPairRef.current = {
+        path,
+        mapBefore,
+        mapNext: nextMap,
+        formulasBefore,
+        formulasNext,
+        mapPastDepth,
+      };
+      branchLinkRedoRef.current = null;
+      recordFormulasSnapshot(formulasBefore);
+      setProject((p) =>
+        p
+          ? {
+              ...p,
+              folioMaps: { ...(p.folioMaps ?? {}), [path]: nextMap },
+              thoughtFormulas: formulasNext,
+            }
+          : p
+      );
+    },
+    [recordMapSnapshot, recordFormulasSnapshot, mapHistoryDepth]
   );
 
   const handleFormulasUndo = useCallback(() => {
@@ -3386,6 +3512,8 @@ function AppInner() {
                             navigateRoute("thoughts");
                           },
                           onOpenBranchLink: handleOpenBranchLink,
+                          onSetBranchLinkNextQuestion:
+                            handleSetBranchLinkNextQuestion,
                           onChange: handleMapChange,
                           onOpenScript: openScriptFromMap,
                           onFocusFolder: focusFolderFromMap,

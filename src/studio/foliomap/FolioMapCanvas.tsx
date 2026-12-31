@@ -46,6 +46,7 @@ import {
 } from "lucide-react";
 import {
   addFolioMapEdge,
+  BRANCH_LINK_EDGE_PREFIX,
   computeParallelEdgeOffsets,
   computeWeekFlowArrangement,
   computeWeekFlowGates,
@@ -58,8 +59,10 @@ import {
   nextFolioMapId,
   pasteFolioMapClipboard,
   polylinesIntersect,
+  projectWeekFlowBranchLinkEdges,
   projectWeekFlowQuestion,
   pruneDanglingWeekFlowRowEdges,
+  WEEK_FLOW_ROW_HANDLE_PREFIX,
   type FolioMapClipboard,
   type FolioMapDocument,
   type FolioMapMilestoneData,
@@ -488,6 +491,31 @@ function docToEdges(
     };
   });
 
+  // Live `branch_links` row → beat wires: one dashed green edge per combo row
+  // whose `.dialogue` carries a `next_question_id` pointing at a beat present
+  // on this map. Render-only (never persisted), selectable and cuttable —
+  // cutting syncs `next_question_id` back to END. Already deduped against
+  // identical persisted wires by the core projection.
+  for (const pe of projectWeekFlowBranchLinkEdges(renderDoc, formulas)) {
+    const dialoguePath = pe.projectedBranchLink?.dialoguePath ?? "";
+    edges.push({
+      id: pe.id,
+      type: "mapEdge",
+      source: pe.source,
+      target: pe.target,
+      sourceHandle: pe.sourceHandle,
+      targetHandle: pe.targetHandle,
+      label: "→ NEXT",
+      animated: false,
+      data: {
+        parallelOffset: 0,
+        edgeLabel: "→ NEXT",
+        projectedFromBranchLink: true,
+        branchLinkPath: dialoguePath,
+      },
+    });
+  }
+
   // Read-only Thought Connections continuation projection: dashed portal →
   // beat edges sourced from `branch_links`. Render-only (never persisted),
   // non-selectable, cut-immune; skipped when a manual edge already connects
@@ -587,6 +615,15 @@ export interface FolioMapCanvasProps {
   /** Read-only `branch_links` teleport: focus that `.dialogue` path's Next
    *  Question picker in Thought Connections. */
   onOpenBranchLink?: (dialoguePath: string) => void;
+  /** Two-way `branch_links` sync: Story Map row-handle wires write
+   *  `branch_links[path].next_question_id` as the single source of truth
+   *  (`null` = END). Optional `mapNext` commits the paired `.foliomap`
+   *  mutation in the same undoable step. */
+  onSetBranchLinkNextQuestion?: (
+    dialoguePath: string,
+    nextQuestionId: string | null,
+    mapNext?: FolioMapDocument
+  ) => void;
   onChange: (next: FolioMapDocument) => void;
   onOpenScript: (repoPath: string) => void;
   onFocusFolder: (repoPath: string) => void;
@@ -615,6 +652,7 @@ function FolioMapCanvasInner({
   castEntries,
   onOpenQuestion,
   onOpenBranchLink,
+  onSetBranchLinkNextQuestion,
   onChange,
   onOpenScript,
   onFocusFolder,
@@ -656,6 +694,46 @@ function FolioMapCanvasInner({
   const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
   const [selectedEdgeIds, setSelectedEdgeIds] = useState<string[]>([]);
   const [arranging, setArranging] = useState(false);
+  /** Transient toast pill for `branch_links` wire feedback (sync / hints). */
+  const [wireHint, setWireHint] = useState<string | null>(null);
+  const wireHintTimer = useRef<number | null>(null);
+  const showWireHint = useCallback((message: string) => {
+    setWireHint(message);
+    if (wireHintTimer.current !== null) {
+      window.clearTimeout(wireHintTimer.current);
+    }
+    wireHintTimer.current = window.setTimeout(() => {
+      setWireHint(null);
+      wireHintTimer.current = null;
+    }, 2400);
+  }, []);
+  useEffect(
+    () => () => {
+      if (wireHintTimer.current !== null) {
+        window.clearTimeout(wireHintTimer.current);
+      }
+    },
+    []
+  );
+
+  /** Normalized `.dialogue` path bound to a combo row of a formula question. */
+  const rowDialoguePath = useCallback(
+    (questionId: string, rowId: string): string => {
+      for (const q of formulas?.questions ?? []) {
+        if (q.question_id !== questionId) continue;
+        const row = q.combinations.find((r) => r.id === rowId);
+        return row ? normalizeBranchKey(row.dialoguePath) : "";
+      }
+      return "";
+    },
+    [formulas]
+  );
+
+  /** Question id carried by a `questionBeat` node (`""` when absent). */
+  const beatQuestionId = (node: FolioMapNode | undefined): string =>
+    node?.type === "questionBeat"
+      ? ((node.data as FolioMapQuestionBeatData).questionId ?? "")
+      : "";
 
   useEffect(() => {
     setMobilePaletteOpen(false);
@@ -933,48 +1011,157 @@ function FolioMapCanvasInner({
   const onConnect = useCallback(
     (c: Connection) => {
       if (!c.source || !c.target) return;
-      commit((d) => {
-        let sourceId = c.source!;
-        let targetId = c.target!;
-        let sourceHandle = c.sourceHandle;
-        let targetHandle = c.targetHandle;
-        if (
-          !isWeekFlowRowHandle(sourceHandle) &&
-          isWeekFlowRowHandle(targetHandle) &&
-          d.nodes.find((n) => n.id === targetId)?.type === "questionBeat"
-        ) {
-          const tmpId = sourceId;
-          sourceId = targetId;
-          targetId = tmpId;
-          const tmpH = sourceHandle;
-          sourceHandle = targetHandle;
-          targetHandle = tmpH;
-        }
-        const src = d.nodes.find((n) => n.id === sourceId);
-        const tgt = d.nodes.find((n) => n.id === targetId);
-        const weekFlowMode = (d.mode ?? "agnostic") === "week_flow";
-        // Loop-back tagging: hub incoming/outgoing edges are loop/condition
-        // returns; in Week Flow, non-milestone edges jumping strictly leftward
-        // to an earlier rank column are also loop-backs.
-        const loopBack = Boolean(
-          src &&
-            (src.type === "hub" ||
-              tgt?.type === "hub" ||
-              (weekFlowMode &&
-                tgt &&
-                tgt.type !== "milestone" &&
-                tgt.position.x + 48 < src.position.x))
+      const d = docRef.current;
+      let sourceId = c.source;
+      let targetId = c.target;
+      let sourceHandle = c.sourceHandle;
+      let targetHandle = c.targetHandle;
+      if (
+        !isWeekFlowRowHandle(sourceHandle) &&
+        isWeekFlowRowHandle(targetHandle) &&
+        d.nodes.find((n) => n.id === targetId)?.type === "questionBeat"
+      ) {
+        const tmpId = sourceId;
+        sourceId = targetId;
+        targetId = tmpId;
+        const tmpH = sourceHandle;
+        sourceHandle = targetHandle;
+        targetHandle = tmpH;
+      }
+      const src = d.nodes.find((n) => n.id === sourceId);
+      const tgt = d.nodes.find((n) => n.id === targetId);
+      const weekFlowMode = (d.mode ?? "agnostic") === "week_flow";
+      // Loop-back tagging: hub incoming/outgoing edges are loop/condition
+      // returns; in Week Flow, non-milestone edges jumping strictly leftward
+      // to an earlier rank column are also loop-backs.
+      const loopBack = Boolean(
+        src &&
+          (src.type === "hub" ||
+            tgt?.type === "hub" ||
+            (weekFlowMode &&
+              tgt &&
+              tgt.type !== "milestone" &&
+              tgt.position.x + 48 < src.position.x))
+      );
+
+      // Live `branch_links` wire: a `row:<comboId>` handle dragged onto a
+      // question beat writes the sidecar (single source of truth) instead of
+      // persisting a duplicate `.foliomap` edge. The card-level `out` header
+      // handle stays a map-only convenience wire.
+      if (
+        onSetBranchLinkNextQuestion &&
+        isWeekFlowRowHandle(sourceHandle) &&
+        src?.type === "questionBeat" &&
+        tgt?.type === "questionBeat"
+      ) {
+        const rowId = (sourceHandle as string).slice(
+          WEEK_FLOW_ROW_HANDLE_PREFIX.length
         );
-        return addFolioMapEdge(d, {
+        const dialoguePath = rowDialoguePath(beatQuestionId(src), rowId);
+        const nextQuestionId = beatQuestionId(tgt);
+        if (dialoguePath && nextQuestionId) {
+          // Strip a redundant legacy persisted wire on the same triple so the
+          // projection never shadows a writer's manual edge twice.
+          const dup = d.edges.find(
+            (e) =>
+              e.source === src.id &&
+              e.target === tgt.id &&
+              (e.sourceHandle ===
+                `${WEEK_FLOW_ROW_HANDLE_PREFIX}${rowId}` ||
+                e.sourceHandle === "out" ||
+                !e.sourceHandle)
+          );
+          const mapNext = dup ? cutFolioMapEdges(d, [dup.id]) : undefined;
+          onSetBranchLinkNextQuestion(dialoguePath, nextQuestionId, mapNext);
+          showWireHint("NEXT linked — branch_links updated");
+          return;
+        }
+        if (!dialoguePath) {
+          showWireHint("Assign a .dialogue file to sync NEXT:");
+        }
+      }
+      commit((dd) =>
+        addFolioMapEdge(dd, {
           source: sourceId,
           target: targetId,
           sourceHandle,
           targetHandle,
           ...(loopBack ? { isLoopBack: true, role: "loop_back" } : {}),
-        });
-      });
+        })
+      );
     },
-    [commit]
+    [commit, onSetBranchLinkNextQuestion, rowDialoguePath, showWireHint]
+  );
+
+  /**
+   * Delete/cut sync for `branch_links` wires. Projected `branchlink:` edges
+   * only clear `next_question_id` (nothing is persisted); legacy persisted
+   * row→beat duplicates whose triple matches the live link are removed from
+   * `.foliomap` inside the same paired undo step. Returns the handled edge
+   * ids so callers skip their own commit for them.
+   */
+  const syncBranchLinkCuts = useCallback(
+    (edgeIds: readonly string[]): Set<string> => {
+      const handled = new Set<string>();
+      if (!onSetBranchLinkNextQuestion || edgeIds.length === 0) return handled;
+      const d = docRef.current;
+      const byId = new Map(
+        projectWeekFlowBranchLinkEdges(d, formulas).map((e) => [e.id, e])
+      );
+      const legacyIds: string[] = [];
+      const legacyPaths: string[] = [];
+      for (const id of edgeIds) {
+        const pe = byId.get(id);
+        if (pe) {
+          if (pe.projectedBranchLink) {
+            onSetBranchLinkNextQuestion(
+              pe.projectedBranchLink.dialoguePath,
+              null
+            );
+            showWireHint("NEXT cleared — wire cut back to END");
+          }
+          handled.add(id);
+          continue;
+        }
+        if (id.startsWith(BRANCH_LINK_EDGE_PREFIX)) {
+          handled.add(id);
+          continue;
+        }
+        const e = d.edges.find((x) => x.id === id);
+        if (!e || !isWeekFlowRowHandle(e.sourceHandle)) continue;
+        const src = d.nodes.find((n) => n.id === e.source);
+        const nextQuestionId = beatQuestionId(
+          d.nodes.find((n) => n.id === e.target)
+        );
+        if (src?.type !== "questionBeat" || !nextQuestionId) continue;
+        const rowId = (e.sourceHandle as string).slice(
+          WEEK_FLOW_ROW_HANDLE_PREFIX.length
+        );
+        const dialoguePath = rowDialoguePath(beatQuestionId(src), rowId);
+        if (!dialoguePath) continue;
+        const linked =
+          (formulas?.branch_links?.[dialoguePath]?.next_question_id ?? null) ===
+          nextQuestionId;
+        if (linked) {
+          legacyIds.push(id);
+          legacyPaths.push(dialoguePath);
+        }
+      }
+      if (legacyIds.length > 0) {
+        legacyIds.forEach((id) => handled.add(id));
+        const mapNext = cutFolioMapEdges(d, legacyIds);
+        legacyPaths.forEach((path, i) => {
+          onSetBranchLinkNextQuestion(
+            path,
+            null,
+            i === legacyPaths.length - 1 ? mapNext : undefined
+          );
+        });
+        showWireHint("NEXT cleared — wire cut back to END");
+      }
+      return handled;
+    },
+    [formulas, onSetBranchLinkNextQuestion, rowDialoguePath, showWireHint]
   );
 
   const onToggleBeatCollapse = useCallback(
@@ -1005,12 +1192,14 @@ function FolioMapCanvasInner({
 
   const onCutEdge = useCallback(
     (edgeId: string) => {
-      // Render-only `branch_links` projections are cut-immune (source of
-      // truth stays in Thought Connections; `.foliomap` never persists them).
+      // Render-only portal `branch_links` projections are cut-immune (their
+      // source of truth stays in Thought Connections Entry links).
       if (edgeId.startsWith(PROJECTED_EDGE_PREFIX)) return;
+      const handled = syncBranchLinkCuts([edgeId]);
+      if (handled.has(edgeId)) return;
       commit((d) => cutFolioMapEdges(d, [edgeId]));
     },
-    [commit]
+    [commit, syncBranchLinkCuts]
   );
 
   const onNodesDelete = useCallback(
@@ -1027,17 +1216,23 @@ function FolioMapCanvasInner({
         .map((e) => e.id)
         .filter((id) => !id.startsWith(PROJECTED_EDGE_PREFIX));
       if (ids.length === 0) return;
-      commit((d) => cutFolioMapEdges(d, ids));
+      const handled = syncBranchLinkCuts(ids);
+      const remaining = ids.filter((id) => !handled.has(id));
+      if (remaining.length === 0) return;
+      commit((d) => cutFolioMapEdges(d, remaining));
     },
-    [commit]
+    [commit, syncBranchLinkCuts]
   );
 
   const handleDeleteSelected = useCallback(() => {
     const nIds = Array.from(selectedNodeIdsRef.current);
     const eIds = Array.from(selectedEdgeIdsRef.current);
     if (nIds.length === 0 && eIds.length === 0) return;
-    commit((d) => deleteFolioMapSelection(d, nIds, eIds));
-  }, [commit]);
+    const handled = syncBranchLinkCuts(eIds);
+    const remainingEdgeIds = eIds.filter((id) => !handled.has(id));
+    if (nIds.length === 0 && remainingEdgeIds.length === 0) return;
+    commit((d) => deleteFolioMapSelection(d, nIds, remainingEdgeIds));
+  }, [commit, syncBranchLinkCuts]);
 
   const handleCopy = useCallback(() => {
     const sel = selectedNodeIdsRef.current;
@@ -2009,6 +2204,22 @@ function FolioMapCanvasInner({
             {mode === "week_flow"
               ? "Drop to place it on the Week Flow map"
               : "Drop to place a portal here"}
+          </div>
+        )}
+
+        {wireHint && (
+          <div
+            data-testid="mss-map-wire-hint"
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none absolute left-1/2 top-14 z-30 -translate-x-1/2 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm"
+            style={{
+              borderColor: "#059669",
+              background: "color-mix(in srgb, #059669 10%, var(--mss-card-bg))",
+              color: "#047857",
+            }}
+          >
+            {wireHint}
           </div>
         )}
 

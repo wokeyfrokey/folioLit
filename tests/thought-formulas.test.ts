@@ -710,7 +710,7 @@ describe("GitHub sync plan, scope allowlist & baseline rebase", () => {
 });
 
 describe("Sugiyama adapter & isolated history engine", () => {
-  it("lays out 3 columns in strict T1 -> T2 -> T3 -> Draft order with zero overlap", async () => {
+  it("lays out 2 columns in strict T1 -> T2 -> T3 -> Draft order with zero overlap", async () => {
     const q = makeSampleDoc().questions[0]!;
     const layout = await computeFormulaSugiyamaLayout(q);
     expect(layout.questionPos.x).toBe(48);
@@ -718,10 +718,28 @@ describe("Sugiyama adapter & isolated history engine", () => {
     expect(layout.mixPositions.mix_t1!.y).toBeLessThan(layout.mixPositions.mix_t2!.y);
     expect(layout.mixPositions.mix_t2!.y).toBeLessThan(layout.mixPositions.mix_t3_double_feel!.y);
     expect(layout.mixPositions.mix_t3_converge!.y).toBeLessThan(layout.mixPositions.mix_draft!.y);
-    const portalYs = Object.values(layout.portalNodes).map((p) => p.y).sort((a, b) => a - b);
-    for (let i = 1; i < portalYs.length; i++) {
-      expect(portalYs[i]!).toBeGreaterThanOrEqual(portalYs[i - 1]! + 56);
+    // Mix cards never overlap vertically.
+    const mixYs = Object.values(layout.mixPositions)
+      .map((p) => p.y)
+      .sort((a, b) => a - b);
+    for (let i = 1; i < mixYs.length; i++) {
+      expect(mixYs[i]!).toBeGreaterThanOrEqual(mixYs[i - 1]! + 224);
     }
+  });
+
+  it("tolerates legacy canvas.portalNodes: parses byte-stable, layout never re-emits them", async () => {
+    const doc = makeSampleDoc();
+    doc.questions[0]!.canvas.portalNodes = {
+      "src/data/dialogue/branches/legacy.dialogue": { x: 912, y: 48 },
+    };
+    const serialized = serializeThoughtFormulas(doc);
+    const reparsed = parseThoughtFormulas(serialized);
+    expect(reparsed.questions[0]!.canvas.portalNodes).toEqual({
+      "src/data/dialogue/branches/legacy.dialogue": { x: 912, y: 48 },
+    });
+    expect(serializeThoughtFormulas(reparsed)).toBe(serialized);
+    const layout = await computeFormulaSugiyamaLayout(doc.questions[0]!);
+    expect((layout as unknown as Record<string, unknown>).portalNodes).toBeUndefined();
   });
 
   it("supports isolated undo and redo snapshots", () => {

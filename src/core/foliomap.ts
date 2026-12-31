@@ -175,6 +175,9 @@ export interface FolioMapEdge {
    *  from forward reachability in gate math. */
   isLoopBack?: boolean;
   role?: string;
+  /** Set only on live `branch_links` projections (never persisted: the
+   *  serializer allow-lists known fields). */
+  projectedBranchLink?: { dialoguePath: string };
 }
 
 export interface FolioMapDocument {
@@ -514,7 +517,15 @@ export function serializeFolioMap(doc: FolioMapDocument): string {
       data: cloneFolioMapNodeData(node.data),
     };
   });
-  const edges = doc.edges.map((edge) => {
+  const edges = doc.edges
+    // Live `branch_links` projections are render-only: never let a merged
+    // working document leak them into the persisted `.foliomap`.
+    .filter(
+      (edge) =>
+        edge.projectedBranchLink === undefined &&
+        !isProjectedBranchLinkEdgeId(edge.id)
+    )
+    .map((edge) => {
     const out: Record<string, unknown> = {
       id: edge.id,
       source: edge.source,
@@ -1204,6 +1215,128 @@ export function pruneDanglingWeekFlowRowEdges(
   return changed ? { ...doc, edges } : doc;
 }
 
+/**
+ * Prefix for live, render-only edges projected from
+ * `thought_formulas.branch_links[dialoguePath].next_question_id`. These edges
+ * are NEVER persisted into the `.foliomap` document — the sidecar is the
+ * single source of truth for combo-row → next-question flow.
+ */
+export const BRANCH_LINK_EDGE_PREFIX = "branchlink:";
+
+export function isProjectedBranchLinkEdgeId(id: string): boolean {
+  return id.startsWith(BRANCH_LINK_EDGE_PREFIX);
+}
+
+/** Mirrors `normalizeRepoPath` in `thought-formulas.ts` (kept local so the
+ *  sidecar-key form and row paths agree without exporting internals). */
+function normalizeBranchPathKey(path: string): string {
+  return path
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/\/+/g, "/")
+    .replace(/^\/+/, "")
+    .replace(/^(\.\/)+/, "")
+    .replace(/\/+$/, "");
+}
+
+/**
+ * Pure projection: every `branch_links` entry with a `next_question_id` whose
+ * dialogue path is bound to at least one combo row AND whose target question
+ * exists as a `questionBeat` node in `map` becomes a live edge
+ * `questionBeat(row-owner) --row:<comboId>--> questionBeat(target)`.
+ *
+ * - Shared paths (same `.dialogue` on N rows, incl. cross-question) emit one
+ *   edge per owning row.
+ * - When the owner beat is collapsed (or the row is `draft`, so no `row:`
+ *   handle is rendered) the wire remaps to the card-level `out` handle.
+ * - Drafts already deduped: persisted `.foliomap` edges carrying the exact
+ *   same (source, sourceHandle, target) triple are left untouched and no
+ *   projected twin is emitted for them.
+ */
+export function projectWeekFlowBranchLinkEdges(
+  map: FolioMapDocument,
+  formulas: ThoughtFormulasDocument | null | undefined
+): FolioMapEdge[] {
+  const links = formulas?.branch_links;
+  if (!formulas || !links || Object.keys(links).length === 0) return [];
+
+  // First questionBeat node per question id owns the projection wire.
+  const beatByQuestion = new Map<string, FolioMapNode>();
+  for (const node of map.nodes) {
+    if (node.type !== "questionBeat") continue;
+    const qid = (node.data as { questionId?: unknown }).questionId;
+    if (typeof qid !== "string" || !qid) continue;
+    if (!beatByQuestion.has(qid)) beatByQuestion.set(qid, node);
+  }
+  if (beatByQuestion.size === 0) return [];
+
+  // Normalized dialogue path → owning (beat node, combo row) pairs.
+  const rowsByPath = new Map<string, { beat: FolioMapNode; rowId: string; draft: boolean }[]>();
+  for (const question of formulas.questions) {
+    const beat = beatByQuestion.get(question.question_id);
+    if (!beat) continue;
+    for (const row of question.combinations) {
+      const key = normalizeBranchPathKey(row.dialoguePath);
+      if (!key) continue;
+      const list = rowsByPath.get(key);
+      const draft = deriveTier(row.slotA, row.slotB) === "draft";
+      if (list) list.push({ beat, rowId: row.id, draft });
+      else rowsByPath.set(key, [{ beat, rowId: row.id, draft }]);
+    }
+  }
+  if (rowsByPath.size === 0) return [];
+
+  const persistedTriples = new Set(
+    map.edges.map((e) => `${e.source}\u0000${e.sourceHandle ?? ""}\u0000${e.target}`)
+  );
+
+  const projected: FolioMapEdge[] = [];
+  const seenTriples = new Set<string>();
+  for (const [rawPath, entry] of Object.entries(links)) {
+    const nextQ =
+      typeof entry.next_question_id === "string" && entry.next_question_id.trim()
+        ? entry.next_question_id.trim()
+        : null;
+    if (!nextQ) continue;
+    const target = beatByQuestion.get(nextQ);
+    if (!target) continue;
+    const owners = rowsByPath.get(normalizeBranchPathKey(rawPath));
+    if (!owners) continue;
+    for (const owner of owners) {
+      const ownerCollapsed =
+        (owner.beat.data as { collapsed?: unknown }).collapsed === true;
+      const handle = ownerCollapsed || owner.draft
+        ? "out"
+        : `${WEEK_FLOW_ROW_HANDLE_PREFIX}${owner.rowId}`;
+      const triple = `${owner.beat.id}\u0000${handle}\u0000${target.id}`;
+      if (persistedTriples.has(triple) || seenTriples.has(triple)) continue;
+      seenTriples.add(triple);
+      projected.push({
+        id: `${BRANCH_LINK_EDGE_PREFIX}${owner.beat.id}:row:${owner.rowId}->${target.id}`,
+        source: owner.beat.id,
+        sourceHandle: handle,
+        target: target.id,
+        projectedBranchLink: { dialoguePath: normalizeBranchPathKey(rawPath) },
+      });
+    }
+  }
+  return projected;
+}
+
+/**
+ * Map + live `branch_links` wires merged into one render/compute document.
+ * Persisted `.foliomap` edges are untouched; projected edges are appended
+ * (deduped) so gate math and canvas rendering agree on a single edge set.
+ */
+export function mergeWeekFlowBranchLinkEdges(
+  map: FolioMapDocument,
+  formulas: ThoughtFormulasDocument | null | undefined
+): FolioMapDocument {
+  const projected = projectWeekFlowBranchLinkEdges(map, formulas);
+  if (projected.length === 0) return map;
+  return { ...map, edges: [...map.edges, ...projected] };
+}
+
 /** Resolves the rollup gate kind a milestone carries (explicit or label-based). */
 export function milestoneGateKind(
   data: FolioMapNode["data"]
@@ -1239,7 +1372,10 @@ export function computeWeekFlowGates(
   formulas?: ThoughtFormulasDocument | null,
   castEntries?: readonly WeekFlowCastEntry[]
 ): Record<string, WeekFlowGateRollup> {
-  const effectiveMap = pruneDanglingWeekFlowRowEdges(map, formulas);
+  const effectiveMap = mergeWeekFlowBranchLinkEdges(
+    pruneDanglingWeekFlowRowEdges(map, formulas),
+    formulas
+  );
   const nodeById = new Map(effectiveMap.nodes.map((n) => [n.id, n]));
   const reverseAdj = new Map<string, string[]>();
   for (const edge of effectiveMap.edges) {

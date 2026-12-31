@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import {
   addFolioMapEdge,
+  BRANCH_LINK_EDGE_PREFIX,
   computeWeekFlowArrangement,
   computeWeekFlowGates,
   createEmptyFolioMap,
@@ -13,9 +14,11 @@ import {
   dropRefsInFolioMap,
   findMissingFolioMapRefs,
   isFolioMapPath,
+  mergeWeekFlowBranchLinkEdges,
   nextFolioMapId,
   normalizeFolioMapStem,
   parseFolioMap,
+  projectWeekFlowBranchLinkEdges,
   projectWeekFlowQuestion,
   pruneDanglingWeekFlowRowEdges,
   renameQuestionRefInFolioMap,
@@ -1045,5 +1048,144 @@ describe("Week Flow Map schema, live projections & gate math", () => {
     const pruned = pruneDanglingWeekFlowRowEdges(afterCut, formulas);
     expect(pruned.nodes.some((n) => n.id === "legacy")).toBe(true);
     expect(pruned.edges.some((e) => e.id === "e_leg")).toBe(true);
+  });
+});
+
+describe("WF-BL: branch_links row→beat live projection (map↔sidecar sync)", () => {
+  function blFormulas(
+    links: Record<string, { next_question_id: string | null }>,
+    withDraft = false
+  ): ThoughtFormulasDocument {
+    const questions = [
+      wfQuestion("q1", "Gabriel", [
+        { id: "r1", a: "psp", b: "tired", delta: 1, path: "data/a.dialogue" },
+      ]),
+      // Same `.dialogue` shared across questions (Shared ×2).
+      wfQuestion("q2", "Gabriel", [
+        { id: "r2", a: "psp", b: "mom", delta: 3, path: "data/a.dialogue" },
+      ]),
+      wfQuestion("q3", "Gabriel", [
+        { id: "r3", a: "psp", b: "tired", delta: 2, path: "data/b.dialogue" },
+      ]),
+    ];
+    if (withDraft) {
+      // Half-filled row ⇒ draft tier: no `row:` handle is ever rendered.
+      questions.push(
+        wfQuestion("q4", "Gabriel", [
+          { id: "r4", a: "psp", b: null, delta: 0, path: "data/c.dialogue" },
+        ])
+      );
+    }
+    const doc = wfDoc(questions);
+    doc.branch_links = links;
+    return doc;
+  }
+
+  function blMap(collapsedFirst = false, withQ4 = false): FolioMapDocument {
+    return {
+      version: 1,
+      title: "BL",
+      mode: "week_flow",
+      nodes: [
+        wfNode(
+          "b1",
+          "questionBeat",
+          collapsedFirst ? { questionId: "q1", collapsed: true } : { questionId: "q1" }
+        ),
+        wfNode("b2", "questionBeat", { questionId: "q2" }),
+        wfNode("b3", "questionBeat", { questionId: "q3" }),
+        ...(withQ4 ? [wfNode("b4", "questionBeat", { questionId: "q4" })] : []),
+        wfNode("gabDone", "milestone", { label: "Gab Done", gate: "gab" }),
+      ],
+      edges: [],
+    };
+  }
+  function blMapWithGate(): FolioMapDocument {
+    return blMap();
+  }
+
+  it("BL-01: one wire per owning row (Shared ×N) with branchlink: ids", () => {
+    const formulas = blFormulas({ "data/a.dialogue": { next_question_id: "q3" } });
+    const edges = projectWeekFlowBranchLinkEdges(blMap(), formulas);
+    expect(edges.map((e) => e.id).sort()).toEqual([
+      `${BRANCH_LINK_EDGE_PREFIX}b1:row:r1->b3`,
+      `${BRANCH_LINK_EDGE_PREFIX}b2:row:r2->b3`,
+    ]);
+    const bySource = new Map(edges.map((e) => [e.source, e]));
+    expect(bySource.get("b1")!.sourceHandle).toBe("row:r1");
+    expect(bySource.get("b2")!.sourceHandle).toBe("row:r2");
+    expect(edges.every((e) => e.projectedBranchLink?.dialoguePath === "data/a.dialogue")).toBe(true);
+  });
+
+  it("BL-02: dedupes against identical persisted triples (writer wins)", () => {
+    const formulas = blFormulas({ "data/a.dialogue": { next_question_id: "q3" } });
+    const map = blMap();
+    map.edges.push({
+      id: "e_legacy",
+      source: "b1",
+      sourceHandle: "row:r1",
+      target: "b3",
+    });
+    const edges = projectWeekFlowBranchLinkEdges(map, formulas);
+    expect(edges.map((e) => e.id)).toEqual([
+      `${BRANCH_LINK_EDGE_PREFIX}b2:row:r2->b3`,
+    ]);
+  });
+
+  it("BL-03: collapsed beats and draft rows remap onto the card `out` handle", () => {
+    const formulas = blFormulas(
+      {
+        "data/a.dialogue": { next_question_id: "q3" },
+        "data/c.dialogue": { next_question_id: "q3" },
+      },
+      true
+    );
+    const edges = projectWeekFlowBranchLinkEdges(blMap(true, true), formulas);
+    expect(edges.find((e) => e.source === "b1")!.sourceHandle).toBe("out");
+    expect(edges.find((e) => e.source === "b4")!.sourceHandle).toBe("out");
+    expect(edges.find((e) => e.source === "b2")!.sourceHandle).toBe("row:r2");
+  });
+
+  it("BL-04: END (null), unknown targets and unmapped paths emit nothing", () => {
+    const map = blMap();
+    expect(
+      projectWeekFlowBranchLinkEdges(map, blFormulas({
+        "data/a.dialogue": { next_question_id: null },
+      }))
+    ).toEqual([]);
+    expect(
+      projectWeekFlowBranchLinkEdges(map, blFormulas({
+        "data/a.dialogue": { next_question_id: "ghost" },
+      }))
+    ).toEqual([]);
+    expect(
+      projectWeekFlowBranchLinkEdges(map, blFormulas({
+        "data/zzz.dialogue": { next_question_id: "q3" },
+      }))
+    ).toEqual([]);
+  });
+
+  it("BL-05: gate math traverses merged projected wires", () => {
+    const formulas = blFormulas({ "data/a.dialogue": { next_question_id: "q3" } });
+    const map = blMapWithGate();
+    map.edges.push({ id: "e_b3_gate", source: "b3", target: "gabDone" });
+    const rollups = computeWeekFlowGates(map, formulas, CAST);
+    // b1/b2 reach gabDone ONLY through the projected b1/b2 → b3 wires.
+    expect(rollups.gabDone!.beatIds.sort()).toEqual(["b1", "b2", "b3"]);
+    expect(rollups.gabDone!.gab.min).toBe(1 + 3 + 2);
+    expect(rollups.gabDone!.gab.max).toBe(1 + 3 + 2);
+  });
+
+  it("BL-06: projected wires never persist into .foliomap", () => {
+    const formulas = blFormulas({ "data/a.dialogue": { next_question_id: "q3" } });
+    const merged = mergeWeekFlowBranchLinkEdges(blMap(), formulas);
+    expect(merged.edges.some((e) => e.id.startsWith(BRANCH_LINK_EDGE_PREFIX))).toBe(true);
+    const json = serializeFolioMap(merged);
+    expect(json).not.toContain(BRANCH_LINK_EDGE_PREFIX);
+    expect(json).not.toContain("projectedBranchLink");
+    // Round-trip of a normal doc is untouched by the new edge field.
+    const plain = blMap();
+    expect(serializeFolioMap(plain)).toContain('"edges": []');
+    expect(parseFolioMap(serializeFolioMap(plain))).toEqual(plain);
   });
 });
