@@ -32,6 +32,8 @@ export interface QuestionAnchorNodeData extends Record<string, unknown> {
   question_name: string;
   question_text: string;
   asked_by: string | null;
+  /** Mix counts per tier; tiers with 0 mixes render hollow empty sockets. */
+  tierCounts?: { T1: number; T2: number; T3: number };
 }
 
 export interface ThoughtMixNodeData extends Record<string, unknown> {
@@ -96,6 +98,18 @@ const TIER_STYLE: Record<
     ink: "var(--mss-pill-condition-ink)",
     dot: "#d97706",
   },
+};
+
+/**
+ * Tier sockets bypass the user accent so the chain
+ * `anchor tier dot → dashed tier wire → mix in-dot → tier badge`
+ * reads one color end-to-end (tokens.css `--tier-*`, light + dark).
+ */
+const TIER_SOCKET: Record<DerivedTier, string> = {
+  T1: "var(--tier-t1)",
+  T2: "var(--tier-t2)",
+  T3: "var(--tier-t3)",
+  draft: "var(--tier-draft)",
 };
 
 function shortFileName(repoPath: string): string {
@@ -399,19 +413,42 @@ export const QuestionAnchorNode = React.memo(function QuestionAnchorNode({
         </div>
       </div>
 
-      {/* Three tier guide sockets spaced vertically along the right edge */}
+      {/* Three tier guide sockets spaced vertically along the right edge.
+          Tier-colored (never the webapp accent); hollow when no mix card of
+          that tier exists; Draft rows stay unwired until they resolve. */}
       <div
         className="pointer-events-none absolute inset-y-0 right-0 flex flex-col justify-evenly py-6"
         aria-hidden="true"
       >
         <div className="relative h-4 w-0">
-          <MapSocketHandle id="tier-T1" type="source" position={Position.Right} />
+          <MapSocketHandle
+            id="tier-T1"
+            type="source"
+            position={Position.Right}
+            color={TIER_SOCKET.T1}
+            title={TIER_STYLE.T1.label}
+            empty={(d.tierCounts?.T1 ?? 0) === 0}
+          />
         </div>
         <div className="relative h-4 w-0">
-          <MapSocketHandle id="tier-T2" type="source" position={Position.Right} />
+          <MapSocketHandle
+            id="tier-T2"
+            type="source"
+            position={Position.Right}
+            color={TIER_SOCKET.T2}
+            title={TIER_STYLE.T2.label}
+            empty={(d.tierCounts?.T2 ?? 0) === 0}
+          />
         </div>
         <div className="relative h-4 w-0">
-          <MapSocketHandle id="tier-T3" type="source" position={Position.Right} />
+          <MapSocketHandle
+            id="tier-T3"
+            type="source"
+            position={Position.Right}
+            color={TIER_SOCKET.T3}
+            title={TIER_STYLE.T3.label}
+            empty={(d.tierCounts?.T3 ?? 0) === 0}
+          />
         </div>
       </div>
     </div>
@@ -656,7 +693,13 @@ export const ThoughtMixNode = React.memo(function ThoughtMixNode({
         color: "var(--mss-ink)",
       }}
     >
-      <MapSocketHandle id="in" type="target" position={Position.Left} />
+      <MapSocketHandle
+        id="in"
+        type="target"
+        position={Position.Left}
+        color={TIER_SOCKET[d.tier]}
+        title={TIER_STYLE[d.tier]?.label}
+      />
 
       {/* Header: tier pill + priority steppers + lint indicator */}
       <div

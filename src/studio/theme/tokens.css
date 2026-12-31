@@ -14,6 +14,16 @@
   --mss-cta: var(--accent);
   --mss-cta-hover: var(--accent-strong);
   --mss-cta-ink: var(--accent-contrast);
+
+  /* Semantic tier socket colors (Thought Connections only). These are
+     deliberately NOT the user accent so the Tier Dot → Tier Wire → Tier Dot
+     → Tier Badge chain stays legible under any accent/theme. Light-theme
+     tuned; soft-slate overrides brighter variants below. Matches
+     TIER_STROKE in FormulaEdge.tsx. */
+  --tier-t1: #059669;
+  --tier-t2: #0284c7;
+  --tier-t3: #7c3aed;
+  --tier-draft: #64748b;
 }
 
 :root,
@@ -70,6 +80,11 @@
      settings panel's inline override still wins over this. */
   --accent: #6366f1;
   --accent-strong: #4f46e5;
+  /* Dark-mode lifted tier sockets (same hue family, +1 step of luminance). */
+  --tier-t1: #10b981;
+  --tier-t2: #38bdf8;
+  --tier-t3: #8b5cf6;
+  --tier-draft: #94a3b8;
 }
 
 .mss-frosted {
@@ -133,13 +148,22 @@
   width: 11px;
   height: 11px;
   border-radius: 9999px;
-  background: var(--mss-cta);
+  background: var(--socket-color, var(--mss-cta));
   box-shadow: 0 0 0 2px var(--mss-card-bg);
   opacity: 0.55;
   transition:
     opacity 120ms ease,
     transform 120ms ease,
     box-shadow 120ms ease;
+}
+
+/* Empty tier slot on QuestionAnchorNode: hollow card-filled ring so the node
+   border never slices through it and it reads as an unused socket, not a
+   stray button. Keeps its tier hue via the border. */
+.mss-map-socket-dot--empty {
+  background: var(--mss-card-bg);
+  border: 2px solid var(--socket-color, var(--mss-cta));
+  opacity: 0.45;
 }
 .mss-map-handle:hover .mss-map-socket-dot,
 .mss-map-handle:focus-visible .mss-map-socket-dot,
@@ -148,7 +172,7 @@
   transform: scale(1.3);
   box-shadow:
     0 0 0 2px var(--mss-card-bg),
-    0 0 0 5px color-mix(in srgb, var(--mss-cta) 40%, transparent);
+    0 0 0 5px color-mix(in srgb, var(--socket-color, var(--mss-cta)) 40%, transparent);
 }
 
 @keyframes mss-halo-pulse {

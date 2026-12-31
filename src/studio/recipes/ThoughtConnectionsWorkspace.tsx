@@ -247,6 +247,11 @@ function buildGraphFromQuestion(
       question_name: question.question_name,
       question_text: question.question_text,
       asked_by: (question.asked_by ?? "").trim() || null,
+      tierCounts: {
+        T1: tierGroups.T1.length,
+        T2: tierGroups.T2.length,
+        T3: tierGroups.T3.length,
+      },
     } satisfies QuestionAnchorNodeData),
   });
 
@@ -284,29 +289,34 @@ function buildGraphFromQuestion(
     });
 
     // Dashed guide wire from Question tier socket → Mix card. The simulator
-    // spotlight now rides this edge (Col 2 reply portals are gone).
-    const guideHandle =
-      meta.tier === "T1"
-        ? "tier-T1"
-        : meta.tier === "T2"
-          ? "tier-T2"
-          : "tier-T3";
-    edges.push({
-      id: `guide:${row.id}`,
-      type: "formulaEdge",
-      source: qNodeId,
-      sourceHandle: guideHandle,
-      target: mNodeId,
-      targetHandle: "in",
-      selectable: false,
-      focusable: false,
-      data: {
-        edgeKind: "guide",
-        rowId: row.id,
-        tier: meta.tier,
-        isSpotlight: spotlightRowId === row.id,
-      } satisfies FormulaEdgeData,
-    });
+    // spotlight now rides this edge (Col 2 reply portals are gone). Draft
+    // rows stay UNWIRED until both slots resolve into T1/T2/T3 — matching
+    // the .tres emitter (drafts are skipped) so a gray draft wire never
+    // plugs into the purple T3 socket and misreads as Tier 3.
+    if (meta.tier !== "draft") {
+      const guideHandle =
+        meta.tier === "T1"
+          ? "tier-T1"
+          : meta.tier === "T2"
+            ? "tier-T2"
+            : "tier-T3";
+      edges.push({
+        id: `guide:${row.id}`,
+        type: "formulaEdge",
+        source: qNodeId,
+        sourceHandle: guideHandle,
+        target: mNodeId,
+        targetHandle: "in",
+        selectable: false,
+        focusable: false,
+        data: {
+          edgeKind: "guide",
+          rowId: row.id,
+          tier: meta.tier,
+          isSpotlight: spotlightRowId === row.id,
+        } satisfies FormulaEdgeData,
+      });
+    }
   });
 
   // Sidecar-only sticky notes
