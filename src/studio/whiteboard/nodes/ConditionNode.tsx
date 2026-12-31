@@ -6,6 +6,7 @@
  */
 import React from "react";
 import { Position, type NodeProps } from "@xyflow/react";
+import { useLiveTextDraft } from "../../hooks/useLiveTextDraft";
 import { useWhiteboardActions } from "../WhiteboardActionsContext";
 import { TactileSocketHandle } from "../TactileSocketHandle";
 import { SocketTargetHandle } from "./SocketTargetHandle";
@@ -16,6 +17,45 @@ import {
   baseCardStyle,
   isolateKey,
 } from "./inline-editors";
+
+/** Local-first condition expression input; commits once typing pauses/blurs. */
+function ConditionExprInput({
+  expr,
+  hintsId,
+  ariaLabel,
+  placeholder,
+  onCommit,
+}: {
+  expr: string;
+  hintsId: string;
+  ariaLabel: string;
+  placeholder: string;
+  onCommit: (next: string) => void;
+}) {
+  const draft = useLiveTextDraft<HTMLInputElement>(expr, onCommit);
+  return (
+    <input
+      type="text"
+      ref={draft.ref}
+      list={hintsId}
+      defaultValue={draft.defaultValue}
+      onChange={(e) => {
+        e.stopPropagation();
+        draft.onChange(e);
+      }}
+      onFocus={draft.onFocus}
+      onBlur={draft.onBlur}
+      onClick={(e) => e.stopPropagation()}
+      onMouseDown={(e) => e.stopPropagation()}
+      onKeyDown={isolateKey}
+      spellCheck={false}
+      aria-label={ariaLabel}
+      placeholder={placeholder}
+      className={`${EDIT_CLASS} mss-condition-input min-w-0 flex-1 rounded border bg-transparent px-1 py-0.5 text-[11px]`}
+      style={{ borderColor: "var(--mss-border)" }}
+    />
+  );
+}
 
 export const ConditionNode = React.memo(function ConditionNode({
   id,
@@ -141,26 +181,14 @@ export const ConditionNode = React.memo(function ConditionNode({
                   {branch.keyword === "random_weight" ? "%" : branch.keyword}
                 </span>
                 {editable ? (
-                  <input
-                    type="text"
-                    list={hintsId}
-                    value={branch.expr}
-                    onChange={(e) => {
-                      e.stopPropagation();
-                      mutations.editConditionBranch(id, branch.index, e.target.value);
-                    }}
-                    onBlur={(e) => {
-                      // Final value lands in the AST once, on leave.
-                      mutations.editConditionBranch(id, branch.index, e.target.value);
-                    }}
-                    onClick={(e) => e.stopPropagation()}
-                    onMouseDown={(e) => e.stopPropagation()}
-                    onKeyDown={isolateKey}
-                    spellCheck={false}
-                    aria-label={`Edit ${branch.keyword} condition expression`}
+                  <ConditionExprInput
+                    expr={branch.expr}
+                    hintsId={hintsId}
+                    ariaLabel={`Edit ${branch.keyword} condition expression`}
                     placeholder='StoryState.get_flag("read_diary") == true'
-                    className={`${EDIT_CLASS} mss-condition-input min-w-0 flex-1 rounded border bg-transparent px-1 py-0.5 text-[11px]`}
-                    style={{ borderColor: "var(--mss-border)" }}
+                    onCommit={(next) =>
+                      mutations.editConditionBranch(id, branch.index, next)
+                    }
                   />
                 ) : branch.keyword === "random_weight" ? (
                   <span className="truncate">{branch.weightPercent ?? 100}%</span>

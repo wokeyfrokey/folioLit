@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, m } from "motion/react";
 import {
   MODAL_TRANSITION,
@@ -25,6 +25,7 @@ import {
   PUSH_PHASE_LABELS,
   type PullConsolePhase,
 } from "../onboarding/PullConsole";
+import { flushLiveDraftsSync } from "../hooks/flushLiveDraftsSync";
 import { collectDraftTexts } from "./publish-baseline";
 import { buildWorkspacePushPlan } from "../utils/push-mutations";
 import { sanitizeBranchName } from "../utils/branch-name";
@@ -95,6 +96,9 @@ export function PublishModal({
   onAuthExpired,
   onClose,
 }: PublishModalProps) {
+  // Latest project after a synchronous live-draft flush (buildPlan below).
+  const projectRef = useRef(project);
+  projectRef.current = project;
   const [commitMessage, setCommitMessage] = useState(
     "feat(dialogue): update narrative scripts"
   );
@@ -249,9 +253,13 @@ export function PublishModal({
   }, [isOpen, onClose]);
 
   const buildPlan = useCallback(() => {
-    const drafts = collectDraftTexts(project, driverRegistry.getActiveDialect());
-    return buildWorkspacePushPlan(project, drafts);
-  }, [project]);
+    // Commit any debounced live draft and force the project render so the
+    // push plan is built from the freshest project (not the pre-flush prop).
+    flushLiveDraftsSync();
+    const current = projectRef.current;
+    const drafts = collectDraftTexts(current, driverRegistry.getActiveDialect());
+    return buildWorkspacePushPlan(current, drafts);
+  }, []);
 
   /**
    * Resolves the branch the drafts should land on, creating it from the chosen
@@ -300,6 +308,7 @@ export function PublishModal({
     setIsConflictError(false);
     try {
       const plan = buildPlan();
+      const currentProject = projectRef.current;
       const mutations: RepoMutation[] = plan.mutations;
       const branch = await ensureHeadBranch(targetBranch, newBranchFrom);
       if (!session) {
@@ -315,8 +324,8 @@ export function PublishModal({
         session,
         branch,
         {
-          baseCommitSha: project.baseCommitSha ?? "",
-          targetDialogueDir: project.targetDialogueDir,
+          baseCommitSha: currentProject.baseCommitSha ?? "",
+          targetDialogueDir: currentProject.targetDialogueDir,
           commitMessage,
           mutations,
           allowedExtraPrefixes: plan.allowedExtraPrefixes,
@@ -364,6 +373,7 @@ export function PublishModal({
     setIsConflictError(false);
     try {
       const plan = buildPlan();
+      const currentProject = projectRef.current;
       const mutations: RepoMutation[] = plan.mutations;
       const head = await ensureHeadBranch(
         createNewBranch ? newBranchName : prHead || targetBranch,
@@ -382,8 +392,8 @@ export function PublishModal({
         session,
         head,
         {
-          baseCommitSha: project.baseCommitSha ?? "",
-          targetDialogueDir: project.targetDialogueDir,
+          baseCommitSha: currentProject.baseCommitSha ?? "",
+          targetDialogueDir: currentProject.targetDialogueDir,
           commitMessage,
           mutations,
           allowedExtraPrefixes: plan.allowedExtraPrefixes,

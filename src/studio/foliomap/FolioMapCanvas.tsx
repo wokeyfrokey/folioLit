@@ -82,6 +82,7 @@ import {
 } from "@core/foliomap";
 import type { ThoughtFormulasDocument } from "@core/thought-formulas";
 import { isEditableTarget } from "../utils/is-editable-target";
+import { useLiveTextDraft } from "../hooks/useLiveTextDraft";
 import { useViewportMode } from "../hooks/useViewportMode";
 import { useStudioOverlay } from "../hooks/useStudioOverlay";
 import { usePageViewportCache } from "../navigation/PageViewportContext";
@@ -977,6 +978,10 @@ function FolioMapCanvasInner({
       }
     },
     [onChange]
+  );
+
+  const titleDraft = useLiveTextDraft(doc.title, (next) =>
+    commit((d) => ({ ...d, title: next }))
   );
 
   const onNoteText = useCallback(
@@ -2110,7 +2115,6 @@ function FolioMapCanvasInner({
           }}
           connectionMode={ConnectionMode.Loose}
           connectionRadius={52}
-          onlyRenderVisibleElements={nodes.length > 40}
           panOnDrag={
             toolMode === "pan" || toolMode === "select"
               ? true
@@ -2252,10 +2256,13 @@ function FolioMapCanvasInner({
         >
           <span aria-hidden>🗺️</span>
           <input
+            ref={titleDraft.ref}
             aria-label="Story map title"
             data-testid="mss-map-title"
-            value={doc.title}
-            onChange={(e) => commit((d) => ({ ...d, title: e.target.value }))}
+            defaultValue={titleDraft.defaultValue}
+            onChange={titleDraft.onChange}
+            onFocus={titleDraft.onFocus}
+            onBlur={titleDraft.onBlur}
             onKeyDown={(e) => {
               if (e.key === "Escape") {
                 e.stopPropagation();

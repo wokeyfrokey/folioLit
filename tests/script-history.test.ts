@@ -136,6 +136,39 @@ describe("ScriptHistoryEngine", () => {
     expect(h.depth("a.dlg")).toEqual({ past: 0, future: 1 });
   });
 
+  it("restores pre-reflow manual positions on undo and reapplies them on redo", () => {
+    const h = new ScriptHistoryEngine();
+    const beforeAst = file("before");
+    const afterAst = file("after");
+    const beforePositions = { A: { x: 0, y: 0 }, B: { x: 800, y: 0 } };
+    const afterPositions = {
+      A: { x: 0, y: 0 },
+      N: { x: 328, y: 0 },
+      B: { x: 1128, y: 0 },
+    };
+
+    h.recordSnapshot("layout.dlg", {
+      ast: beforeAst,
+      stagedNodes: [],
+      manualPositions: beforePositions,
+    });
+    const undone = h.undoSnapshot("layout.dlg", {
+      ast: afterAst,
+      stagedNodes: [],
+      manualPositions: afterPositions,
+    });
+    expect(undone?.ast).toBe(beforeAst);
+    expect(undone?.manualPositions).toEqual(beforePositions);
+
+    const redone = h.redoSnapshot("layout.dlg", {
+      ast: beforeAst,
+      stagedNodes: [],
+      manualPositions: beforePositions,
+    });
+    expect(redone?.ast).toBe(afterAst);
+    expect(redone?.manualPositions).toEqual(afterPositions);
+  });
+
   it("returns null from empty stacks and clears history on demand", () => {
     const h = new ScriptHistoryEngine();
     expect(h.undo("ghost.dlg", file("x"))).toBeNull();

@@ -60,6 +60,11 @@ export function isolateSnapshot<T>(value: T): T {
 export interface HistorySnapshot {
   ast: ScriptFileAST;
   stagedNodes: readonly StagedNode[];
+  /**
+   * Whiteboard manual/local-reflow positions captured with the AST snapshot,
+   * so undoing an insert/split/delete also restores the cards' pre-reflow spots.
+   */
+  manualPositions?: Readonly<Record<string, { x: number; y: number }>>;
 }
 
 export interface HistoryRecordOptions {

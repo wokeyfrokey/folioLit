@@ -35,7 +35,10 @@ import {
 import type { NarrativeProjectAST, ScriptFileAST } from "@core/ast/narrative-ast";
 import type { CharacterRegistryFile } from "@core/characters";
 import type { FolioMapDocument, FolioMapMode } from "@core/foliomap";
-import { findQuestionsReferencingDialogue } from "@core/thought-formulas";
+import {
+  getFileDeletionImpact,
+  getFolderDeletionImpact,
+} from "../utils/deletion-impact";
 import { CastRegistryModal } from "../cast/CastRegistryModal";
 import { MapCreateControl } from "../foliomap/MapCreateControl";
 import { SidebarConfirmDialog } from "../sidebar/SidebarConfirmDialog";
@@ -46,7 +49,6 @@ import {
   folderDisplayName,
   scriptLinkInfo,
   splitScriptFileName,
-  storyMapRefsForScript,
   type ScriptCardMeta,
   type ScriptLinkInfo,
 } from "./files-gallery-utils";
@@ -1502,17 +1504,14 @@ export function FilesGalleryPage({
     );
   };
 
-  const fileDeleteRefs =
+  const fileDeleteImpact =
     deleteConfirm?.kind === "file"
-      ? findQuestionsReferencingDialogue(
-          project.thoughtFormulas,
-          deleteConfirm.file.repoPath
-        )
-      : [];
-  const fileDeleteMapRefs =
-    deleteConfirm?.kind === "file"
-      ? storyMapRefsForScript(project, deleteConfirm.file.repoPath)
-      : [];
+      ? getFileDeletionImpact(project, {
+          repoPath: deleteConfirm.file.repoPath,
+        })
+      : null;
+  const fileDeleteRefs = fileDeleteImpact?.formulaRefs ?? [];
+  const fileDeleteMapRefs = fileDeleteImpact?.mapRefs ?? [];
 
   return (
     <div
@@ -2588,6 +2587,23 @@ export function FilesGalleryPage({
                 This removes the script from your workspace. All beats, sections
                 and links inside it go with it.
               </p>
+              {fileDeleteImpact?.hasNoteSidecar && (
+                <p
+                  data-testid="mss-gallery-file-delete-notes-warning"
+                  className="rounded-lg border px-2 py-1.5 text-[11px]"
+                  style={{
+                    borderColor: "#d97706",
+                    background: "var(--mss-pill-condition-bg)",
+                    color: "var(--mss-pill-condition-ink)",
+                  }}
+                >
+                  {fileDeleteImpact.noteCount > 0
+                    ? `Also deletes ${fileDeleteImpact.noteCount} sticky note${
+                        fileDeleteImpact.noteCount === 1 ? "" : "s"
+                      } in the file's .folionote sidecar.`
+                    : "Also removes this file's .folionote sidecar."}
+                </p>
+              )}
               {fileDeleteMapRefs.length > 0 && (
                 <p
                   data-testid="mss-gallery-file-delete-map-warning"
@@ -2670,6 +2686,7 @@ export function FilesGalleryPage({
         (() => {
           const folder = deleteConfirm.folder;
           const impact = folderDeleteImpact(project, folder.id);
+          const deepImpact = getFolderDeletionImpact(project, folder.id);
           return (
             <SidebarConfirmDialog
               title={`Delete folder "${folder.name}"?`}
@@ -2682,6 +2699,94 @@ export function FilesGalleryPage({
                           impact.fileCount === 1 ? "" : "s"
                         } inside ${folder.name}/.`}
                   </p>
+                  {deepImpact.hasNoteSidecar && (
+                    <p
+                      data-testid="mss-gallery-folder-delete-notes-warning"
+                      className="rounded-lg border px-2 py-1.5 text-[11px]"
+                      style={{
+                        borderColor: "#d97706",
+                        background: "var(--mss-pill-condition-bg)",
+                        color: "var(--mss-pill-condition-ink)",
+                      }}
+                    >
+                      {deepImpact.noteCount > 0
+                        ? `${deepImpact.noteCount} sticky note${
+                            deepImpact.noteCount === 1 ? "" : "s"
+                          } inside ${folder.name}/ live in .folionote sidecars and will be removed too.`
+                        : `This folder's files include .folionote sidecars that will be removed too.`}
+                    </p>
+                  )}
+                  {deepImpact.mapRefs.length > 0 && (
+                    <p
+                      data-testid="mss-gallery-folder-delete-map-warning"
+                      className="rounded-lg border px-2 py-1.5 text-[11px]"
+                      style={{
+                        borderColor: "#d97706",
+                        background: "var(--mss-pill-condition-bg)",
+                        color: "var(--mss-pill-condition-ink)",
+                      }}
+                    >
+                      Referenced in{" "}
+                      <strong>
+                        {deepImpact.mapRefs.length} Story Map
+                        {deepImpact.mapRefs.length === 1 ? "" : "s"}
+                      </strong>
+                      :{" "}
+                      {deepImpact.mapRefs
+                        .map((m) =>
+                          m.title && m.title !== m.path
+                            ? `${m.title} (${m.path})`
+                            : m.path
+                        )
+                        .join(", ")}
+                      . Deleting removes those portal references.
+                    </p>
+                  )}
+                  {deepImpact.formulaRefs.length > 0 && (
+                    <p
+                      data-testid="mss-gallery-folder-delete-formula-warning"
+                      className="rounded-lg border px-2 py-1.5 text-[11px]"
+                      style={{
+                        borderColor: "#d97706",
+                        background: "var(--mss-pill-condition-bg)",
+                        color: "var(--mss-pill-condition-ink)",
+                      }}
+                    >
+                      Referenced in{" "}
+                      <strong>
+                        {deepImpact.formulaRefs.length} Thought Connection question
+                        {deepImpact.formulaRefs.length === 1 ? "" : "s"}
+                      </strong>
+                      :{" "}
+                      {deepImpact.formulaRefs
+                        .map(
+                          (q) =>
+                            `${q.question_name || q.question_id} (${q.count})`
+                        )
+                        .join(", ")}
+                      . Deleting will mark those combo rows as Missing.
+                    </p>
+                  )}
+                  {deepImpact.branchLinkPaths.length > 0 && (
+                    <p
+                      data-testid="mss-gallery-folder-delete-branch-link-warning"
+                      className="rounded-lg border px-2 py-1.5 text-[11px]"
+                      style={{
+                        borderColor: "#e11d48",
+                        background: "var(--mss-pill-neg-bg)",
+                        color: "var(--mss-pill-neg-ink)",
+                      }}
+                    >
+                      {deepImpact.branchLinkPaths.length} file
+                      {deepImpact.branchLinkPaths.length === 1 ? "" : "s"} in{" "}
+                      <code>{folder.name}/</code> are{" "}
+                      <strong>branch continuations</strong> in{" "}
+                      <code>branch_links</code> (
+                      {deepImpact.branchLinkPaths.join(", ")}). Deleting leaves
+                      broken branch links until you clear or re-point them in
+                      Thought Connections.
+                    </p>
+                  )}
                   <p style={{ color: "var(--mss-ink-muted)" }}>
                     Files leave your workspace right away; deletions are applied
                     to the GitHub branch on the next push.

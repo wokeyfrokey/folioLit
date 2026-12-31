@@ -19,6 +19,8 @@ import {
 import type { BeatNode, ScriptFileAST } from "@core/ast/narrative-ast";
 import {
   buildCanvasGraph,
+  DIALOGUE_DIVIDER_HEIGHT,
+  estimateDialogueCardHeight,
   findNodeUidForBeat,
   layoutUnits,
 } from "@studio/whiteboard/canvas-graph";
@@ -166,6 +168,59 @@ describe("grouped dialogue run projection (canvas-only)", () => {
     expect(card.height).toBeGreaterThan(solo.height + 3 * 40);
 
     expect(overlappingPairs(boxesOf(runGraph))).toEqual([]);
+  });
+
+  it("estimates 6+ wrapped, tagged rows with every divider and tag wrap included", () => {
+    const longText =
+      "This is a deliberately long dialogue line that wraps across several visual rows inside the card body";
+    const wrappedSource = [
+      "~ start",
+      ...Array.from(
+        { length: 6 },
+        () =>
+          `\tJas [#Smirk] [#blur:0.4] [#keyword:Apologize]: ${longText}`
+      ),
+      "\t=> END",
+      "",
+    ].join("\n");
+    const shortSource = [
+      "~ start",
+      ...Array.from({ length: 6 }, (_, i) => `\tJas: short ${i}`),
+      "\t=> END",
+      "",
+    ].join("\n");
+    const file = parse(wrappedSource);
+    const shortFile = parse(shortSource);
+    const graph = buildCanvasGraph(file);
+    const shortGraph = buildCanvasGraph(shortFile);
+    const card = graph.nodes.find((node) => node.type === "dialogue_line")!;
+    const shortCard = shortGraph.nodes.find(
+      (node) => node.type === "dialogue_line"
+    )!;
+    expect(card.data.beats).toHaveLength(6);
+
+    // Layout height matches the exported estimator, which counts the outer
+    // chrome/footer, every row's header + wrapped textarea + wrapped tag row,
+    // and the 24px `Split Card Here` divider between adjacent rows.
+    const dialogueBeats = file.sections[0]!.body.filter(
+      (beat): beat is Extract<BeatNode, { kind: "dialogue_line" }> =>
+        beat.kind === "dialogue_line"
+    );
+    expect(dialogueBeats).toHaveLength(6);
+    expect(card.height).toBe(estimateDialogueCardHeight(dialogueBeats));
+
+    const chromeAndFooter = 40 + 14; // p-2.5 + border + append spacer + clearance
+    const minRow = 30 + (2 * 20 + 10) + 28; // header + 2 prose rows + 1 tag row
+    expect(card.height).toBeGreaterThanOrEqual(
+      chromeAndFooter + 6 * minRow + 5 * DIALOGUE_DIVIDER_HEIGHT
+    );
+    // Wrapped prose + extra tag pills must reserve substantially more than the
+    // six short lines and the same row count.
+    expect(card.height).toBeGreaterThan(
+      shortCard.height + 6 * (2 * 20) // at least 2 extra prose lines per row
+    );
+    // Wrapped cards still keep downstream beats clear of each other.
+    expect(overlappingPairs(boxesOf(graph))).toEqual([]);
   });
 
   it("wires incoming + outgoing edges to the card, never to inner rows", () => {

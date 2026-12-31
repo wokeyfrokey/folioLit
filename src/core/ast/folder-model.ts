@@ -605,6 +605,23 @@ function existsOnRemote(file: ScriptFileAST): boolean {
   return file.baseBlobSha !== null && file.baseBlobSha !== undefined;
 }
 
+/**
+ * True for a script created in this browser session that has never been
+ * published (created with an explicit `baselineText: ""` and no blob sha yet).
+ * Reverting/discarding such a file must remove it instead of re-parsing an
+ * empty baseline (which would leave a ghost zero-section file + blank canvas).
+ * A genuinely empty file pulled from the remote carries a blob sha and is not
+ * matched here.
+ */
+export function isLocallyCreatedScript(
+  file: Pick<ScriptFileAST, "baseBlobSha" | "baselineText">
+): boolean {
+  return (
+    (file.baseBlobSha === null || file.baseBlobSha === undefined) &&
+    file.baselineText === ""
+  );
+}
+
 /** Characters forbidden in file names by Windows/GitHub path rules + control chars. */
 const INVALID_FILE_NAME_CHARS = /[\u0000-\u001f<>:"/\\|?*]/;
 

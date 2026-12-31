@@ -5,7 +5,7 @@
  *
  * Uses plain `<pre>` rendering (zero `dangerouslySetInnerHTML`).
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, Download, FileCode2, Settings2, X } from "lucide-react";
 import {
   THOUGHT_FORMULAS_PATH,
@@ -15,6 +15,8 @@ import {
   type FormulaExportSettings,
   type ThoughtFormulasDocument,
 } from "@core/thought-formulas";
+import { flushLiveDraftsSync } from "../hooks/flushLiveDraftsSync";
+import { useLiveTextDraft } from "../hooks/useLiveTextDraft";
 import { useViewportMode } from "../hooks/useViewportMode";
 import { BottomSheet } from "../ui/BottomSheet";
 
@@ -57,6 +59,38 @@ const SETTING_FIELDS: Array<{
   { key: "orphanScanFolder", label: "Orphan Dialogue Scan Folder" },
 ];
 
+/** Local-first text input for one `.tres` export setting. */
+function ExportSettingTextInput({
+  settingKey,
+  value,
+  onUpdateExportSettings,
+  dataTestId,
+  className,
+}: {
+  settingKey: keyof FormulaExportSettings;
+  value: string;
+  onUpdateExportSettings: (patch: Partial<FormulaExportSettings>) => void;
+  dataTestId?: string;
+  className: string;
+}) {
+  const draft = useLiveTextDraft(value, (next) =>
+    onUpdateExportSettings({ [settingKey]: next } as Partial<FormulaExportSettings>)
+  );
+  return (
+    <input
+      type="text"
+      ref={draft.ref}
+      defaultValue={draft.defaultValue}
+      data-testid={dataTestId}
+      onChange={draft.onChange}
+      onFocus={draft.onFocus}
+      onBlur={draft.onBlur}
+      className={className}
+      style={{ borderColor: "var(--mss-border)" }}
+    />
+  );
+}
+
 export function TresPreviewDrawer({
   doc,
   existingTresMeta,
@@ -67,6 +101,10 @@ export function TresPreviewDrawer({
   const [tab, setTab] = useState<"preview" | "settings">("preview");
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+  const handleClose = useCallback(() => {
+    flushLiveDraftsSync();
+    onClose();
+  }, [onClose]);
 
   const metaRecord = useMemo(() => {
     const out: Record<string, ExistingTresMetadata> = {};
@@ -101,12 +139,12 @@ export function TresPreviewDrawer({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
-        onClose();
+        handleClose();
       }
     };
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
-  }, [onClose]);
+  }, [handleClose]);
 
   const selectedFile = emitted.find((f) => f.repoPath === selectedPath) ?? null;
   const selectedMeta = selectedFile ? metaRecord[selectedFile.repoPath] : undefined;
@@ -225,7 +263,7 @@ export function TresPreviewDrawer({
             <button
               type="button"
               aria-label="Close .tres preview"
-              onClick={onClose}
+              onClick={handleClose}
               className="rounded-lg p-1.5 hover:opacity-75"
               style={{ color: "var(--mss-ink-muted)" }}
             >
@@ -405,14 +443,11 @@ export function TresPreviewDrawer({
                   >
                     {label}
                   </span>
-                  <input
-                    type="text"
+                  <ExportSettingTextInput
+                    settingKey={key}
                     value={doc.export_settings[key]}
-                    onChange={(e) =>
-                      onUpdateExportSettings({ [key]: e.target.value })
-                    }
+                    onUpdateExportSettings={onUpdateExportSettings}
                     className="w-full rounded-lg border bg-transparent px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-[var(--mss-cta)]"
-                    style={{ borderColor: "var(--mss-border)" }}
                   />
                 </label>
               ))}
@@ -478,17 +513,12 @@ export function TresPreviewDrawer({
                   >
                     Godot property name
                   </span>
-                  <input
-                    type="text"
-                    data-testid="mss-tres-speaker-property"
+                  <ExportSettingTextInput
+                    settingKey="question_speaker_property"
                     value={doc.export_settings.question_speaker_property ?? "speaker"}
-                    onChange={(e) =>
-                      onUpdateExportSettings({
-                        question_speaker_property: e.target.value,
-                      })
-                    }
+                    onUpdateExportSettings={onUpdateExportSettings}
+                    dataTestId="mss-tres-speaker-property"
                     className="w-48 max-w-full rounded-lg border bg-transparent px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-[var(--mss-cta)]"
-                    style={{ borderColor: "var(--mss-border)" }}
                   />
                   <span
                     className="block text-[10px]"
@@ -538,20 +568,15 @@ export function TresPreviewDrawer({
                   >
                     Godot property name
                   </span>
-                  <input
-                    type="text"
-                    data-testid="mss-tres-token-property"
+                  <ExportSettingTextInput
+                    settingKey="relationship_token_property"
                     value={
                       doc.export_settings.relationship_token_property ??
                       "token_delta"
                     }
-                    onChange={(e) =>
-                      onUpdateExportSettings({
-                        relationship_token_property: e.target.value,
-                      })
-                    }
+                    onUpdateExportSettings={onUpdateExportSettings}
+                    dataTestId="mss-tres-token-property"
                     className="w-48 max-w-full rounded-lg border bg-transparent px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-[var(--mss-cta)]"
-                    style={{ borderColor: "var(--mss-border)" }}
                   />
                   <span
                     className="block text-[10px]"
@@ -574,7 +599,7 @@ export function TresPreviewDrawer({
       <BottomSheet
         ariaLabel=".tres Preview and Export Settings"
         testId="mss-tres-preview-drawer"
-        onClose={onClose}
+        onClose={handleClose}
       >
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {cardBody}
@@ -589,7 +614,7 @@ export function TresPreviewDrawer({
       className="fixed inset-0 z-50 flex items-center justify-center p-4"
       style={{ background: "rgba(15, 23, 42, 0.5)" }}
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) handleClose();
       }}
     >
       {cardBody}

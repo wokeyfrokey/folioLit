@@ -5,7 +5,7 @@
  * - Col 1: `ThoughtMixNode` (`.dialogue` controls live inline on the card)
  * - Floating sidecar: `FormulaNoteNode`
  */
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Position, type NodeProps } from "@xyflow/react";
 import {
   AlertTriangle,
@@ -26,6 +26,10 @@ import {
 import { MapSocketHandle } from "../foliomap/MapSocketHandle";
 import { SCRIPT_REF_MIME, useFormulaActions } from "./FormulaActionsContext";
 import { SlotPillPicker } from "./SlotPillPicker";
+import {
+  useDebouncedDraftCommit,
+  useLiveTextDraft,
+} from "../hooks/useLiveTextDraft";
 
 export interface QuestionAnchorNodeData extends Record<string, unknown> {
   question_id: string;
@@ -152,6 +156,12 @@ export const QuestionAnchorNode = React.memo(function QuestionAnchorNode({
     ? castSpeakers.find((c) => c.name === askedBy)?.color
     : undefined;
   const [idDraft, setIdDraft] = useState<string | null>(null);
+  const nameDraft = useLiveTextDraft(d.question_name, (next) =>
+    onUpdateQuestion({ question_name: next })
+  );
+  const textDraft = useLiveTextDraft<HTMLTextAreaElement>(d.question_text, (next) =>
+    onUpdateQuestion({ question_text: next })
+  );
   const effectiveId = idDraft ?? d.question_id;
   const trimmedId = effectiveId.trim();
   const idInvalid = trimmedId === "" || !isValidFormulaId(trimmedId);
@@ -280,9 +290,12 @@ export const QuestionAnchorNode = React.memo(function QuestionAnchorNode({
           </span>
           <input
             type="text"
-            value={d.question_name}
+            ref={nameDraft.ref}
+            defaultValue={nameDraft.defaultValue}
             aria-label="Question name"
-            onChange={(e) => onUpdateQuestion({ question_name: e.target.value })}
+            onChange={nameDraft.onChange}
+            onFocus={nameDraft.onFocus}
+            onBlur={nameDraft.onBlur}
             onMouseDown={(e) => e.stopPropagation()}
             onKeyDown={guardInputKeyDown}
             className="nodrag nopan w-full rounded-md border bg-transparent px-2 py-1 text-xs font-semibold outline-none focus:border-[var(--mss-cta)]"
@@ -358,10 +371,13 @@ export const QuestionAnchorNode = React.memo(function QuestionAnchorNode({
           </span>
           <textarea
             rows={2}
-            value={d.question_text}
+            ref={textDraft.ref}
+            defaultValue={textDraft.defaultValue}
             aria-label="Question text"
             placeholder="How are you feeling?"
-            onChange={(e) => onUpdateQuestion({ question_text: e.target.value })}
+            onChange={textDraft.onChange}
+            onFocus={textDraft.onFocus}
+            onBlur={textDraft.onBlur}
             onMouseDown={(e) => e.stopPropagation()}
             onKeyDown={guardInputKeyDown}
             className="nodrag nowheel nopan w-full resize-none rounded-md border bg-transparent px-2 py-1 text-[11px] leading-snug outline-none focus:border-[var(--mss-cta)]"
@@ -476,8 +492,23 @@ function TokenDeltaControl({
   const toDraft = (v: number | null) =>
     v === null || v === undefined ? "" : v > 0 ? `+${v}` : String(v);
   const [draft, setDraft] = useState(() => toDraft(value));
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const focusedRef = useRef(false);
+  const queue = useDebouncedDraftCommit<number | null>(value ?? null, onChange);
+  const parseDraft = (raw: string): number | null | undefined => {
+    const clean = raw.trim();
+    if (clean === "") return null;
+    if (!/^[+-]?\d+$/.test(clean)) return undefined;
+    const parsed = parseInt(clean, 10);
+    return Object.is(parsed, -0) ? 0 : parsed;
+  };
   useEffect(() => {
-    setDraft(toDraft(value));
+    queue.syncExternal(value ?? null);
+    if (!focusedRef.current) {
+      setDraft(toDraft(value));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value]);
 
   const sign =
@@ -524,25 +555,28 @@ function TokenDeltaControl({
         value={draft}
         onChange={(e) => {
           const raw = e.target.value;
+          draftRef.current = raw;
           setDraft(raw);
-          const clean = raw.trim();
-          if (clean === "") {
-            onChange(null);
-            return;
-          }
-          if (/^[+-]?\d+$/.test(clean)) {
-            const parsed = parseInt(clean, 10);
-            onChange(Object.is(parsed, -0) ? 0 : parsed);
+          const parsed = parseDraft(raw);
+          if (parsed === undefined) {
+            queue.cancel();
+          } else {
+            queue.schedule(parsed);
           }
         }}
+        onFocus={() => {
+          focusedRef.current = true;
+        }}
         onBlur={() => {
-          const clean = draft.trim();
-          if (clean === "") {
-            onChange(null);
-          } else if (!/^[+-]?\d+$/.test(clean)) {
+          focusedRef.current = false;
+          const parsed = parseDraft(draftRef.current);
+          if (parsed === undefined) {
+            queue.cancel();
             setDraft(toDraft(value));
           } else {
-            setDraft(toDraft(parseInt(clean, 10)));
+            queue.schedule(parsed);
+            queue.flush();
+            setDraft(toDraft(parsed));
           }
         }}
         onMouseDown={(e) => e.stopPropagation()}
@@ -637,6 +671,9 @@ export const ThoughtMixNode = React.memo(function ThoughtMixNode({
   const diagColor = lintSummaryColor(diags);
 
   const [dropState, setDropState] = useState<"idle" | "valid" | "reject">("idle");
+  const summaryDraft = useLiveTextDraft(d.reply_summary, (next) =>
+    onUpdateMixSummary(d.rowId, next)
+  );
   const isSpotlight = spotlightRowId === d.rowId;
   const matchesHighlight =
     !highlight ||
@@ -820,10 +857,13 @@ export const ThoughtMixNode = React.memo(function ThoughtMixNode({
 
         <input
           type="text"
-          value={d.reply_summary}
+          ref={summaryDraft.ref}
+          defaultValue={summaryDraft.defaultValue}
           aria-label="Reply summary preview"
           placeholder="Dad's reply summary..."
-          onChange={(e) => onUpdateMixSummary(d.rowId, e.target.value)}
+          onChange={summaryDraft.onChange}
+          onFocus={summaryDraft.onFocus}
+          onBlur={summaryDraft.onBlur}
           onMouseDown={(e) => e.stopPropagation()}
           onKeyDown={guardInputKeyDown}
           className="nodrag nopan w-full rounded-md border bg-transparent px-2 py-1 text-[11px] outline-none focus:border-[var(--mss-cta)]"
@@ -1113,6 +1153,9 @@ export const FormulaNoteNode = React.memo(function FormulaNoteNode({
 }: NodeProps) {
   const { onUpdateNoteText } = useFormulaActions();
   const d = data as FormulaNoteNodeData;
+  const noteDraft = useLiveTextDraft<HTMLTextAreaElement>(d.text, (next) =>
+    onUpdateNoteText(d.noteId, next)
+  );
 
   return (
     <div
@@ -1131,10 +1174,13 @@ export const FormulaNoteNode = React.memo(function FormulaNoteNode({
       </div>
       <textarea
         rows={3}
-        value={d.text}
+        ref={noteDraft.ref}
+        defaultValue={noteDraft.defaultValue}
         aria-label="Formula planning note"
         placeholder="Scratch note (never exported to .tres)..."
-        onChange={(e) => onUpdateNoteText(d.noteId, e.target.value)}
+        onChange={noteDraft.onChange}
+        onFocus={noteDraft.onFocus}
+        onBlur={noteDraft.onBlur}
         onMouseDown={(e) => e.stopPropagation()}
         onKeyDown={guardInputKeyDown}
         className="nodrag nowheel nopan w-full resize-none rounded bg-transparent text-xs leading-snug outline-none placeholder:opacity-55"

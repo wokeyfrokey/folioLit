@@ -37,6 +37,10 @@ import {
   type ThoughtRecipeRow,
 } from "@core/thought-formulas";
 import type { CastSpeakerOption } from "./FormulaActionsContext";
+import {
+  useDebouncedDraftCommit,
+  useLiveTextDraft,
+} from "../hooks/useLiveTextDraft";
 import { usePageViewportCache } from "../navigation/PageViewportContext";
 import { SlotPillPicker } from "./SlotPillPicker";
 
@@ -135,8 +139,26 @@ function MobileTokenInput({
   const toDraft = (v: number | null) =>
     v === null || v === undefined ? "" : v > 0 ? `+${v}` : String(v);
   const [draft, setDraft] = useState(() => toDraft(value));
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const focusedRef = useRef(false);
+  const queue = useDebouncedDraftCommit<number | null>(
+    value ?? null,
+    (next) => onChange?.(next)
+  );
+  const parseDraft = (raw: string): number | null | undefined => {
+    const clean = raw.trim();
+    if (clean === "") return null;
+    if (!/^[+-]?\d+$/.test(clean)) return undefined;
+    const parsed = parseInt(clean, 10);
+    return Object.is(parsed, -0) ? 0 : parsed;
+  };
   useEffect(() => {
-    setDraft(toDraft(value));
+    queue.syncExternal(value ?? null);
+    if (!focusedRef.current) {
+      setDraft(toDraft(value));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value]);
   const sign =
     value === null || value === undefined
@@ -165,17 +187,34 @@ function MobileTokenInput({
         value={draft}
         onChange={(e) => {
           const raw = e.target.value;
+          draftRef.current = raw;
           setDraft(raw);
           if (!onChange) return;
-          const clean = raw.trim();
-          if (clean === "") onChange(null);
-          else if (/^[+-]?\d+$/.test(clean)) onChange(parseInt(clean, 10));
+          const parsed = parseDraft(raw);
+          if (parsed === undefined) {
+            queue.cancel();
+          } else {
+            queue.schedule(parsed);
+          }
+        }}
+        onFocus={() => {
+          focusedRef.current = true;
         }}
         onBlur={() => {
-          if (!onChange) return;
-          const clean = draft.trim();
-          if (clean === "") onChange(null);
-          else if (!/^[+-]?\d+$/.test(clean)) setDraft(toDraft(value));
+          focusedRef.current = false;
+          const parsed = parseDraft(draftRef.current);
+          if (!onChange) {
+            setDraft(parsed === undefined ? toDraft(value) : toDraft(parsed));
+            return;
+          }
+          if (parsed === undefined) {
+            queue.cancel();
+            setDraft(toDraft(value));
+          } else {
+            queue.schedule(parsed);
+            queue.flush();
+            setDraft(toDraft(parsed));
+          }
         }}
         className="min-h-[40px] w-20 rounded-lg border bg-transparent px-2 text-center text-sm font-semibold outline-none"
         style={{
@@ -206,6 +245,35 @@ function MobileTokenInput({
         </span>
       ) : null}
     </div>
+  );
+}
+
+/** Local-first reply-summary input for one mobile recipe card. */
+function MobileReplySummaryInput({
+  rowId,
+  value,
+  onUpdateMixSummary,
+}: {
+  rowId: string;
+  value: string;
+  onUpdateMixSummary: (rowId: string, summary: string) => void;
+}) {
+  const draft = useLiveTextDraft(value, (next) =>
+    onUpdateMixSummary(rowId, next)
+  );
+  return (
+    <input
+      type="text"
+      ref={draft.ref}
+      defaultValue={draft.defaultValue}
+      aria-label="Reply summary preview"
+      placeholder="Dad's reply summary..."
+      onChange={draft.onChange}
+      onFocus={draft.onFocus}
+      onBlur={draft.onBlur}
+      className="min-h-[42px] w-full rounded-lg border bg-transparent px-2.5 py-1.5 text-sm outline-none focus:border-[var(--mss-cta)]"
+      style={{ borderColor: "var(--mss-border)" }}
+    />
   );
 }
 
@@ -264,6 +332,13 @@ export function ThoughtMobileStackView({
 
   const [headerExpanded, setHeaderExpanded] = useState(true);
   const [idDraft, setIdDraft] = useState<string | null>(null);
+  const questionNameDraft = useLiveTextDraft(question.question_name, (next) =>
+    onUpdateQuestion({ question_name: next })
+  );
+  const questionTextDraft = useLiveTextDraft<HTMLTextAreaElement>(
+    question.question_text,
+    (next) => onUpdateQuestion({ question_text: next })
+  );
 
   const effectiveId = idDraft ?? question.question_id;
   const trimmedId = effectiveId.trim();
@@ -406,9 +481,12 @@ export function ThoughtMobileStackView({
               </span>
               <input
                 type="text"
-                value={question.question_name}
+                ref={questionNameDraft.ref}
+                defaultValue={questionNameDraft.defaultValue}
                 aria-label="Question name"
-                onChange={(e) => onUpdateQuestion({ question_name: e.target.value })}
+                onChange={questionNameDraft.onChange}
+                onFocus={questionNameDraft.onFocus}
+                onBlur={questionNameDraft.onBlur}
                 className="min-h-[40px] w-full rounded-lg border bg-transparent px-2.5 py-1.5 text-sm font-semibold outline-none focus:border-[var(--mss-cta)]"
                 style={{ borderColor: "var(--mss-border)" }}
               />
@@ -460,10 +538,13 @@ export function ThoughtMobileStackView({
               </span>
               <textarea
                 rows={2}
-                value={question.question_text}
+                ref={questionTextDraft.ref}
+                defaultValue={questionTextDraft.defaultValue}
                 aria-label="Question text"
                 placeholder="How are you feeling?"
-                onChange={(e) => onUpdateQuestion({ question_text: e.target.value })}
+                onChange={questionTextDraft.onChange}
+                onFocus={questionTextDraft.onFocus}
+                onBlur={questionTextDraft.onBlur}
                 className="w-full resize-none rounded-lg border bg-transparent px-2.5 py-2 text-sm leading-snug outline-none focus:border-[var(--mss-cta)]"
                 style={{ borderColor: "var(--mss-border)" }}
               />
@@ -706,14 +787,10 @@ export function ThoughtMobileStackView({
                     </div>
 
                     {/* Dad reply summary */}
-                    <input
-                      type="text"
+                    <MobileReplySummaryInput
+                      rowId={row.id}
                       value={row.reply_summary}
-                      aria-label="Reply summary preview"
-                      placeholder="Dad's reply summary..."
-                      onChange={(e) => onUpdateMixSummary(row.id, e.target.value)}
-                      className="min-h-[42px] w-full rounded-lg border bg-transparent px-2.5 py-1.5 text-sm outline-none focus:border-[var(--mss-cta)]"
-                      style={{ borderColor: "var(--mss-border)" }}
+                      onUpdateMixSummary={onUpdateMixSummary}
                     />
 
                     <MobileTokenInput

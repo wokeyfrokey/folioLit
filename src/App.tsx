@@ -4,6 +4,7 @@ import {
   createCustomFolder,
   deleteCustomFolder,
   deleteScriptFile,
+  isLocallyCreatedScript,
   moveFileToFolder,
   renameCustomFolder,
   renameScriptFile,
@@ -63,6 +64,7 @@ import { useScriptHistory } from "./studio/hooks/useScriptHistory";
 import { useFolioMapHistory } from "./studio/hooks/useFolioMapHistory";
 import { useViewportMode } from "./studio/hooks/useViewportMode";
 import { StudioOverlayProvider, useStudioOverlay } from "./studio/hooks/useStudioOverlay";
+import { flushLiveDraftsSync } from "./studio/hooks/flushLiveDraftsSync";
 import { PageViewportProvider } from "./studio/navigation/PageViewportContext";
 import { useStudioRoute, type StudioPage } from "./studio/navigation/useStudioRoute";
 import { MobileWorkspaceSubHeader } from "./studio/navigation/WorkspaceSubHeader";
@@ -493,7 +495,14 @@ function AppInner() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
       if (e.key.toLowerCase() !== "k") return;
-      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      if (isEditableTarget(e.target)) return;
+      if (
+        document.querySelector(
+          '[role="dialog"], [role="alertdialog"], [data-testid="mss-bbcode-popover"]'
+        )
+      ) {
+        return;
+      }
       const testId =
         routePage === "files" ? "mss-files-search" : "mss-sidebar-filter";
       const input = document.querySelector<HTMLInputElement>(
@@ -541,6 +550,16 @@ function AppInner() {
   >({});
   const liveStagedRef = useRef<Record<string, StagedNode[]>>({});
   liveStagedRef.current = stagedNodesByFile;
+  const [manualPositionsByFile, setManualPositionsByFile] = useState<
+    Record<string, Record<string, { x: number; y: number }>>
+  >({});
+  const activeManualPositions = activeFileId
+    ? (manualPositionsByFile[activeFileId] ?? {})
+    : {};
+  const liveManualPositionsRef = useRef<
+    Readonly<Record<string, { x: number; y: number }>>
+  >({});
+  liveManualPositionsRef.current = activeManualPositions;
   // Render-stamped live project so event handlers (file revert) can read a
   // specific file's current AST without closing over a stale `project` value,
   // keeping `recordSnapshot` out of the `setProject` updater (StrictMode-safe).
@@ -560,6 +579,7 @@ function AppInner() {
     recordSnapshot,
     undoSnapshot,
     redoSnapshot,
+    clear: clearScriptHistory,
     clearAll: clearAllScriptHistory,
     canUndo: canUndoScript,
     canRedo: canRedoScript,
@@ -680,7 +700,15 @@ function AppInner() {
       const next = updater(before);
       if (next === before) return;
       const staged = liveStagedRef.current[activeFileId] ?? [];
-      recordSnapshot(activeFileId, { ast: before, stagedNodes: staged }, record);
+      recordSnapshot(
+        activeFileId,
+        {
+          ast: before,
+          stagedNodes: staged,
+          manualPositions: liveManualPositionsRef.current,
+        },
+        record
+      );
       setProject((prev) => {
         if (!prev || !prev.files[activeFileId]) return prev;
         return { ...prev, files: { ...prev.files, [activeFileId]: next } };
@@ -1253,6 +1281,7 @@ function AppInner() {
   );
 
   const handleMapUndo = useCallback(() => {
+    flushLiveDraftsSync();
     const source = projectRef.current;
     const path = activeMapPathRef.current;
     if (!source || !path) return;
@@ -1294,6 +1323,7 @@ function AppInner() {
   }, [undoMapSnapshot, undoFormulasSnapshot, mapHistoryDepth]);
 
   const handleMapRedo = useCallback(() => {
+    flushLiveDraftsSync();
     const source = projectRef.current;
     const path = activeMapPathRef.current;
     if (!source || !path) return;
@@ -1425,6 +1455,7 @@ function AppInner() {
 
   const openScriptFromMap = useCallback(
     (repoPath: string) => {
+      flushLiveDraftsSync();
       const source = projectRef.current;
       if (!source) return;
       const hit = Object.values(source.files).find(
@@ -1441,6 +1472,7 @@ function AppInner() {
   );
 
   const handlePlayDialogueBranch = useCallback((repoPath: string) => {
+    flushLiveDraftsSync();
     const source = projectRef.current;
     if (!source) return;
     const clean = repoPath
@@ -1487,6 +1519,7 @@ function AppInner() {
   } | null>(null);
   const focusFolderFromMap = useCallback(
     (path: string) => {
+      flushLiveDraftsSync();
       setSidebarOpen(true);
       setFolderFocus((prev) => ({ path, nonce: (prev?.nonce ?? 0) + 1 }));
       lastScriptViewModeRef.current = "diagram";
@@ -1559,6 +1592,7 @@ function AppInner() {
   );
 
   const handleFormulasUndo = useCallback(() => {
+    flushLiveDraftsSync();
     const current =
       projectRef.current?.thoughtFormulas ?? createEmptyThoughtFormulas();
     const restored = undoFormulasSnapshot(current);
@@ -1567,6 +1601,7 @@ function AppInner() {
   }, [undoFormulasSnapshot]);
 
   const handleFormulasRedo = useCallback(() => {
+    flushLiveDraftsSync();
     const current =
       projectRef.current?.thoughtFormulas ?? createEmptyThoughtFormulas();
     const reapplied = redoFormulasSnapshot(current);
@@ -1580,6 +1615,7 @@ function AppInner() {
 
   const handleCreateQuestion = useCallback(
     (name: string) => {
+      flushLiveDraftsSync();
       if (projectRef.current?.thoughtFormulasParseError) {
         lastAppliedRouteRef.current = "thoughts";
         setViewMode("formulas");
@@ -1631,6 +1667,7 @@ function AppInner() {
 
   const handleRenameQuestion = useCallback(
     (questionId: string, newName: string) => {
+      flushLiveDraftsSync();
       const doc = projectRef.current?.thoughtFormulas;
       if (!doc) return;
       handleFormulasChange({
@@ -1645,6 +1682,7 @@ function AppInner() {
 
   const handleDeleteQuestion = useCallback(
     (questionId: string) => {
+      flushLiveDraftsSync();
       const doc = projectRef.current?.thoughtFormulas;
       if (!doc) return;
       const nextQuestions = doc.questions.filter((q) => q.question_id !== questionId);
@@ -1745,12 +1783,14 @@ function AppInner() {
     : [];
 
   const handleUndo = useCallback(() => {
+    flushLiveDraftsSync();
     const current = liveFileRef.current;
     if (!activeFileId || !current) return;
     const currentStaged = liveStagedRef.current[activeFileId] ?? [];
     const restored = undoSnapshot(activeFileId, {
       ast: current,
       stagedNodes: currentStaged,
+      manualPositions: liveManualPositionsRef.current,
     });
     if (!restored) return;
     const affected = findAffectedBeatUid(current, restored.ast);
@@ -1765,15 +1805,23 @@ function AppInner() {
       ...prev,
       [activeFileId]: [...restored.stagedNodes],
     }));
+    if (restored.manualPositions !== undefined) {
+      setManualPositionsByFile((prev) => ({
+        ...prev,
+        [activeFileId]: { ...restored.manualPositions },
+      }));
+    }
   }, [activeFileId, undoSnapshot]);
 
   const handleRedo = useCallback(() => {
+    flushLiveDraftsSync();
     const current = liveFileRef.current;
     if (!activeFileId || !current) return;
     const currentStaged = liveStagedRef.current[activeFileId] ?? [];
     const reapplied = redoSnapshot(activeFileId, {
       ast: current,
       stagedNodes: currentStaged,
+      manualPositions: liveManualPositionsRef.current,
     });
     if (!reapplied) return;
     const affected = findAffectedBeatUid(current, reapplied.ast);
@@ -1788,6 +1836,12 @@ function AppInner() {
       ...prev,
       [activeFileId]: [...reapplied.stagedNodes],
     }));
+    if (reapplied.manualPositions !== undefined) {
+      setManualPositionsByFile((prev) => ({
+        ...prev,
+        [activeFileId]: { ...reapplied.manualPositions },
+      }));
+    }
   }, [activeFileId, redoSnapshot]);
 
   const handleDetachNode = useCallback(
@@ -1917,14 +1971,6 @@ function AppInner() {
     },
     [activeFileId]
   );
-
-  const [manualPositionsByFile, setManualPositionsByFile] = useState<
-    Record<string, Record<string, { x: number; y: number }>>
-  >({});
-
-  const activeManualPositions = activeFileId
-    ? (manualPositionsByFile[activeFileId] ?? {})
-    : {};
 
   const handleUpdateManualPositions = useCallback(
     (updates: Record<string, { x: number; y: number }>) => {
@@ -2158,8 +2204,14 @@ function AppInner() {
         ? handleMapRedo
         : handleRedo;
 
+  const handleActiveQuestionIdChange = useCallback((questionId: string) => {
+    flushLiveDraftsSync();
+    setActiveQuestionId(questionId);
+  }, []);
+
   const handleSelectWorkspace = useCallback(
     (ws: "script" | "map" | "thoughts") => {
+      flushLiveDraftsSync();
       if (isCompact) closeOverlay();
       lastAppliedRouteRef.current = ws;
       if (ws === "script") {
@@ -2177,6 +2229,7 @@ function AppInner() {
   );
 
   const handleOpenTagBank = useCallback(() => {
+    flushLiveDraftsSync();
     setFocusMode(false);
     if (isCompact) closeOverlay();
     lastAppliedRouteRef.current = "thoughts";
@@ -2186,6 +2239,7 @@ function AppInner() {
   }, [isCompact, closeOverlay, navigateRoute]);
 
   const handleOpenFilesGallery = useCallback(() => {
+    flushLiveDraftsSync();
     lastAppliedRouteRef.current = "files";
     navigateRoute("files");
     if (isCompact) closeOverlay();
@@ -2205,6 +2259,7 @@ function AppInner() {
 
   const handleOpenScriptFromGallery = useCallback(
     (fileId: string) => {
+      flushLiveDraftsSync();
       setActiveFileId(fileId);
       const target = lastScriptViewModeRef.current;
       setViewMode(isMobile && target === "split" ? "diagram" : target);
@@ -2217,6 +2272,7 @@ function AppInner() {
 
   const handleSelectFileFromSidebar = useCallback(
     (fileId: string) => {
+      flushLiveDraftsSync();
       setActiveFileId(fileId);
       if (routePage === "files") {
         const target = lastScriptViewModeRef.current;
@@ -2414,6 +2470,7 @@ function AppInner() {
         .replace(/^(\.\/)+/, "")
         .replace(/\/+$/, "");
       if (!norm) return;
+      flushLiveDraftsSync();
       const formulas = projectRef.current?.thoughtFormulas;
       const owner = formulas?.questions.find((q) =>
         q.combinations.some(
@@ -2481,15 +2538,26 @@ function AppInner() {
       if (fileId === "thought-formulas") {
         if (!source?.thoughtFormulas) return;
         recordFormulasSnapshot(source.thoughtFormulas);
-        setProject((prev) => {
-          if (!prev) return prev;
-          return {
-            ...prev,
-            thoughtFormulas: prev.thoughtFormulasBaseline
-              ? parseThoughtFormulas(prev.thoughtFormulasBaseline)
-              : undefined,
-          };
-        });
+        const restored = source.thoughtFormulasBaseline
+          ? parseThoughtFormulas(source.thoughtFormulasBaseline)
+          : undefined;
+        setProject((prev) =>
+          prev ? { ...prev, thoughtFormulas: restored } : prev
+        );
+        // Re-select a surviving baseline question (or clear the stale id) so
+        // the workspace never points at a question the revert just removed.
+        const restoredQuestions = restored?.questions ?? [];
+        setActiveQuestionId((prev) =>
+          prev && restoredQuestions.some((q) => q.question_id === prev)
+            ? prev
+            : restoredQuestions[0]?.question_id ?? null
+        );
+        if (restoredQuestions.length === 0 && viewMode === "formulas") {
+          lastScriptViewModeRef.current = "diagram";
+          lastAppliedRouteRef.current = "script";
+          setViewMode("diagram");
+          navigateRoute("script");
+        }
         return;
       }
       // Workspace cast (`characters.foliocast`) parity revert: restore the
@@ -2558,7 +2626,61 @@ function AppInner() {
         return;
       }
       const target = source?.files[fileId];
-      if (!target || (target.baselineText === undefined && !target.pendingDelete)) {
+      if (!target) return;
+
+      // "Undo delete" / pending-delete Revert: keep the file exactly as it was
+      // before deletion (preserving any unsynced edits) and simply clear the
+      // pendingDelete flag. Re-parsing `baselineText` here used to wipe local
+      // edits — and for a newly created file (`baselineText: ""`) emptied it.
+      if (target.pendingDelete) {
+        recordSnapshot(fileId, {
+          ast: target,
+          stagedNodes: liveStagedRef.current[fileId] ?? [],
+        });
+        setProject((prev) => {
+          const current = prev?.files[fileId];
+          if (!prev || !current) return prev ?? null;
+          return {
+            ...prev,
+            files: {
+              ...prev.files,
+              [fileId]: { ...current, pendingDelete: false },
+            },
+          };
+        });
+        return;
+      }
+
+      // A freshly created, still-local `.dialogue` file (baseline "") has no
+      // synced baseline to revert to: discard it outright and re-select a
+      // surviving script so the canvas never strands on a blank ghost file.
+      if (isLocallyCreatedScript(target) || target.baselineText === undefined) {
+        setProject((prev) => {
+          if (!prev?.files[fileId]) return prev;
+          const rest = { ...prev.files };
+          delete rest[fileId];
+          return { ...prev, files: rest };
+        });
+        setStagedNodesByFile((prev) => {
+          if (!(fileId in prev)) return prev;
+          const rest = { ...prev };
+          delete rest[fileId];
+          return rest;
+        });
+        setManualPositionsByFile((prev) => {
+          if (!(fileId in prev)) return prev;
+          const rest = { ...prev };
+          delete rest[fileId];
+          return rest;
+        });
+        clearScriptHistory(fileId);
+        setActiveFileId((current) => {
+          if (current !== fileId) return current;
+          const survivors = Object.values(source.files)
+            .filter((f) => f.fileId !== fileId && !f.pendingDelete)
+            .sort((a, b) => a.repoPath.localeCompare(b.repoPath));
+          return survivors[0]?.fileId ?? null;
+        });
         return;
       }
       // Revert is now RECOVERABLE instead of history-wiping: push the
@@ -2600,7 +2722,13 @@ function AppInner() {
         };
       });
     },
-    [recordSnapshot, recordFormulasSnapshot, viewMode, navigateRoute]
+    [
+      recordSnapshot,
+      recordFormulasSnapshot,
+      clearScriptHistory,
+      viewMode,
+      navigateRoute,
+    ]
   );
 
   /**
@@ -2741,7 +2869,15 @@ function AppInner() {
   }, []);
 
   const handleMoveFile = useCallback((fileId: string, targetFolderId: string) => {
-    setProject((p) => (p ? moveFileToFolder(p, fileId, targetFolderId) : p));
+    setProject((p) => {
+      if (!p) return p;
+      try {
+        return moveFileToFolder(p, fileId, targetFolderId);
+      } catch {
+        // Stale/malformed drag payload or folder vanished mid-drag: keep state.
+        return p;
+      }
+    });
   }, []);
 
   const handleCreateFile = useCallback((folderId: string, fileName: string) => {
@@ -3340,7 +3476,10 @@ function AppInner() {
                 onCreateBranch={(name) => void handleCreateBranch(name)}
                 onPullLatest={() => void handlePullLatest()}
                 onMergePull={() => void handleMergePull()}
-                onPublishClick={() => setPublishOpen(true)}
+                onPublishClick={() => {
+                  flushLiveDraftsSync();
+                  setPublishOpen(true);
+                }}
                 onDisconnect={() => {
                   // Audit item 27: disconnecting wipes the in-memory project;
                   // never destroy unsaved drafts without asking first.
@@ -3444,6 +3583,7 @@ function AppInner() {
                   }))}
                   activeMapPath={activeMapPath}
                   onOpenMap={(path) => {
+                    flushLiveDraftsSync();
                     setActiveMapPathRaw(path);
                     lastAppliedRouteRef.current = "map";
                     setViewMode("map");
@@ -3456,7 +3596,7 @@ function AppInner() {
                   thoughtFormulasQuestions={thoughtFormulasQuestions}
                   activeQuestionId={activeQuestionId}
                   onOpenQuestion={(qId) => {
-                    setActiveQuestionId(qId);
+                    handleActiveQuestionIdChange(qId);
                     lastAppliedRouteRef.current = "thoughts";
                     setViewMode("formulas");
                     navigateRoute("thoughts");
@@ -3529,6 +3669,7 @@ function AppInner() {
                       }))}
                       activeMapPath={activeMapPath}
                       onOpenMap={(path) => {
+                        flushLiveDraftsSync();
                         setActiveMapPathRaw(path);
                         lastAppliedRouteRef.current = "map";
                         setViewMode("map");
@@ -3540,7 +3681,7 @@ function AppInner() {
                       thoughtFormulasQuestions={thoughtFormulasQuestions}
                       activeQuestionId={activeQuestionId}
                       onOpenQuestion={(qId) => {
-                        setActiveQuestionId(qId);
+                        handleActiveQuestionIdChange(qId);
                         lastAppliedRouteRef.current = "thoughts";
                         setViewMode("formulas");
                         navigateRoute("thoughts");
@@ -3641,7 +3782,7 @@ function AppInner() {
                           formulas: project.thoughtFormulas,
                           castEntries: castTokenEntries,
                           onOpenQuestion: (qId) => {
-                            setActiveQuestionId(qId);
+                            handleActiveQuestionIdChange(qId);
                             lastAppliedRouteRef.current = "thoughts";
                             setViewMode("formulas");
                             navigateRoute("thoughts");
@@ -3674,7 +3815,7 @@ function AppInner() {
                       parseError={project.thoughtFormulasParseError}
                       onResetParseError={handleResetCorruptFormulas}
                       onChange={handleFormulasChange}
-                      onActiveQuestionIdChange={setActiveQuestionId}
+                      onActiveQuestionIdChange={handleActiveQuestionIdChange}
                       onQuestionIdRename={handleQuestionIdRename}
                       onCreateQuestion={handleCreateQuestion}
                       onOpenScript={openScriptFromMap}

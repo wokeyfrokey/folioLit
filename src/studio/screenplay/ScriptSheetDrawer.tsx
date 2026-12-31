@@ -1,9 +1,11 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { AnimatePresence, m } from "motion/react";
-import type { ScriptFileAST } from "@core/ast/narrative-ast";
+import type { BeatNode, ScriptFileAST } from "@core/ast/narrative-ast";
 import type { ProjectSchema } from "@core/ast/schema-contract";
 import { driverRegistry } from "@core/registry/driver-registry";
 import { DiffCodeLines, DiffStatBadges } from "../debug/DiffCodeLines";
+import { flushLiveDraftsSync } from "../hooks/flushLiveDraftsSync";
+import { useLiveTextDraft } from "../hooks/useLiveTextDraft";
 import { useViewportMode } from "../hooks/useViewportMode";
 import { BottomSheet } from "../ui/BottomSheet";
 import {
@@ -12,6 +14,66 @@ import {
   SPRING_TACTILE,
   TAP_DETENT,
 } from "../ui/motion-tokens";
+
+type DialogueBeat = Extract<BeatNode, { kind: "dialogue_line" }>;
+
+/** Local-first script-sheet line editor: commits after typing pauses/blur. */
+function SheetLineTextEditor({
+  beat,
+  slashOpen,
+  onSlashOpenChange,
+  onUpdateLineText,
+}: {
+  beat: DialogueBeat;
+  slashOpen: boolean;
+  onSlashOpenChange: (open: boolean) => void;
+  onUpdateLineText: (beatUid: string, newText: string) => void;
+}) {
+  const draft = useLiveTextDraft<HTMLTextAreaElement>(beat.text, (next) =>
+    onUpdateLineText(beat.uid, next)
+  );
+  const syncSlashState = (next: string) => {
+    if (next.endsWith("/")) {
+      onSlashOpenChange(true);
+    } else if (slashOpen) {
+      onSlashOpenChange(false);
+    }
+  };
+  return (
+    <textarea
+      ref={draft.ref}
+      rows={2}
+      defaultValue={draft.defaultValue}
+      onChange={(e) => {
+        syncSlashState(e.target.value);
+        draft.onChange(e);
+      }}
+      onFocus={draft.onFocus}
+      onBlur={draft.onBlur}
+      onPaste={(e) => {
+        e.preventDefault();
+        const el = e.currentTarget;
+        const pasted = e.clipboardData
+          .getData("text/plain")
+          .replace(/\u00A0/g, " ");
+        const start = el.selectionStart ?? el.value.length;
+        const end = el.selectionEnd ?? start;
+        const next =
+          el.value.slice(0, start) + pasted + el.value.slice(end);
+        el.value = next;
+        const caret = start + pasted.length;
+        el.setSelectionRange(caret, caret);
+        syncSlashState(next);
+        draft.onValueChange(next);
+      }}
+      className="w-full resize-none rounded-lg border p-2 text-sm outline-none"
+      style={{
+        background: "var(--mss-canvas-bg)",
+        borderColor: "var(--mss-border)",
+      }}
+    />
+  );
+}
 
 export interface ScriptSheetDrawerProps {
   isOpen: boolean;
@@ -38,6 +100,10 @@ export function ScriptSheetDrawer({
   onRevertBeat,
 }: ScriptSheetDrawerProps) {
   const { isMobile } = useViewportMode();
+  const handleClose = useCallback(() => {
+    flushLiveDraftsSync();
+    onClose();
+  }, [onClose]);
   const [peekCode, setPeekCode] = useState(false);
   const [slashOpen, setSlashOpen] = useState(false);
   /** Git-style colored draft-vs-baseline rows by default; Clean Source is opt-out. */
@@ -84,7 +150,7 @@ export function ScriptSheetDrawer({
         </m.button>
         <m.button
           type="button"
-          onClick={onClose}
+          onClick={handleClose}
           whileTap={TAP_DETENT}
             transition={SPRING_TACTILE}
             className="rounded-lg border px-2.5 py-1 text-xs font-medium"
@@ -217,30 +283,11 @@ export function ScriptSheetDrawer({
                   </div>
                 </div>
 
-                <textarea
-                  rows={2}
-                  value={beat.text}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val.endsWith("/")) {
-                      setSlashOpen(true);
-                    } else if (slashOpen) {
-                      setSlashOpen(false);
-                    }
-                    onUpdateLineText(beat.uid, val);
-                  }}
-                  onPaste={(e) => {
-                    e.preventDefault();
-                    const pasted = e.clipboardData
-                      .getData("text/plain")
-                      .replace(/\u00A0/g, " ");
-                    onUpdateLineText(beat.uid, beat.text + pasted);
-                  }}
-                  className="w-full resize-none rounded-lg border p-2 text-sm outline-none"
-                  style={{
-                    background: "var(--mss-canvas-bg)",
-                    borderColor: "var(--mss-border)",
-                  }}
+                <SheetLineTextEditor
+                  beat={beat}
+                  slashOpen={slashOpen}
+                  onSlashOpenChange={setSlashOpen}
+                  onUpdateLineText={onUpdateLineText}
                 />
               </div>
             );
@@ -283,7 +330,7 @@ export function ScriptSheetDrawer({
       <BottomSheet
         ariaLabel={`${file.fileName} — ${section.title}`}
         testId="mss-script-sheet-drawer"
-        onClose={onClose}
+        onClose={handleClose}
       >
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {sheetContent}

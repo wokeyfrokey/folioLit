@@ -43,6 +43,11 @@ import { pickNearestSlot, type SlotCandidate } from "./drop-magnet";
 import { findNodesInLasso, type Point2D } from "./lasso-geometry";
 import { buildTableOfContents, buildCanvasGraph, titleNodeId, type CanvasEdgeSpec } from "./canvas-graph";
 import { TableOfContentsPanel } from "./TableOfContentsPanel";
+import { resolveLiveNodeCenter } from "./toc-navigation";
+import {
+  applyLocalFlowReflow,
+  type RemovedLocalLink,
+} from "./layout/local-reflow";
 import {
   studioNodeTypes,
   type StudioNodeData,
@@ -169,6 +174,23 @@ export interface TeleportRequest {
   lineNumber: number | null;
   nonce: number;
 }
+
+/** Structural edit waiting for the post-mutation graph projection. */
+type PendingLocalReflow =
+  | {
+      kind: "insert";
+      createdBeatUid: string;
+      previousNodeIds: readonly string[];
+      anchorNodeId?: string | null;
+    }
+  | {
+      kind: "delete";
+      removedLinks: readonly RemovedLocalLink[];
+    }
+  | {
+      kind: "cut";
+      affectedNodeIds: readonly string[];
+    };
 
 /** Deep enough that `Fit View` can show a whole multi-section tree at once. */
 const ZOOM_MIN = 0.1;
@@ -336,8 +358,17 @@ function WhiteboardCanvasInner({
   arrivalBeat,
   teleportRequest,
 }: WhiteboardCanvasProps) {
-  const { screenToFlowPosition, zoomTo, getZoom, setCenter, setViewport, getViewport } =
-    useReactFlow();
+  const {
+    screenToFlowPosition,
+    zoomTo,
+    getZoom,
+    setCenter,
+    setViewport,
+    getViewport,
+    getNode,
+    getNodes,
+    getInternalNode,
+  } = useReactFlow();
   const pageViewportCache = usePageViewportCache();
   const [dockMoreOpen, setDockMoreOpen] = useState(false);
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
@@ -392,6 +423,8 @@ function WhiteboardCanvasInner({
   );
   /** Same identity-reuse trick for edge wrappers. */
   const edgeObjCacheRef = useRef(new Map<string, Edge<TransitionEdgeData>>());
+  /** Local-reflow intents queued right before a structural AST mutation. */
+  const pendingLocalReflowsRef = useRef<PendingLocalReflow[]>([]);
 
   /**
    * Frame the whole tree in the canvas area that is *not* covered by the glass
@@ -496,6 +529,15 @@ function WhiteboardCanvasInner({
   }, []);
   const [spacePressed, setSpacePressed] = useState(false);
   const [stickyNotes, setStickyNotes] = useState<Node<StudioNodeData>[]>([]);
+  /**
+   * Last measured size per sticky note. Re-projecting a sticky note's `data`
+   * without its `measured` dimensions makes React Flow flip the node to
+   * `visibility: hidden` for one measurement tick, which blurs a focused
+   * textarea mid-typing. Carrying the measured box keeps focus stable.
+   */
+  const stickyNoteSizesRef = useRef<Map<string, { width: number; height: number }>>(
+    new Map()
+  );
   /* ── Sticky notes ⇄ `.folionote` sidecar persistence ─────────────────────
    * Notes live on the SCRIPT (via App's project state → dirty tracking →
    * push), never in the `.dialogue` text. The canvas mirrors them as flow
@@ -731,6 +773,169 @@ function WhiteboardCanvasInner({
     }
   }, [graph, manualPositions, onPruneManualPositions]);
 
+  /** Resolve a beat/row uid to its rendered canvas card id. */
+  const canvasNodeForBeat = useCallback(
+    (targetUid: string) =>
+      graph.nodes.find(
+        (node) =>
+          node.id === targetUid ||
+          node.data.beatUid === targetUid ||
+          node.data.lastBeatUid === targetUid ||
+          Boolean(node.data.beats?.some((row) => row.uid === targetUid))
+      ),
+    [graph.nodes]
+  );
+
+  /** Pre-delete linear `A -> N -> B` links for anchored gap closing. */
+  const captureRemovedLinks = useCallback(
+    (targetUid: string): RemovedLocalLink[] => {
+      const hit = canvasNodeForBeat(targetUid);
+      if (!hit) return [];
+      const preds = [
+        ...new Set(
+          graph.edges
+            .filter((edge) => edge.target === hit.id && edge.source !== hit.id)
+            .map((edge) => edge.source)
+        ),
+      ];
+      const succs = [
+        ...new Set(
+          graph.edges
+            .filter((edge) => edge.source === hit.id && edge.target !== hit.id)
+            .map((edge) => edge.target)
+        ),
+      ];
+      // Only a linear chain has an unambiguous gap to close.
+      if (preds.length !== 1 || succs.length !== 1) return [];
+      return [
+        {
+          removedNodeId: hit.id,
+          predecessorId: preds[0]!,
+          successorId: succs[0]!,
+        },
+      ];
+    },
+    [canvasNodeForBeat, graph.edges]
+  );
+
+  /**
+   * Mutation surface with local-reflow intents queued around structural edits.
+   * Full Sugiyama stays manual; these edits only record what changed so the
+   * post-render effect can nudge the affected lane without touching upstream
+   * cards, unrelated branches, or the camera.
+   */
+  const reflowBeatActions = useMemo<BeatMutationActions>(
+    () => ({
+      ...beatActions,
+      quickInsertAtTarget: (target, kind, onCreated) => {
+        const previousNodeIds = graph.nodes.map((node) => node.id);
+        beatActions.quickInsertAtTarget(target, kind, (createdUid) => {
+          pendingLocalReflowsRef.current.push({
+            kind: "insert",
+            createdBeatUid: createdUid,
+            previousNodeIds,
+            anchorNodeId:
+              target.kind === "after_beat" ? target.sourceUid : undefined,
+          });
+          onCreated?.(createdUid);
+        });
+      },
+      spliceFunction: (
+        sourceNodeId,
+        fn,
+        callExpression,
+        position,
+        onCreated
+      ) => {
+        const previousNodeIds = graph.nodes.map((node) => node.id);
+        beatActions.spliceFunction(
+          sourceNodeId,
+          fn,
+          callExpression,
+          position,
+          (createdUid) => {
+            if (createdUid) {
+              pendingLocalReflowsRef.current.push({
+                kind: "insert",
+                createdBeatUid: createdUid,
+                previousNodeIds,
+                anchorNodeId: sourceNodeId,
+              });
+            }
+            onCreated?.(createdUid);
+          }
+        );
+      },
+      removeDialogueLine: (beatUid, onMutated) => {
+        const links = captureRemovedLinks(beatUid);
+        beatActions.removeDialogueLine(beatUid, (changed) => {
+          if (changed && links.length > 0) {
+            pendingLocalReflowsRef.current.push({
+              kind: "delete",
+              removedLinks: links,
+            });
+          }
+          onMutated?.(changed);
+        });
+      },
+      splitDialogueLine: (
+        beatUid,
+        cursorOffset,
+        selectionEnd,
+        onCreated
+      ) => {
+        const previousNodeIds = graph.nodes.map((node) => node.id);
+        beatActions.splitDialogueLine(
+          beatUid,
+          cursorOffset,
+          selectionEnd,
+          (newBeatUid) => {
+            pendingLocalReflowsRef.current.push({
+              kind: "insert",
+              createdBeatUid: newBeatUid,
+              previousNodeIds,
+            });
+            onCreated?.(newBeatUid);
+          }
+        );
+      },
+      splitDialogueCard: (anchorBeatUid, splitAfterRowIndex, onMutated) => {
+        const previousNodeIds = graph.nodes.map((node) => node.id);
+        const card = canvasNodeForBeat(anchorBeatUid);
+        const lowerFirstBeatUid =
+          card?.data.beats?.[splitAfterRowIndex + 1]?.uid ?? null;
+        beatActions.splitDialogueCard(
+          anchorBeatUid,
+          splitAfterRowIndex,
+          (split) => {
+            if (split && lowerFirstBeatUid) {
+              pendingLocalReflowsRef.current.push({
+                kind: "insert",
+                createdBeatUid: lowerFirstBeatUid,
+                previousNodeIds,
+                anchorNodeId: card?.id ?? anchorBeatUid,
+              });
+            }
+            onMutated?.(split);
+          }
+        );
+      },
+      deleteNode: (targetUid, onFeedback) => {
+        const links = captureRemovedLinks(targetUid);
+        beatActions.deleteNode(targetUid, (result) => {
+          if (result.deleted && links.length > 0) {
+            pendingLocalReflowsRef.current.push({
+              kind: "delete",
+              removedLinks: links,
+            });
+          }
+          onFeedback?.(result);
+        });
+      },
+    }),
+    [beatActions, graph.nodes, canvasNodeForBeat, captureRemovedLinks]
+  );
+
   /* ------------------ socket-wiring view state (Blender-style) ------------------ */
 
   /**
@@ -937,14 +1142,30 @@ function WhiteboardCanvasInner({
     setActiveNodeId(hit.id);
     pulseNode(hit.id);
     if (arrivalBeat.centerCamera) {
-      const zoom = Math.max(getZoom(), TOC_MIN_ZOOM);
-      void setCenter(
-        hit.position.x + (hit.width ?? 280) / 2,
-        hit.position.y + (hit.height ?? 120) / 2,
-        { zoom, duration: 350 }
-      );
+      const targetId = hit.id;
+      const raf = requestAnimationFrame(() => {
+        const live = resolveLiveNodeCenter(
+          { getNode, getNodes, getInternalNode },
+          targetId
+        );
+        const zoom = Math.max(getZoom(), TOC_MIN_ZOOM);
+        void setCenter(
+          live?.x ?? hit.position.x + (hit.width ?? 280) / 2,
+          live?.y ?? hit.position.y + (hit.height ?? 120) / 2,
+          { zoom, duration: 350 }
+        );
+      });
+      return () => cancelAnimationFrame(raf);
     }
-  }, [arrivalBeat, pulseNode, getZoom, setCenter]);
+  }, [
+    arrivalBeat,
+    pulseNode,
+    getZoom,
+    setCenter,
+    getNode,
+    getNodes,
+    getInternalNode,
+  ]);
 
   /**
    * Cross-file or workspace-changes teleport: resolve the target node in the
@@ -1020,15 +1241,21 @@ function WhiteboardCanvasInner({
         const zoom = Math.max(getZoom(), TOC_MIN_ZOOM);
         const hostW = canvasHostRef.current?.clientWidth ?? 0;
         const inset = hostW >= 900 ? RAIL_INSET : 0;
+        const live = resolveLiveNodeCenter(
+          { getNode, getNodes, getInternalNode },
+          targetNode.id
+        );
         const centerX =
-          targetNode.position.x + targetNode.width / 2 - inset / (2 * zoom);
-        const centerY = targetNode.position.y + targetNode.height / 2;
+          (live?.x ?? targetNode.position.x + targetNode.width / 2) -
+          inset / (2 * zoom);
+        const centerY =
+          live?.y ?? targetNode.position.y + targetNode.height / 2;
         void setCenter(centerX, centerY, {
           zoom,
           duration: prefersReducedMotion() ? 0 : 320,
         });
-        setActiveNodeId(targetNode.id);
-        pulseNode(targetNode.id);
+        setActiveNodeId(live?.nodeId ?? targetNode.id);
+        pulseNode(live?.nodeId ?? targetNode.id);
       });
     });
     return () => cancelAnimationFrame(frame);
@@ -1041,6 +1268,9 @@ function WhiteboardCanvasInner({
     getZoom,
     setCenter,
     pulseNode,
+    getNode,
+    getNodes,
+    getInternalNode,
   ]);
 
   /**
@@ -1057,23 +1287,37 @@ function WhiteboardCanvasInner({
           return next;
         });
       }
-      const spec = graph.nodes.find((node) => node.id === nodeId);
-      if (!spec) {
+      // Resolve at click time from React Flow's live store: `graph.nodes` only
+      // carries pre-Sugiyama deterministic layout coordinates, while Auto-
+      // Arrange, manual drags and natural card resizes live in the node store.
+      const live = resolveLiveNodeCenter(
+        { getNode, getNodes, getInternalNode },
+        nodeId
+      );
+      if (!live) {
         return;
       }
       const zoom = Math.max(getZoom(), TOC_MIN_ZOOM);
-      void setCenter(
-        spec.position.x + spec.width / 2,
-        spec.position.y + spec.height / 2,
-        { zoom, duration: prefersReducedMotion() ? 0 : 320 }
-      );
-      setActiveNodeId(nodeId);
-      pulseNode(nodeId);
+      void setCenter(live.x, live.y, {
+        zoom,
+        duration: prefersReducedMotion() ? 0 : 320,
+      });
+      setActiveNodeId(live.nodeId);
+      pulseNode(live.nodeId);
       if (railNarrow) {
         setRailForced(false);
       }
     },
-    [collapsedSections, graph.nodes, getZoom, setCenter, pulseNode, railNarrow]
+    [
+      collapsedSections,
+      getNode,
+      getNodes,
+      getInternalNode,
+      getZoom,
+      setCenter,
+      pulseNode,
+      railNarrow,
+    ]
   );
 
   /** Keeps the outline honest when the writer pans or picks a card by hand. */
@@ -1436,7 +1680,7 @@ function WhiteboardCanvasInner({
       setQuickCreateSource(null);
       const origin = quickCreateOriginRef.current;
       quickCreateOriginRef.current = null;
-      beatActions.quickInsertAtTarget(target, kind, (createdUid) => {
+      reflowBeatActions.quickInsertAtTarget(target, kind, (createdUid) => {
         setPendingFocusBeatUid(createdUid);
         // The wire locked into the freshly created card: confirm with a
         // snap pulse back on the socket the drop started from.
@@ -1445,7 +1689,7 @@ function WhiteboardCanvasInner({
         }
       });
     },
-    [quickCreateSource, beatActions, flashSocketCue]
+    [quickCreateSource, reflowBeatActions, flashSocketCue]
   );
 
   useEffect(() => {
@@ -1475,6 +1719,12 @@ function WhiteboardCanvasInner({
       if (!edge) {
         return;
       }
+      // Cutting a wire leaves both cards in place; the local pass only nudges
+      // an endpoint if it was already stacked on another card.
+      pendingLocalReflowsRef.current.push({
+        kind: "cut",
+        affectedNodeIds: [edge.source, edge.target],
+      });
       beatActions.disconnectConnection({
         sourceNodeId: beatOriginOf(edge.source, edge.sourceHandle),
         sourceHandle: edge.sourceHandle ?? null,
@@ -1512,9 +1762,9 @@ function WhiteboardCanvasInner({
 
   const deleteNode = useCallback(
     (targetUid: string) => {
-      beatActions.deleteNode(targetUid);
+      reflowBeatActions.deleteNode(targetUid);
     },
-    [beatActions]
+    [reflowBeatActions]
   );
 
   const detachNode = useCallback(
@@ -1539,7 +1789,7 @@ function WhiteboardCanvasInner({
       splitAfterRowIndex: number,
       lowerFirstBeatUid: string
     ) => {
-      beatActions.splitDialogueCard(anchorBeatUid, splitAfterRowIndex);
+      reflowBeatActions.splitDialogueCard(anchorBeatUid, splitAfterRowIndex);
       requestAnimationFrame(() => {
         setFlashNodeId(lowerFirstBeatUid);
         if (flashTimer.current !== null) {
@@ -1551,7 +1801,7 @@ function WhiteboardCanvasInner({
         }, FLASH_MS);
       });
     },
-    [beatActions]
+    [reflowBeatActions]
   );
 
   const handleTapFunction = useCallback(
@@ -1660,7 +1910,7 @@ function WhiteboardCanvasInner({
   );
   const actionsValue = useMemo<WhiteboardActions>(
     () => ({
-      mutations: beatActions,
+      mutations: reflowBeatActions,
       conditionHints: conditionHints ?? [],
       castOptions,
       registerCharacter: registerCharacter ?? (() => null),
@@ -1681,7 +1931,7 @@ function WhiteboardCanvasInner({
       connectingFrom,
       socketCue,
       deleteNode,
-      createMissingSection: beatActions.createMissingSection,
+      createMissingSection: reflowBeatActions.createMissingSection,
       detachNode,
       updateStagedNode: (stagedId, beats) =>
         onUpdateStagedNode?.(stagedId, beats),
@@ -1697,7 +1947,7 @@ function WhiteboardCanvasInner({
       canRedo,
     }),
     [
-      beatActions,
+      reflowBeatActions,
       conditionHints,
       castOptions,
       registerCharacter,
@@ -1853,8 +2103,7 @@ function WhiteboardCanvasInner({
         prevNode.data === data &&
         prevNode.position === position &&
         prevNode.selected === selected &&
-        prevNode.width === spec.width &&
-        prevNode.height === spec.height
+        prevNode.width === spec.width
       ) {
         return prevNode;
       }
@@ -1863,11 +2112,10 @@ function WhiteboardCanvasInner({
         type: spec.type,
         position,
         selected,
-        // The layout engine measured this card, so the DOM gets exactly that box.
-        // Nothing can grow past its reserved footprint (cards clip), which is what
-        // keeps the anti-spaghetti guarantee true on screen, not just in theory.
+        // Pin only the card width. Height is never locked to the layout
+        // estimate — the DOM card grows naturally with its stacked rows and
+        // React Flow measures it via ResizeObserver.
         width: spec.width,
-        height: spec.height,
         // Lasso/manual arrangement: cards stay draggable and their drops are
         // remembered per file in `manualPositions` (App-owned, history-aware).
         draggable: true,
@@ -1888,11 +2136,14 @@ function WhiteboardCanvasInner({
 
     const STAGED_W = 280;
     const STAGED_H = 170;
+    const estimatedHeightById = new Map(
+      graph.nodes.map((spec) => [spec.id, spec.height])
+    );
     const occupied = decorated.map((n) => ({
       x: n.position.x,
       y: n.position.y,
       w: n.width ?? 280,
-      h: n.height ?? 140,
+      h: n.height ?? n.measured?.height ?? estimatedHeightById.get(n.id) ?? 140,
     }));
     const collides = (x: number, y: number) =>
       occupied.some(
@@ -2011,14 +2262,37 @@ function WhiteboardCanvasInner({
       }
     }
 
+    const stickyNodes = stickyNotes.map((sn) => {
+      seenNodeIds.add(sn.id);
+      const selected = selectedIdSet.has(sn.id);
+      const prevNode = nodeObjCache.get(sn.id);
+      const size = stickyNoteSizesRef.current.get(sn.id);
+      const measured =
+        size ?? (prevNode?.measured?.width && prevNode?.measured?.height
+          ? { width: prevNode.measured.width, height: prevNode.measured.height }
+          : undefined);
+      if (
+        prevNode &&
+        prevNode.type === sn.type &&
+        prevNode.data === sn.data &&
+        prevNode.position === sn.position &&
+        prevNode.selected === selected &&
+        prevNode.measured?.width === measured?.width &&
+        prevNode.measured?.height === measured?.height
+      ) {
+        return prevNode;
+      }
+      const node: Node<StudioNodeData> = {
+        ...sn,
+        selected,
+        ...(measured ? { measured } : {}),
+      };
+      nodeObjCache.set(sn.id, node);
+      return node;
+    });
+
     return {
-      nodes: [
-        ...decorated,
-        ...stickyNotes.map((sn) => ({
-          ...sn,
-          selected: selectedIdSet.has(sn.id),
-        })),
-      ],
+      nodes: [...decorated, ...stickyNodes],
       edges: mappedEdges,
     };
   }, [
@@ -2134,6 +2408,115 @@ function WhiteboardCanvasInner({
     []
   );
 
+  /**
+   * Anchored local reflow consumer: runs after a structural mutation has
+   * projected into `graph`, using React Flow's live positions + measured sizes.
+   * Only the inserted node and the affected downstream chain are written back
+   * to `manualPositions`; upstream cards, unrelated branches and the camera
+   * stay exactly where they were.
+   */
+  useEffect(() => {
+    const operations = pendingLocalReflowsRef.current;
+    if (operations.length === 0) {
+      return;
+    }
+    pendingLocalReflowsRef.current = [];
+    if (graph.nodes.length === 0 || !onUpdateManualPositions) {
+      return;
+    }
+    let workingNodes = graph.nodes.map((spec) => {
+      const live = getNode(spec.id);
+      const internal = getInternalNode(spec.id);
+      const position =
+        internal?.internals?.positionAbsolute ??
+        live?.position ??
+        manualPositions[spec.id] ??
+        spec.position;
+      const width =
+        internal?.measured?.width ??
+        live?.measured?.width ??
+        live?.width ??
+        spec.width;
+      const height =
+        internal?.measured?.height ??
+        live?.measured?.height ??
+        live?.height ??
+        spec.height;
+      return {
+        id: spec.id,
+        x: position.x,
+        y: position.y,
+        width,
+        height,
+      };
+    });
+    const flowEdges = graph.edges.map((edge) => ({
+      source: edge.source,
+      target: edge.target,
+    }));
+    const updates: Record<string, { x: number; y: number }> = {};
+
+    const commitResult = (result: ReturnType<typeof applyLocalFlowReflow>) => {
+      const changed = new Set([
+        ...result.movedNodeIds,
+        ...result.placedNodeIds,
+      ]);
+      if (changed.size === 0) return;
+      workingNodes = workingNodes.map((node) => {
+        const next = result.positions[node.id];
+        if (!next) return node;
+        return { ...node, x: next.x, y: next.y };
+      });
+      for (const id of changed) {
+        const next = result.positions[id];
+        if (next) updates[id] = { x: next.x, y: next.y };
+      }
+    };
+
+    for (const operation of operations) {
+      if (operation.kind === "insert") {
+        const resolved = canvasNodeForBeat(operation.createdBeatUid);
+        if (!resolved) continue;
+        const previous = new Set(operation.previousNodeIds);
+        // An appended/split dialogue line grouped into an existing card: no
+        // new card appeared, so there is nothing to place or shift.
+        if (previous.has(resolved.id)) continue;
+        commitResult(
+          applyLocalFlowReflow(workingNodes, flowEdges, {
+            kind: "insert",
+            insertedNodeIds: [resolved.id],
+            anchorNodeId: operation.anchorNodeId ?? null,
+          })
+        );
+      } else if (operation.kind === "delete") {
+        commitResult(
+          applyLocalFlowReflow(workingNodes, flowEdges, {
+            kind: "delete",
+            removedLinks: operation.removedLinks,
+          })
+        );
+      } else {
+        commitResult(
+          applyLocalFlowReflow(workingNodes, flowEdges, {
+            kind: "cut",
+            affectedNodeIds: operation.affectedNodeIds,
+          })
+        );
+      }
+    }
+
+    if (Object.keys(updates).length > 0) {
+      onUpdateManualPositions(updates);
+    }
+  }, [
+    graph,
+    manualPositions,
+    getNode,
+    getInternalNode,
+    onUpdateManualPositions,
+    canvasNodeForBeat,
+  ]);
+
   const handleNodesChange = useCallback(
     (changes: NodeChange<Node<StudioNodeData>>[]) => {
       const manualUpdates: Record<string, { x: number; y: number }> = {};
@@ -2151,6 +2534,17 @@ function WhiteboardCanvasInner({
             nextSelected.add(ch.id);
           } else {
             nextSelected.delete(ch.id);
+          }
+        } else if (ch.type === "dimensions" && ch.dimensions) {
+          if (
+            ch.id.startsWith("sticky_note_") &&
+            ch.dimensions.width > 0 &&
+            ch.dimensions.height > 0
+          ) {
+            stickyNoteSizesRef.current.set(ch.id, {
+              width: ch.dimensions.width,
+              height: ch.dimensions.height,
+            });
           }
         } else if (ch.type === "position" && ch.position) {
           if (isStagedNodeId(ch.id)) {
@@ -2600,7 +2994,7 @@ function WhiteboardCanvasInner({
               if (pendingDrop.mode === "replace") {
                 beatActions.replaceFunction(pendingDrop.nodeId, callExpression);
               } else {
-                beatActions.spliceFunction(
+                reflowBeatActions.spliceFunction(
                   pendingDrop.nodeId,
                   pendingDrop.fn,
                   callExpression,
@@ -2836,7 +3230,6 @@ function WhiteboardCanvasInner({
         nodesConnectable
         edgesFocusable
         connectionRadius={isTouchMode ? 52 : 28}
-        onlyRenderVisibleElements={nodes.length > 40}
         connectionLineType={ConnectionLineType.Bezier}
         connectionLineStyle={{ stroke: "var(--mss-cta)", strokeWidth: 2, strokeDasharray: "6 4" }}
         elementsSelectable

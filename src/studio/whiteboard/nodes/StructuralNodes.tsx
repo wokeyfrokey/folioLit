@@ -4,6 +4,7 @@
  * and unparsed raw blocks.
  */
 import React from "react";
+import { useLiveTextDraft } from "../../hooks/useLiveTextDraft";
 import { Position, type NodeProps } from "@xyflow/react";
 import { useWhiteboardActions } from "../WhiteboardActionsContext";
 import { TactileSocketHandle } from "../TactileSocketHandle";
@@ -506,6 +507,10 @@ export const StickyNoteNode = React.memo(function StickyNoteNode({
 }: NodeProps<StudioNode>) {
   const { setStickyNoteText, removeStickyNote, cycleStickyNoteColor } =
     useWhiteboardActions();
+  const label = typeof data.label === "string" ? data.label : "";
+  const labelDraft = useLiveTextDraft<HTMLTextAreaElement>(label, (next) =>
+    setStickyNoteText(id, next)
+  );
   const tintKey = stickyTint(data.stickyColor);
   const tint = STICKY_NOTE_TINTS[tintKey];
   const nextTint =
@@ -549,9 +554,12 @@ export const StickyNoteNode = React.memo(function StickyNoteNode({
         </span>
       </div>
       <textarea
-        value={typeof data.label === "string" ? data.label : ""}
+        ref={labelDraft.ref}
+        defaultValue={labelDraft.defaultValue}
         placeholder="Jot a writer note — saved in the sidecar, never in the .dialogue…"
-        onChange={(e) => setStickyNoteText(id, e.target.value)}
+        onChange={labelDraft.onChange}
+        onFocus={labelDraft.onFocus}
+        onBlur={labelDraft.onBlur}
         className="mss-sticky-text nodrag nopan nowheel w-full resize-y rounded-md border bg-transparent px-1.5 py-1 text-[11px] leading-snug outline-none placeholder:opacity-50"
         style={{ borderColor: tint.border, color: tint.ink, minHeight: 58 }}
       />

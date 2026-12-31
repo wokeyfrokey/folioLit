@@ -13,7 +13,11 @@ import {
   isDraftStorageAvailable,
   loadWorkspaceDraft,
   saveWorkspaceDraft,
+  saveWorkspaceDraftBackup,
+  saveWorkspaceDraftImmediately,
+  warmWorkspaceDraftStore,
 } from "@drivers/storage/workspace-draft-db";
+import { flushLiveDraftsSync } from "./hooks/flushLiveDraftsSync";
 import type { ChangeNotificationInput } from "./notifications/useChangeNotifications";
 
 export type DraftStatus = "clean" | "saving" | "saved" | "error";
@@ -81,9 +85,17 @@ export function useWorkspaceDraftPersistence({
   const [isHydratingDraft, setIsHydratingDraft] = useState(false);
   const storageAvailable = useMemo(() => isDraftStorageAvailable(), []);
 
+  useEffect(() => {
+    if (storageAvailable) warmWorkspaceDraftStore();
+  }, [storageAvailable]);
+
   const timerRef = useRef<number | null>(null);
   const draftExistsRef = useRef(false);
   const hydratedScopeRef = useRef<string | null>(null);
+  /** Invalidates in-flight saves on clear/scope switch; sequence guards races. */
+  const saveEpochRef = useRef(0);
+  const saveSeqRef = useRef(0);
+  const lastScopeRef = useRef<string | null>(scopeKey);
 
   // Latest-value refs so stable callbacks never read stale closures.
   const projectRef = useRef(project);
@@ -108,24 +120,46 @@ export function useWorkspaceDraftPersistence({
     }
   }, []);
 
+  const buildDraftRecord = useCallback(
+    (source: NonNullable<typeof projectRef.current>, scope: string): WorkspaceDraftRecord => ({
+      version: WORKSPACE_DRAFT_VERSION,
+      scopeKey: scope,
+      repoSlug: source.repoSlug || null,
+      branch: source.branch || null,
+      baseCommitSha: source.baseCommitSha,
+      savedAt: Date.now(),
+      baseline: snapshotWorkspace(
+        revertWorkspaceToBaseline(source, dialectRef.current)
+      ),
+      working: snapshotWorkspace(source),
+    }),
+    []
+  );
+
   const performSave = useCallback(async () => {
     const source = projectRef.current;
     const scope = scopeRef.current;
     if (!source || !scope) return;
+    const epoch = saveEpochRef.current;
+    const seq = ++saveSeqRef.current;
     try {
-      const record: WorkspaceDraftRecord = {
-        version: WORKSPACE_DRAFT_VERSION,
-        scopeKey: scope,
-        repoSlug: source.repoSlug || null,
-        branch: source.branch || null,
-        baseCommitSha: source.baseCommitSha,
-        savedAt: Date.now(),
-        baseline: snapshotWorkspace(revertWorkspaceToBaseline(source, dialectRef.current)),
-        working: snapshotWorkspace(source),
-      };
+      const record = buildDraftRecord(source, scope);
       setDraftStatus("saving");
       const result = await saveWorkspaceDraft(record);
+      // A discard / scope switch / newer save happened while this write was in
+      // flight — ignore the stale completion so it can never resurrect status.
+      if (epoch !== saveEpochRef.current || seq !== saveSeqRef.current) return;
       if (result.ok) {
+        if (scopeRef.current !== scope) return;
+        // Workspace turned clean while the write was in flight: remove the
+        // just-written record instead of leaving a ghost draft behind.
+        if (!dirtyRef.current) {
+          draftExistsRef.current = false;
+          setLastSavedAt(null);
+          setDraftStatus("clean");
+          void deleteWorkspaceDraft(scope);
+          return;
+        }
         draftExistsRef.current = true;
         setLastSavedAt(record.savedAt);
         setDraftStatus("saved");
@@ -133,19 +167,55 @@ export function useWorkspaceDraftPersistence({
         setDraftStatus("error");
       }
     } catch {
-      setDraftStatus("error");
+      if (epoch === saveEpochRef.current && seq === saveSeqRef.current) {
+        setDraftStatus("error");
+      }
     }
-  }, []);
+  }, [buildDraftRecord]);
 
   const saveDraftNow = useCallback(() => {
     if (hydratingRef.current) return;
+    // Commit any debounced live draft and force the resulting project render
+    // before reading projectRef.current/dirtyRef below.
+    flushLiveDraftsSync();
     cancelTimer();
     if (!dirtyRef.current) return;
     void performSave();
   }, [cancelTimer, performSave]);
 
+  /**
+   * Unload-safe flush: starts the IndexedDB transaction synchronously on the
+   * warm connection when possible, so a quick edit + reload still persists.
+   */
+  const saveDraftOnHide = useCallback(() => {
+    if (hydratingRef.current) return;
+    // Flush pending live drafts synchronously so the unload-safe snapshot below
+    // includes the last few keystrokes.
+    flushLiveDraftsSync();
+    const source = projectRef.current;
+    const scope = scopeRef.current;
+    if (!source || !scope || !dirtyRef.current) return;
+    cancelTimer();
+    const record = buildDraftRecord(source, scope);
+    // localStorage shadow is synchronous and survives navigation; the IDB
+    // transaction may be aborted as the page unloads.
+    const backedUp = saveWorkspaceDraftBackup(record);
+    const started = saveWorkspaceDraftImmediately(record);
+    if (started || backedUp) {
+      // Supersede any in-flight debounced write/status.
+      saveEpochRef.current += 1;
+      saveSeqRef.current += 1;
+      draftExistsRef.current = true;
+      setLastSavedAt(record.savedAt);
+      setDraftStatus("saved");
+    } else {
+      void performSave();
+    }
+  }, [buildDraftRecord, cancelTimer, performSave]);
+
   const clearDraft = useCallback((targetScope?: string) => {
     cancelTimer();
+    saveEpochRef.current += 1;
     const scope = targetScope ?? scopeRef.current;
     draftExistsRef.current = false;
     setDraftStatus("clean");
@@ -153,13 +223,35 @@ export function useWorkspaceDraftPersistence({
     if (scope) void deleteWorkspaceDraft(scope);
   }, [cancelTimer]);
 
+  // Each scope owns its own draft status. Reset the UI/flag state the moment
+  // the scope changes so Branch A's "saved" badge/flag can never leak onto
+  // Branch B (and a pending save from the old scope is invalidated).
+  useEffect(() => {
+    if (lastScopeRef.current === scopeKey) return;
+    lastScopeRef.current = scopeKey;
+    cancelTimer();
+    saveEpochRef.current += 1;
+    draftExistsRef.current = false;
+    setDraftStatus("clean");
+    setLastSavedAt(null);
+  }, [scopeKey, cancelTimer]);
+
   // Debounced autosave while dirty; once clean, delete the stored draft so a
   // fully undone/reverted workspace never leaves a stale restore behind.
   // Suspended while the scope's hydration read is pending (isHydratingDraft):
   // writing boot-time state would clobber the very draft being loaded, and
   // the effect re-runs the moment hydration settles.
   useEffect(() => {
-    if (!project || !scopeKey || isHydratingDraft) return;
+    if (
+      !project ||
+      !scopeKey ||
+      isHydratingDraft ||
+      // Close the one-render gap before the hydration effect claims the scope
+      // (a slow IndexedDB read must never let autosave clobber the saved draft).
+      hydratedScopeRef.current !== scopeKey
+    ) {
+      return;
+    }
     if (!isDirty) {
       if (draftExistsRef.current) {
         draftExistsRef.current = false;
@@ -202,7 +294,10 @@ export function useWorkspaceDraftPersistence({
       try {
         const draft = await loadWorkspaceDraft(scopeKey);
         if (cancelled) return;
-        if (!draft || !hasDraftChanges(draft)) return;
+        if (!draft || !hasDraftChanges(draft)) {
+          if (draft) void deleteWorkspaceDraft(scopeKey);
+          return;
+        }
         draftExistsRef.current = true;
         setLastSavedAt(draft.savedAt);
         setDraftStatus("saved");
@@ -236,9 +331,9 @@ export function useWorkspaceDraftPersistence({
 
   // Flush a pending debounced write before the tab can be frozen or closed.
   useEffect(() => {
-    const flush = () => {
-      if (timerRef.current !== null && dirtyRef.current) saveDraftNow();
-    };
+    // Flush even before the debounce timer was scheduled (very fast edit →
+    // reload) so no dirty edit is ever missed by pagehide/visibilitychange.
+    const flush = () => saveDraftOnHide();
     const onVisibility = () => {
       if (document.visibilityState === "hidden") flush();
     };
@@ -248,7 +343,7 @@ export function useWorkspaceDraftPersistence({
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pagehide", flush);
     };
-  }, [saveDraftNow]);
+  }, [saveDraftOnHide]);
 
   return {
     draftStatus,

@@ -2,10 +2,72 @@ import React from "react";
 import { Position, type NodeProps } from "@xyflow/react";
 import type { BeatNode } from "@core/ast/narrative-ast";
 import { markSpanDirty } from "@core/ast/source-span";
+import { useLiveTextDraft } from "../../hooks/useLiveTextDraft";
 import { TactileSocketHandle } from "../TactileSocketHandle";
 import { useWhiteboardActions } from "../WhiteboardActionsContext";
 import type { StudioNode } from "./node-types";
 import { EDIT_CLASS, baseCardStyle, isolateKey } from "./inline-editors";
+
+type DialogueBeat = Extract<BeatNode, { kind: "dialogue_line" }>;
+
+/**
+ * Local-first staged dialogue row: while editing the ephemeral card's speaker
+ * or prose the DOM owns the value and commits settle after a pause / on blur.
+ */
+function StagedDialogueBeatEditor({
+  beat,
+  onPatch,
+}: {
+  beat: DialogueBeat;
+  onPatch: (patch: Partial<BeatNode>) => void;
+}) {
+  const speakerDraft = useLiveTextDraft<HTMLInputElement>(beat.speaker, (next) =>
+    onPatch({ speaker: next })
+  );
+  const textDraft = useLiveTextDraft<HTMLTextAreaElement>(beat.text, (next) =>
+    onPatch({ text: next })
+  );
+  return (
+    <div className="space-y-1">
+      <input
+        type="text"
+        ref={speakerDraft.ref}
+        defaultValue={speakerDraft.defaultValue}
+        aria-label="Staged speaker"
+        placeholder="Narrator"
+        onChange={(e) => {
+          e.stopPropagation();
+          speakerDraft.onChange(e);
+        }}
+        onFocus={speakerDraft.onFocus}
+        onBlur={speakerDraft.onBlur}
+        onClick={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={isolateKey}
+        className={`${EDIT_CLASS} w-full rounded border bg-transparent px-1.5 py-0.5 text-[11px] font-semibold outline-none`}
+        style={{ borderColor: "var(--mss-border)" }}
+      />
+      <textarea
+        ref={textDraft.ref}
+        rows={2}
+        defaultValue={textDraft.defaultValue}
+        aria-label="Staged dialogue text"
+        placeholder="Staged dialogue…"
+        onChange={(e) => {
+          e.stopPropagation();
+          textDraft.onChange(e);
+        }}
+        onFocus={textDraft.onFocus}
+        onBlur={textDraft.onBlur}
+        onClick={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={isolateKey}
+        className={`${EDIT_CLASS} w-full resize-none rounded border bg-transparent px-1.5 py-1 text-xs outline-none`}
+        style={{ borderColor: "var(--mss-border)" }}
+      />
+    </div>
+  );
+}
 
 function summaryForBeat(beat: BeatNode): string {
   switch (beat.kind) {
@@ -91,35 +153,9 @@ export const StagedNodeCard = React.memo(function StagedNodeCard({
         {beats.map((beat, idx) =>
           beat.kind === "dialogue_line" ? (
             <div key={beat.uid} className="space-y-1">
-              <input
-                type="text"
-                aria-label="Staged speaker"
-                value={beat.speaker}
-                placeholder="Narrator"
-                onChange={(e) => {
-                  e.stopPropagation();
-                  patchBeat(idx, { speaker: e.target.value });
-                }}
-                onClick={(e) => e.stopPropagation()}
-                onMouseDown={(e) => e.stopPropagation()}
-                onKeyDown={isolateKey}
-                className={`${EDIT_CLASS} w-full rounded border bg-transparent px-1.5 py-0.5 text-[11px] font-semibold outline-none`}
-                style={{ borderColor: "var(--mss-border)" }}
-              />
-              <textarea
-                rows={2}
-                aria-label="Staged dialogue text"
-                value={beat.text}
-                placeholder="Staged dialogue…"
-                onChange={(e) => {
-                  e.stopPropagation();
-                  patchBeat(idx, { text: e.target.value });
-                }}
-                onClick={(e) => e.stopPropagation()}
-                onMouseDown={(e) => e.stopPropagation()}
-                onKeyDown={isolateKey}
-                className={`${EDIT_CLASS} w-full resize-none rounded border bg-transparent px-1.5 py-1 text-xs outline-none`}
-                style={{ borderColor: "var(--mss-border)" }}
+              <StagedDialogueBeatEditor
+                beat={beat}
+                onPatch={(patch) => patchBeat(idx, patch)}
               />
             </div>
           ) : (

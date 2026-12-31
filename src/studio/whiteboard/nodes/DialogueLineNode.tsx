@@ -16,7 +16,11 @@
  * before Publish.
  */
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Position, type NodeProps } from "@xyflow/react";
+import {
+  Position,
+  useUpdateNodeInternals,
+  type NodeProps,
+} from "@xyflow/react";
 import { AnimatePresence, m } from "motion/react";
 import type { DialogueBeatRow } from "../canvas-graph";
 import { TactileSocketHandle } from "../TactileSocketHandle";
@@ -774,6 +778,7 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
   // magnetic band so the gap between two lines is hard to miss.
   const fnDrag = useFunctionDragActive();
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const updateNodeInternals = useUpdateNodeInternals();
 
   const beatUid = data.beatUid ?? id;
   const rows: readonly DialogueBeatRow[] =
@@ -784,6 +789,39 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
   const anchorUid = data.lastBeatUid ?? beatUid;
 
   const rowCount = rows.length;
+  // The card renders at its natural content height (never a fixed estimated
+  // pixel height), so handles must be re-measured whenever the row count or
+  // actual DOM height changes (wrapped prose, tag wraps, divider reflow).
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) {
+      return;
+    }
+    let lastHeight = -1;
+    const sync = () => {
+      const next = Math.round(el.getBoundingClientRect().height);
+      if (next === lastHeight) {
+        return;
+      }
+      lastHeight = next;
+      updateNodeInternals(id);
+    };
+    sync();
+    if (typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [id, updateNodeInternals]);
+  useEffect(() => {
+    updateNodeInternals(id);
+    if (typeof window === "undefined") {
+      return;
+    }
+    const raf = window.requestAnimationFrame(() => updateNodeInternals(id));
+    return () => window.cancelAnimationFrame(raf);
+  }, [id, rowCount, updateNodeInternals]);
   const previousRows = useRef(rowCount);
   // After a cursor-split the SECOND half should be ready for immediate typing:
   // focus its textarea with the caret at offset 0 instead of the generic
@@ -851,7 +889,7 @@ export const DialogueLineNode = React.memo(function DialogueLineNode({
       data-beat-uid={beatUid}
       data-dialogue-stack-last={data.lastBeatUid ?? beatUid}
       data-testid="mss-beat-card"
-      className={`relative h-full w-full overflow-visible rounded-xl border p-2.5 shadow-sm ${
+      className={`relative h-auto w-full overflow-visible rounded-xl border p-2.5 shadow-sm ${
         data.isHighlighted ? "mss-arrival-ring ring-2 ring-indigo-500" : ""
       }`}
       style={baseCardStyle}

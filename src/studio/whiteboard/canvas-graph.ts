@@ -231,9 +231,9 @@ export interface BuildCanvasGraphOptions {
 /** Card footprints. Height estimates must be >= rendered content height. */
 const SIZE = {
   title: { width: 252, height: 76 },
-  // A dialogue card always shows: speaker row, prose area (2 rows minimum),
-  // expression + tag row. Extra continuation lines and tag wraps add to it.
-  dialogue: { width: 292, height: 138 },
+  // Dialogue height is computed from its stacked rows (see
+  // `estimateDialogueCardHeight`); the card itself grows naturally in the DOM.
+  dialogue: { width: 292 },
   choice: { width: 296, height: 56 },
   condition: { width: 304, height: 56 },
   function: { width: 300, height: 56 },
@@ -245,20 +245,17 @@ const SIZE = {
 
 const OPTION_ROW_HEIGHT = 58;
 const BRANCH_ROW_HEIGHT = 54;
-const CONTINUATION_ROW_HEIGHT = 20;
-const TAG_ROW_HEIGHT = 20;
-/** Prose rows the inline editor renders: 2 + up to 2 continuation lines. */
+/** Minimum prose rows the inline editor renders (before wrapping/growth). */
 export const MAX_VISIBLE_CONTINUATION = 2;
 /**
- * Approx characters per prose line at the card's text-xs width. The inline
+ * Approx characters per prose line at the card's text-xs width (~220px of
+ * usable text inside the 292px card, gutter and padding removed). The inline
  * editor auto-grows to its real content; the layout must reserve at least the
  * same height, so both sides go through `dialogueProseRows` with this shared,
  * deliberately conservative wrap width (slight over-reserve = blank space,
  * under-reserve = clipped dialogue — never acceptable).
  */
-const PROSE_COLUMNS = 42;
-/** Hard cap so a pathological wall of text can't produce a monster card. */
-const MAX_PROSE_ROWS = 10;
+const PROSE_COLUMNS = 34;
 /** Clearance for controls that protrude past the card border (+ pill, + rim). */
 const DIALOGUE_BOTTOM_CLEARANCE = 14;
 const DIALOGUE_RIGHT_CLEARANCE = 14;
@@ -273,8 +270,8 @@ function beatProse(beat: {
 
 /**
  * Rows the auto-grown prose area will occupy: one per stored line plus one per
- * visual wrap. Layout (`beatSize`, `groupedDialogueHeight`) and the DOM
- * (`InlineProse` min height) both call this so boxes never fight content.
+ * visual wrap. Layout (`estimateDialogueCardHeight`) and the DOM
+ * (`InlineProse` initial rows) both call this so boxes never fight content.
  */
 export function dialogueProseRows(prose: string): number {
   const visual = prose
@@ -283,19 +280,106 @@ export function dialogueProseRows(prose: string): number {
       (acc, line) => acc + Math.max(1, Math.ceil(line.length / PROSE_COLUMNS)),
       0
     );
-  return Math.max(2, Math.min(visual, MAX_PROSE_ROWS));
+  return Math.max(2, visual);
 }
-/** Tag pills that fit on the expression row before it wraps. */
-const TAG_WRAP_THRESHOLD = 3;
+
 /**
- * Stacked-row geometry for grouped dialogue cards. Every row shows its own
- * speaker line, 2-row prose area and tag/expression row; rows share the card
- * padding, and the card reserves a footer strip for the bottom `+`.
+ * Rendered geometry of a stacked dialogue card, mirrored from
+ * `DialogueLineNode.tsx` / `InlineProse` (`text-xs leading-5`, `p-2.5`,
+ * `my-1` divider, `mt-1 pb-1` tag row, `Split Card Here` divider at 16px).
+ * These drive the layout estimate only — the DOM card itself is `height: auto`
+ * and can never be clipped by these numbers.
  */
-export const DIALOGUE_DIVIDER_HEIGHT = 10;
-const DIALOGUE_ROW_BASE_HEIGHT = 94;
-const DIALOGUE_CARD_PADDING = 28;
-const DIALOGUE_APPEND_ROW_HEIGHT = 18;
+/** 16px `Split Card Here` divider + 4px top/bottom `my-1` margin. */
+export const DIALOGUE_DIVIDER_HEIGHT = 24;
+/** Outer border (2) + card padding (20) + bottom append spacer (18). */
+const DIALOGUE_CARD_CHROME_HEIGHT = 40;
+/** Speaker row (26px control) + `mb-1` margin. */
+const DIALOGUE_HEADER_ROW_HEIGHT = 30;
+/** `leading-5` per visual prose line. */
+const DIALOGUE_PROSE_LINE_HEIGHT = 20;
+/** Textarea `py-1` padding (4 top + 4 bottom) + 2px border. */
+const DIALOGUE_PROSE_CHROME_HEIGHT = 10;
+/** One wrapped row of pills (`py-0.5` + border + 9px text). */
+const DIALOGUE_TAG_PILL_HEIGHT = 20;
+/** Tag row `mt-1` (4) + `pb-1` (4) chrome. */
+const DIALOGUE_TAG_ROW_CHROME_HEIGHT = 8;
+/** `gap-1` between pills and between wrapped pill rows. */
+const DIALOGUE_TAG_ROW_GAP = 4;
+/** Usable width of the tag row inside the 292px card. */
+const DIALOGUE_TAG_ROW_WIDTH = 250;
+/** Pill horizontal chrome (border + padding) and conservative char advance. */
+const DIALOGUE_TAG_PILL_CHROME_WIDTH = 18;
+const DIALOGUE_TAG_CHAR_WIDTH = 5.8;
+
+function tagPillWidth(label: string): number {
+  return DIALOGUE_TAG_PILL_CHROME_WIDTH + label.length * DIALOGUE_TAG_CHAR_WIDTH;
+}
+
+/**
+ * How many visual rows the expression/tag/+ Tag pill row wraps to. Mirrors
+ * `flex flex-wrap gap-1` in `DialogueRow`, using conservative char widths so
+ * the estimate over-reserves rather than clipping.
+ */
+function dialogueTagRowLines(beat: DialogueLineNode): number {
+  const expressionTag = plainExpressionTag(beat.tags);
+  const expressionLabel = expressionTag
+    ? `#${expressionTag.value.length > 0 ? expressionTag.value : expressionTag.key}`
+    : "#Smirk";
+  const tagLabels = beat.tags
+    .filter((tag) => tag !== expressionTag)
+    .map((tag) => (tag.value ? `${tag.key}:${tag.value}` : tag.key));
+  const widths = [
+    tagPillWidth(expressionLabel),
+    ...tagLabels.map((label) => tagPillWidth(label)),
+    tagPillWidth("+ Tag"),
+  ];
+  let lines = 1;
+  let used = 0;
+  for (const width of widths) {
+    const next = used === 0 ? width : used + DIALOGUE_TAG_ROW_GAP + width;
+    if (used > 0 && next > DIALOGUE_TAG_ROW_WIDTH) {
+      lines += 1;
+      used = width;
+    } else {
+      used = next;
+    }
+  }
+  return lines;
+}
+
+/** Rendered height of one dialogue row (header + prose + tag row). */
+function dialogueBeatRowHeight(beat: DialogueLineNode): number {
+  const proseRows = dialogueProseRows(beatProse(beat));
+  const tagLines = dialogueTagRowLines(beat);
+  const proseHeight =
+    proseRows * DIALOGUE_PROSE_LINE_HEIGHT + DIALOGUE_PROSE_CHROME_HEIGHT;
+  const tagHeight =
+    tagLines * DIALOGUE_TAG_PILL_HEIGHT +
+    (tagLines - 1) * DIALOGUE_TAG_ROW_GAP +
+    DIALOGUE_TAG_ROW_CHROME_HEIGHT;
+  return DIALOGUE_HEADER_ROW_HEIGHT + proseHeight + tagHeight;
+}
+
+/**
+ * Layout footprint (rendered height + bottom clearance for the protruding
+ * `+ next line` pill) for a dialogue card holding one or more stacked rows.
+ * Used strictly for Sugiyama/tree spacing; React Flow cards render at their
+ * natural content height.
+ */
+export function estimateDialogueCardHeight(
+  beats: readonly DialogueLineNode[]
+): number {
+  if (beats.length === 0) {
+    return 0;
+  }
+  let height = DIALOGUE_CARD_CHROME_HEIGHT + DIALOGUE_BOTTOM_CLEARANCE;
+  for (const beat of beats) {
+    height += dialogueBeatRowHeight(beat);
+  }
+  height += (beats.length - 1) * DIALOGUE_DIVIDER_HEIGHT;
+  return height;
+}
 /** Vertical rhythm between beats; also the layout engine's sequence gap. */
 export const BEAT_STEP_Y = SEQUENCE_GAP_Y;
 
@@ -316,22 +400,14 @@ interface ChildGroup {
 
 function beatSize(node: BeatNode): { width: number; height: number } {
   switch (node.kind) {
-    case "dialogue_line": {
-      // Mirrors the inline editor's own geometry: auto-grown prose rows (one
-      // per stored line + wrap, shared `dialogueProseRows`), one tag row that
-      // wraps past 3 extra tags, plus clearance for the straddling bottom
-      // `+ next line` pill and the right-edge quick-insert circle.
-      const rows = dialogueProseRows(beatProse(node));
-      const tagCount = node.tags.filter((tag) => tag !== plainExpressionTag(node.tags)).length;
+    case "dialogue_line":
+      // Mirrors the rendered row geometry (header, wrapped prose rows, wrapped
+      // tag row) plus clearance for the straddling bottom `+ next line` pill
+      // and the right-edge quick-insert circle.
       return {
         width: SIZE.dialogue.width + DIALOGUE_RIGHT_CLEARANCE,
-        height:
-          SIZE.dialogue.height +
-          (rows - 2) * CONTINUATION_ROW_HEIGHT +
-          (tagCount > TAG_WRAP_THRESHOLD ? TAG_ROW_HEIGHT : 0) +
-          DIALOGUE_BOTTOM_CLEARANCE,
+        height: estimateDialogueCardHeight([node]),
       };
-    }
     case "choice_hub":
       return {
         width: SIZE.choice.width,
@@ -535,33 +611,6 @@ function rowForBeat(beat: DialogueLineNode): DialogueBeatRow {
 }
 
 /**
- * Reserved height for a stacked card: shared padding + one block per row
- * (speaker line, prose rows incl. capped continuations, tag row incl. wraps)
- * + a divider between rows + the bottom `+` strip. Estimates must stay >=
- * rendered content so the zero-overlap guarantee holds on grouped cards too.
- */
-function groupedDialogueHeight(beats: readonly DialogueLineNode[]): number {
-  let rows = 0;
-  for (const beat of beats) {
-    const proseRows = dialogueProseRows(beatProse(beat));
-    const extraTags = beat.tags.filter(
-      (tag) => tag !== plainExpressionTag(beat.tags)
-    ).length;
-    rows +=
-      DIALOGUE_ROW_BASE_HEIGHT +
-      (proseRows - 2) * CONTINUATION_ROW_HEIGHT +
-      (extraTags > TAG_WRAP_THRESHOLD ? TAG_ROW_HEIGHT : 0);
-  }
-  return (
-    DIALOGUE_CARD_PADDING +
-    rows +
-    (beats.length - 1) * DIALOGUE_DIVIDER_HEIGHT +
-    DIALOGUE_APPEND_ROW_HEIGHT +
-    DIALOGUE_BOTTOM_CLEARANCE
-  );
-}
-
-/**
  * One position in a laid-out sequence: either a single beat, or a run of two
  * or more consecutive `dialogue_line` beats projected into one taller card.
  * The unit's canvas id is always the FIRST beat's uid; incoming wires, edges
@@ -683,7 +732,7 @@ function toLayoutUnit(
   if (unit.kind === "single") {
     return toLayoutNode(ctx, unit.beat, ownerSection);
   }
-  const height = groupedDialogueHeight(unit.beats);
+  const height = estimateDialogueCardHeight(unit.beats);
   const width = SIZE.dialogue.width + DIALOGUE_RIGHT_CLEARANCE;
   ctx.nodes.push({
     id: unit.id,

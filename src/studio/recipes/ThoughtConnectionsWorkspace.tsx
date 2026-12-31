@@ -1124,18 +1124,21 @@ function ThoughtConnectionsWorkspaceInner({
   const onUpdateMixToken = useCallback(
     (rowId: string, value: number | null) => {
       const normalized = normalizeTokenDelta(value);
-      updateActiveQuestion((q) => {
-        let changed = false;
-        const combinations = q.combinations.map((r) => {
-          if (r.id !== rowId) return r;
-          // No-op guard: clearing then blurring (or retyping the same score)
-          // must not clone the question / record a redundant undo snapshot.
-          if (normalizeTokenDelta(r.token_delta) === normalized) return r;
-          changed = true;
-          return { ...r, token_delta: normalized };
-        });
-        return changed ? { ...q, combinations } : q;
-      });
+      updateActiveQuestion(
+        (q) => {
+          let changed = false;
+          const combinations = q.combinations.map((r) => {
+            if (r.id !== rowId) return r;
+            // No-op guard: clearing then blurring (or retyping the same score)
+            // must not clone the question / record a redundant undo snapshot.
+            if (normalizeTokenDelta(r.token_delta) === normalized) return r;
+            changed = true;
+            return { ...r, token_delta: normalized };
+          });
+          return changed ? { ...q, combinations } : q;
+        },
+        { coalesceKey: `mix-token:${rowId}` }
+      );
     },
     [updateActiveQuestion]
   );
@@ -1994,10 +1997,17 @@ function ThoughtConnectionsWorkspaceInner({
   const handleUpdateExportSettings = useCallback(
     (patch: Partial<FormulaExportSettings>) => {
       const currentDoc = docRef.current;
-      onChange({
-        ...currentDoc,
-        export_settings: { ...currentDoc.export_settings, ...patch },
-      });
+      const keys = Object.keys(patch).sort();
+      const coalesceKey = `export-setting:${
+        keys.length > 0 ? keys.join(",") : "all"
+      }`;
+      onChange(
+        {
+          ...currentDoc,
+          export_settings: { ...currentDoc.export_settings, ...patch },
+        },
+        { coalesceKey }
+      );
     },
     [onChange]
   );
@@ -2215,7 +2225,6 @@ function ThoughtConnectionsWorkspaceInner({
                 }}
                 connectionMode={ConnectionMode.Loose}
                 connectionRadius={52}
-                onlyRenderVisibleElements={nodes.length > 40}
                 snapToGrid
                 snapGrid={[FORMULA_GRID, FORMULA_GRID]}
                 deleteKeyCode={null}

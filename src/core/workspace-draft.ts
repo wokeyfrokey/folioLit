@@ -7,7 +7,7 @@
  * revert-to-HEAD projection shared by Draft-restore and Discard-All.
  */
 import type { NarrativeProjectAST, ScriptFileAST } from "./ast/narrative-ast";
-import { DEFAULT_FOLDER_ID } from "./ast/folder-model";
+import { DEFAULT_FOLDER_ID, isLocallyCreatedScript } from "./ast/folder-model";
 import { parseCharacterRegistry } from "./characters";
 import { parseFolioMap, type FolioMapDocument } from "./foliomap";
 import type { DialectDriver } from "./ports/dialect-driver.port";
@@ -252,7 +252,7 @@ export function revertWorkspaceToBaseline(
   const files: Record<string, ScriptFileAST> = {};
   for (const [fileId, file] of Object.entries(project.files)) {
     // Created after HEAD with no baseline text → discarding means removing it.
-    if (file.baselineText === undefined) continue;
+    if (file.baselineText === undefined || isLocallyCreatedScript(file)) continue;
     const folder = project.folders.find((entry) => entry.id === file.folderId);
     const rebased = dialect.parseFile({
       fileId,

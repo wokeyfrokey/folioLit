@@ -20,6 +20,12 @@ import {
   buildProjectThoughtFormulas,
 } from "../utils/workspace-pull";
 import { PullConsole } from "./PullConsole";
+import {
+  BUILD_INFO,
+  formatBuildCopyText,
+  formatBuildTimestamp,
+  formatBuildTooltip,
+} from "../utils/build-info";
 import type { PullProgressEvent } from "@core/ports/repository-driver.port";
 import {
   SANDBOX_SCHEMA,
@@ -140,6 +146,127 @@ export function consumeOAuthHandoff(): OAuthHandoff | null {
     window.location.pathname + window.location.search
   );
   return handoff.token || handoff.error ? handoff : null;
+}
+
+/**
+ * Compact build/commit footer so anyone opening FolioLit can confirm at a
+ * glance whether Workers/browser cache is serving the latest deployment.
+ * Theme-native via `--mss-*` tokens; click the commit pill to copy details.
+ */
+function BuildInfoStrip() {
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    },
+    []
+  );
+
+  const handleCopyBuild = useCallback(async () => {
+    const text = formatBuildCopyText(BUILD_INFO);
+    let ok = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch {
+      // Clipboard permission denied — try the legacy selection fallback.
+    }
+    if (!ok) {
+      try {
+        const area = document.createElement("textarea");
+        area.value = text;
+        area.setAttribute("readonly", "");
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        ok = document.execCommand("copy");
+        document.body.removeChild(area);
+      } catch {
+        ok = false;
+      }
+    }
+    if (!ok) return;
+    setCopied(true);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopied(false);
+      copyTimerRef.current = null;
+    }, 1600);
+  }, []);
+
+  return (
+    <div
+      data-testid="mss-build-info"
+      aria-label="Build information"
+      className="mt-4 flex flex-wrap items-center gap-x-2 gap-y-1.5 border-t pt-3 text-[10px] leading-none"
+      style={{
+        borderColor: "var(--mss-border)",
+        color: "var(--mss-ink-muted)",
+      }}
+    >
+      <span className="inline-flex shrink-0 items-center gap-1.5">
+        <span
+          aria-hidden
+          className="h-1.5 w-1.5 rounded-full"
+          style={{ background: "var(--mss-pill-pos-ink)" }}
+        />
+        <span
+          className="mss-pill border px-1.5 py-1 font-mono font-semibold"
+          style={{
+            borderColor: "var(--mss-border)",
+            background: "var(--mss-cta)",
+            color: "var(--mss-cta-ink)",
+          }}
+        >
+          v{BUILD_INFO.version}
+        </span>
+      </span>
+
+      <button
+        type="button"
+        data-testid="mss-build-commit"
+        onClick={() => void handleCopyBuild()}
+        title="Copy build details"
+        aria-label={
+          copied
+            ? "Build details copied"
+            : `Copy build details for commit ${BUILD_INFO.commitSha}`
+        }
+        className="mss-pill inline-flex shrink-0 items-center gap-1 border px-2 py-1 font-mono text-[10px] font-semibold transition-opacity hover:opacity-80"
+        style={{
+          borderColor: copied ? "var(--mss-cta)" : "var(--mss-border)",
+          background: copied ? "var(--accent-soft)" : "var(--mss-canvas-bg)",
+          color: copied ? "var(--mss-cta)" : "var(--mss-ink)",
+        }}
+      >
+        {copied ? "Copied" : BUILD_INFO.commitSha}
+      </button>
+
+      <span
+        className="min-w-0 flex-1 basis-32 truncate"
+        title={formatBuildTooltip(BUILD_INFO)}
+      >
+        {BUILD_INFO.commitMessage}
+      </span>
+
+      <span
+        className="shrink-0 whitespace-nowrap font-mono tabular-nums"
+        title={`Built ${BUILD_INFO.builtAt || "unknown"} · Commit ${BUILD_INFO.commitDate || "unknown"}`}
+      >
+        {formatBuildTimestamp(BUILD_INFO.builtAt)}
+      </span>
+    </div>
+  );
 }
 
 export function ConnectRepoModal({
@@ -1020,6 +1147,7 @@ export function ConnectRepoModal({
             </div>
           </form>
         )}
+        <BuildInfoStrip />
       </m.div>
     </m.div>
       )}

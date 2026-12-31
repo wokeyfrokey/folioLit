@@ -11,7 +11,7 @@
  * static tags become inline styles, the animated tags become per-character spans
  * carrying the CSS keyframe classes defined in `src/index.css`.
  */
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   BBCODE_TAG_DEFAULTS,
@@ -23,6 +23,8 @@ import {
   wrapSelectionWithBBCode,
   type BBCodeTagName,
 } from "@drivers/dialects/godot-nathan-hoad/bbcode-utils";
+import { flushLiveDraftsSync } from "../../hooks/flushLiveDraftsSync";
+import { useDebouncedDraftCommit } from "../../hooks/useLiveTextDraft";
 import { useViewportMode } from "../../hooks/useViewportMode";
 import { BottomSheet } from "../../ui/BottomSheet";
 
@@ -381,6 +383,156 @@ function wrapBlock(
 
 type Tab = "style" | "animate" | "layout";
 
+type TagParamSpec = { key: string; min: number; max: number; step: number };
+
+/**
+ * Local-draft parameter control for one BBCode tag attribute.
+ *
+ * The slider drives the popover preview from local state at 60 fps and only
+ * commits on release (or after a short pause); the number input validates and
+ * debounces typing. Both flush on blur and register with the global draft
+ * flusher so Ctrl+S / Publish never misses the last edit.
+ */
+function TagParamControl({
+  param,
+  externalValue,
+  onDraft,
+  onCommit,
+}: {
+  param: TagParamSpec;
+  externalValue: number;
+  onDraft: (value: number | null) => void;
+  onCommit: (value: number) => void;
+}) {
+  const [raw, setRaw] = useState(() => String(externalValue));
+  const rawRef = useRef(raw);
+  rawRef.current = raw;
+  const [localValue, setLocalValue] = useState<number | null>(null);
+  const focusedRef = useRef(false);
+  const queue = useDebouncedDraftCommit<number>(externalValue, onCommit);
+
+  useEffect(() => {
+    queue.syncExternal(externalValue);
+    if (!focusedRef.current) {
+      rawRef.current = String(externalValue);
+      setRaw(String(externalValue));
+      setLocalValue(null);
+    } else {
+      setLocalValue((prev) =>
+        prev !== null && prev === externalValue ? null : prev
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalValue]);
+
+  const applyNumberDraft = (nextRaw: string) => {
+    rawRef.current = nextRaw;
+    setRaw(nextRaw);
+    const clean = nextRaw.trim();
+    if (clean === "" || !Number.isFinite(Number(clean))) {
+      queue.cancel();
+      setLocalValue(null);
+      onDraft(null);
+      return;
+    }
+    const parsed = Number(clean);
+    setLocalValue(parsed);
+    onDraft(parsed);
+    queue.schedule(parsed);
+  };
+
+  const commitPending = () => {
+    const clean = rawRef.current.trim();
+    const parsed = Number(clean);
+    if (clean === "" || !Number.isFinite(parsed)) {
+      queue.cancel();
+      rawRef.current = String(externalValue);
+      setRaw(String(externalValue));
+      setLocalValue(null);
+      onDraft(null);
+      return;
+    }
+    if (parsed !== externalValue) {
+      queue.schedule(parsed);
+      queue.flush();
+    } else {
+      queue.flush();
+    }
+  };
+
+  const handleBlur = () => {
+    focusedRef.current = false;
+    commitPending();
+    const clean = rawRef.current.trim();
+    const parsed = Number(clean);
+    const nextRaw =
+      clean !== "" && Number.isFinite(parsed)
+        ? String(parsed)
+        : String(externalValue);
+    rawRef.current = nextRaw;
+    setRaw(nextRaw);
+  };
+
+  const handleRangeChange = (next: number) => {
+    rawRef.current = String(next);
+    setRaw(String(next));
+    setLocalValue(next);
+    onDraft(next);
+    queue.schedule(next);
+  };
+
+  const displayValue = localValue ?? externalValue;
+
+  return (
+    <label className="flex items-center gap-2 text-xs md:gap-1 md:text-[10px]">
+      <span className="w-12 shrink-0 md:w-10" style={{ color: "var(--mss-ink-muted)" }}>
+        {param.key === POSITIONAL_ATTR ? "size" : param.key}
+      </span>
+      <input
+        type="range"
+        min={param.min}
+        max={param.max}
+        step={param.step}
+        value={Number.isFinite(displayValue) ? displayValue : param.min}
+        onChange={(e) => handleRangeChange(Number(e.target.value))}
+        onPointerUp={commitPending}
+        onMouseUp={commitPending}
+        onTouchEnd={commitPending}
+        onKeyUp={commitPending}
+        onBlur={handleBlur}
+        className="h-7 min-w-0 flex-1 md:h-auto"
+      />
+      <input
+        type="number"
+        min={param.min}
+        max={param.max}
+        step={param.step}
+        value={raw}
+        onChange={(e) => applyNumberDraft(e.target.value)}
+        onFocus={() => {
+          focusedRef.current = true;
+        }}
+        onBlur={handleBlur}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            e.currentTarget.blur();
+          } else if (e.key === "Escape") {
+            queue.cancel();
+            rawRef.current = String(externalValue);
+            setRaw(String(externalValue));
+            setLocalValue(null);
+            onDraft(null);
+            e.currentTarget.blur();
+          }
+        }}
+        className="w-14 shrink-0 rounded border px-1.5 py-1 text-xs outline-none md:w-12 md:px-1 md:py-0.5 md:text-[10px]"
+        style={{ borderColor: "var(--mss-border)", background: "var(--mss-card-bg)", color: "var(--mss-ink)" }}
+      />
+    </label>
+  );
+}
+
 export function RichTextPreviewPopover({
   text,
   selection,
@@ -398,7 +550,89 @@ export function RichTextPreviewPopover({
   const [previewSel, setPreviewSel] = useState<{ start: number; end: number } | null>(
     null
   );
+  /** Uncommitted parameter values keyed by `<tag>\u0000<key>` for live preview. */
+  const [paramDrafts, setParamDrafts] = useState<Record<string, number>>({});
   const cardRef = useRef<HTMLDivElement | null>(null);
+
+  const paramKey = (tag: BBCodeTagName, key: string) => `${tag}\u0000${key}`;
+
+  const displayText = useMemo(() => {
+    if (!focusTag) return text;
+    const defs = TAG_PARAMS[focusTag];
+    if (!defs || defs.length === 0) return text;
+    let next = text;
+    for (const p of defs) {
+      const draft = paramDrafts[paramKey(focusTag, p.key)];
+      if (draft === undefined) continue;
+      const base = attrsFor(next, focusTag);
+      if (Number(base[p.key]) === draft) continue;
+      next = updateBBCodeAttrs(next, focusTag, { ...base, [p.key]: draft });
+    }
+    return next;
+  }, [text, focusTag, paramDrafts]);
+
+  const latestTextRef = useRef(text);
+  latestTextRef.current = text;
+  const latestDisplayTextRef = useRef(displayText);
+  latestDisplayTextRef.current = displayText;
+  const latestSelectionRef = useRef(selection);
+  latestSelectionRef.current = selection;
+  const latestOnApplyRef = useRef(onApply);
+  latestOnApplyRef.current = onApply;
+
+  // Once the committed line catches up to a local draft, drop the overlay.
+  useEffect(() => {
+    setParamDrafts((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.length === 0) return prev;
+      let changed = false;
+      const next = { ...prev };
+      for (const key of keys) {
+        const sep = key.indexOf("\u0000");
+        if (sep < 0) continue;
+        const tag = key.slice(0, sep) as BBCodeTagName;
+        const attrKey = key.slice(sep + 1);
+        const external = Number(attrsFor(text, tag)[attrKey]);
+        if (Number.isFinite(external) && external === prev[key]) {
+          delete next[key];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [text]);
+
+  const setParamDraft = (
+    tag: BBCodeTagName,
+    key: string,
+    value: number | null
+  ) => {
+    const composite = paramKey(tag, key);
+    setParamDrafts((prev) => {
+      if (value === null) {
+        if (!(composite in prev)) return prev;
+        const next = { ...prev };
+        delete next[composite];
+        return next;
+      }
+      if (prev[composite] === value) return prev;
+      return { ...prev, [composite]: value };
+    });
+  };
+
+  const commitParam = (tag: BBCodeTagName, key: string, value: number) => {
+    const base = latestDisplayTextRef.current;
+    const merged = { ...attrsFor(base, tag), [key]: value };
+    const nextText = updateBBCodeAttrs(base, tag, merged);
+    if (nextText === latestTextRef.current) return;
+    const sel = latestSelectionRef.current;
+    latestOnApplyRef.current(nextText, sel.start, sel.end);
+  };
+
+  const handleClose = useCallback(() => {
+    flushLiveDraftsSync();
+    onClose();
+  }, [onClose]);
 
   // Close on Escape or a click anywhere outside the card (desktop/tablet; BottomSheet owns backdrop on mobile).
   useEffect(() => {
@@ -406,12 +640,12 @@ export function RichTextPreviewPopover({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
-        onClose();
+        handleClose();
       }
     };
     const onDown = (e: MouseEvent) => {
       if (cardRef.current && !cardRef.current.contains(e.target as Node)) {
-        onClose();
+        handleClose();
       }
     };
     window.addEventListener("keydown", onKey, true);
@@ -420,7 +654,7 @@ export function RichTextPreviewPopover({
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("mousedown", onDown, true);
     };
-  }, [onClose, isMobile]);
+  }, [handleClose, isMobile]);
 
   // The range the toolbar acts on: a preview highlight wins, else the caret the
   // host passed in (empty ⇒ the whole line, per `toggleBBCodeOnSelection`).
@@ -446,7 +680,7 @@ export function RichTextPreviewPopover({
 
   const wrap = (tag: BBCodeTagName, attrs?: Record<string, string | number>) => {
     const { text: next, nextStart, nextEnd } = toggleBBCodeOnSelection(
-      text,
+      displayText,
       activeRange.start,
       activeRange.end,
       tag,
@@ -460,9 +694,9 @@ export function RichTextPreviewPopover({
   // Animate pills: toggling the same effect off also clears its slider focus.
   const toggleEffect = (tag: BBCodeTagName) => {
     const already =
-      previewSel === null && hasTagRef(text, tag) && selection.start === selection.end;
+      previewSel === null && hasTagRef(displayText, tag) && selection.start === selection.end;
     const { text: next, nextStart, nextEnd } = toggleBBCodeOnSelection(
-      text,
+      displayText,
       activeRange.start,
       activeRange.end,
       tag
@@ -472,12 +706,7 @@ export function RichTextPreviewPopover({
     setPreviewSel(null);
   };
 
-  const hasTag = (tag: BBCodeTagName) => hasTagRef(text, tag);
-
-  const updateAttr = (tag: BBCodeTagName, key: string, value: string | number) => {
-    const merged = { ...attrsFor(text, tag), [key]: value };
-    onApply(updateBBCodeAttrs(text, tag, merged), selection.start, selection.end);
-  };
+  const hasTag = (tag: BBCodeTagName) => hasTagRef(displayText, tag);
 
   const CARD_W = 300;
   // Anchor the card beside the line, flipping below the trigger when there is
@@ -502,7 +731,7 @@ export function RichTextPreviewPopover({
           type="button"
           aria-label="Close preview"
           data-testid="mss-bbcode-close"
-          onClick={onClose}
+          onClick={handleClose}
           className="flex h-7 w-7 items-center justify-center rounded text-sm leading-none opacity-60 hover:opacity-100 md:h-auto md:w-auto md:text-[12px]"
         >
           ×
@@ -521,7 +750,7 @@ export function RichTextPreviewPopover({
           userSelect: "text",
         }}
       >
-        <BBCodePreview text={text} />
+        <BBCodePreview text={displayText} />
       </div>
       <p
         className="mb-2 text-[9px]"
@@ -619,7 +848,7 @@ export function RichTextPreviewPopover({
       {tab === "layout" && (
         <div className="flex flex-wrap gap-1.5 md:gap-1">
           {LAYOUT_TAGS.map((l) => (
-            <Button key={l.tag} active={hasTag(l.tag)} onClick={() => toggleLayout(l.tag, text, activeRange, onApply)}>
+            <Button key={l.tag} active={hasTag(l.tag)} onClick={() => toggleLayout(l.tag, displayText, activeRange, onApply)}>
               {l.label}
             </Button>
           ))}
@@ -635,30 +864,13 @@ export function RichTextPreviewPopover({
           {params.map((p) => {
             const current = Number(attrsFor(text, focusTag!)[p.key] ?? 0);
             return (
-              <label key={p.key} className="flex items-center gap-2 text-xs md:gap-1 md:text-[10px]">
-                <span className="w-12 shrink-0 md:w-10" style={{ color: "var(--mss-ink-muted)" }}>
-                  {p.key === POSITIONAL_ATTR ? "size" : p.key}
-                </span>
-                <input
-                  type="range"
-                  min={p.min}
-                  max={p.max}
-                  step={p.step}
-                  value={Number.isFinite(current) ? current : p.min}
-                  onChange={(e) => updateAttr(focusTag!, p.key, Number(e.target.value))}
-                  className="h-7 min-w-0 flex-1 md:h-auto"
-                />
-                <input
-                  type="number"
-                  min={p.min}
-                  max={p.max}
-                  step={p.step}
-                  value={Number.isFinite(current) ? current : p.min}
-                  onChange={(e) => updateAttr(focusTag!, p.key, Number(e.target.value))}
-                  className="w-14 shrink-0 rounded border px-1.5 py-1 text-xs outline-none md:w-12 md:px-1 md:py-0.5 md:text-[10px]"
-                  style={{ borderColor: "var(--mss-border)", background: "var(--mss-card-bg)", color: "var(--mss-ink)" }}
-                />
-              </label>
+              <TagParamControl
+                key={`${focusTag}:${p.key}`}
+                param={p}
+                externalValue={Number.isFinite(current) ? current : p.min}
+                onDraft={(value) => setParamDraft(focusTag!, p.key, value)}
+                onCommit={(value) => commitParam(focusTag!, p.key, value)}
+              />
             );
           })}
         </div>
@@ -682,7 +894,10 @@ export function RichTextPreviewPopover({
           type="button"
           aria-label="Clear all BBCode"
           data-testid="mss-bbcode-clear"
-          onClick={() => onApply(stripBBCode(text), 0, 0)}
+          onClick={() => {
+            setParamDrafts({});
+            onApply(stripBBCode(text), 0, 0);
+          }}
           className="min-h-[38px] shrink-0 rounded border px-3 py-1 text-xs font-semibold md:min-h-0 md:px-2 md:py-0.5 md:text-[10px]"
           style={{ borderColor: "var(--mss-border)", color: "var(--mss-danger, #E11D48)" }}
         >
@@ -697,7 +912,7 @@ export function RichTextPreviewPopover({
       <BottomSheet
         ariaLabel="Rich text preview"
         testId="mss-bbcode-popover"
-        onClose={onClose}
+        onClose={handleClose}
       >
         <div ref={cardRef} className="px-4 pb-4">
           {innerContent}

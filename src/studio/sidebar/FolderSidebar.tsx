@@ -28,6 +28,7 @@ import { MapCreateControl } from "../foliomap/MapCreateControl";
 import { useViewportMode } from "../hooks/useViewportMode";
 import { BottomSheet } from "../ui/BottomSheet";
 import { setDialogueDragPayload } from "../utils/dialogue-drag";
+import { getFileDeletionImpact, getFolderDeletionImpact } from "../utils/deletion-impact";
 
 function splitDialogueName(fileName: string): { base: string; extension: string } {
   if (/\.dialogue$/i.test(fileName)) {
@@ -1716,6 +1717,9 @@ export function FolderSidebar({
 
         {confirm?.kind === "file" && (() => {
           const affected = getDialogueFormulaRefs?.(confirm.repoPath) ?? [];
+          const impact = getFileDeletionImpact(project, {
+            repoPath: confirm.repoPath,
+          });
           return (
             <SidebarConfirmDialog
               title={`Delete "${confirm.fileName}"?`}
@@ -1725,6 +1729,49 @@ export function FolderSidebar({
                     This removes the script from your workspace. All beats, sections
                     and links inside it go with it.
                   </p>
+                  {impact.hasNoteSidecar && (
+                    <p
+                      data-testid="mss-file-delete-notes-warning"
+                      className="rounded-lg border px-2 py-1.5 text-[11px]"
+                      style={{
+                        borderColor: "#d97706",
+                        background: "var(--mss-pill-condition-bg)",
+                        color: "var(--mss-pill-condition-ink)",
+                      }}
+                    >
+                      {impact.noteCount > 0
+                        ? `Also deletes ${impact.noteCount} sticky note${
+                            impact.noteCount === 1 ? "" : "s"
+                          } in the file's .folionote sidecar.`
+                        : "Also removes this file's .folionote sidecar."}
+                    </p>
+                  )}
+                  {impact.mapRefs.length > 0 && (
+                    <p
+                      data-testid="mss-file-delete-map-warning"
+                      className="rounded-lg border px-2 py-1.5 text-[11px]"
+                      style={{
+                        borderColor: "#d97706",
+                        background: "var(--mss-pill-condition-bg)",
+                        color: "var(--mss-pill-condition-ink)",
+                      }}
+                    >
+                      Referenced in{" "}
+                      <strong>
+                        {impact.mapRefs.length} Story Map
+                        {impact.mapRefs.length === 1 ? "" : "s"}
+                      </strong>
+                      :{" "}
+                      {impact.mapRefs
+                        .map((m) =>
+                          m.title && m.title !== m.path
+                            ? `${m.title} (${m.path})`
+                            : m.path
+                        )
+                        .join(", ")}
+                      . Deleting leaves a missing portal in those maps.
+                    </p>
+                  )}
                   {affected.length > 0 && (
                     <p
                       data-testid="mss-file-delete-formula-warning"
@@ -1747,7 +1794,8 @@ export function FolderSidebar({
                       . Deleting will mark those links as Missing.
                     </p>
                   )}
-                  {isBranchLinkedFile?.(confirm.repoPath) && (
+                  {(impact.branchLinkPaths.length > 0 ||
+                    isBranchLinkedFile?.(confirm.repoPath)) && (
                     <p
                       data-testid="mss-file-delete-branch-link-warning"
                       className="rounded-lg border px-2 py-1.5 text-[11px]"
@@ -1831,47 +1879,137 @@ export function FolderSidebar({
           />
         )}
 
-        {confirm?.kind === "folder" && (
-          <SidebarConfirmDialog
-            title={`Delete folder "${confirm.folderName}"?`}
-            body={
-              <>
-                <p>
-                  {confirm.fileCount === 0
-                    ? "This folder is empty."
-                    : `This will delete ${confirm.fileCount} .dialogue file${
-                        confirm.fileCount === 1 ? "" : "s"
-                      } inside ${confirm.folderName}/.`}
-                </p>
-                <p style={{ color: "var(--mss-ink-muted)" }}>
-                  Files leave your workspace right away; deletions are applied to
-                  the GitHub branch on the next push.
-                </p>
-              </>
-            }
-            confirmLabel={
-              confirm.fileCount === 0
-                ? "Delete folder"
-                : "Delete folder & contents"
-            }
-            onCancel={() => setConfirm(null)}
-            onConfirm={() => {
-              onDeleteFolder(confirm.folderId, "delete-files");
-              setConfirm(null);
-            }}
-            secondaryLabel={
-              confirm.fileCount === 0 ? undefined : "Move files to Default"
-            }
-            onSecondary={
-              confirm.fileCount === 0
-                ? undefined
-                : () => {
-                    onDeleteFolder(confirm.folderId, "move-to-default");
-                    setConfirm(null);
-                  }
-            }
-          />
-        )}
+        {confirm?.kind === "folder" && (() => {
+          const impact = getFolderDeletionImpact(project, confirm.folderId);
+          return (
+            <SidebarConfirmDialog
+              title={`Delete folder "${confirm.folderName}"?`}
+              body={
+                <>
+                  <p>
+                    {confirm.fileCount === 0
+                      ? "This folder is empty."
+                      : `This will delete ${confirm.fileCount} .dialogue file${
+                          confirm.fileCount === 1 ? "" : "s"
+                        } inside ${confirm.folderName}/.`}
+                  </p>
+                  {impact.hasNoteSidecar && (
+                    <p
+                      data-testid="mss-folder-delete-notes-warning"
+                      className="rounded-lg border px-2 py-1.5 text-[11px]"
+                      style={{
+                        borderColor: "#d97706",
+                        background: "var(--mss-pill-condition-bg)",
+                        color: "var(--mss-pill-condition-ink)",
+                      }}
+                    >
+                      {impact.noteCount > 0
+                        ? `${impact.noteCount} sticky note${
+                            impact.noteCount === 1 ? "" : "s"
+                          } inside ${confirm.folderName}/ live in .folionote sidecars and will be removed too.`
+                        : `This folder's files include .folionote sidecars that will be removed too.`}
+                    </p>
+                  )}
+                  {impact.mapRefs.length > 0 && (
+                    <p
+                      data-testid="mss-folder-delete-map-warning"
+                      className="rounded-lg border px-2 py-1.5 text-[11px]"
+                      style={{
+                        borderColor: "#d97706",
+                        background: "var(--mss-pill-condition-bg)",
+                        color: "var(--mss-pill-condition-ink)",
+                      }}
+                    >
+                      Referenced in{" "}
+                      <strong>
+                        {impact.mapRefs.length} Story Map
+                        {impact.mapRefs.length === 1 ? "" : "s"}
+                      </strong>
+                      :{" "}
+                      {impact.mapRefs
+                        .map((m) =>
+                          m.title && m.title !== m.path
+                            ? `${m.title} (${m.path})`
+                            : m.path
+                        )
+                        .join(", ")}
+                      . Deleting removes those portal references.
+                    </p>
+                  )}
+                  {impact.formulaRefs.length > 0 && (
+                    <p
+                      data-testid="mss-folder-delete-formula-warning"
+                      className="rounded-lg border px-2 py-1.5 text-[11px]"
+                      style={{
+                        borderColor: "#d97706",
+                        background: "var(--mss-pill-condition-bg)",
+                        color: "var(--mss-pill-condition-ink)",
+                      }}
+                    >
+                      Referenced in{" "}
+                      <strong>
+                        {impact.formulaRefs.length} Thought Connection question
+                        {impact.formulaRefs.length === 1 ? "" : "s"}
+                      </strong>
+                      :{" "}
+                      {impact.formulaRefs
+                        .map(
+                          (q) =>
+                            `${q.question_name || q.question_id} (${q.count})`
+                        )
+                        .join(", ")}
+                      . Deleting will mark those combo rows as Missing.
+                    </p>
+                  )}
+                  {impact.branchLinkPaths.length > 0 && (
+                    <p
+                      data-testid="mss-folder-delete-branch-link-warning"
+                      className="rounded-lg border px-2 py-1.5 text-[11px]"
+                      style={{
+                        borderColor: "#e11d48",
+                        background: "var(--mss-pill-neg-bg)",
+                        color: "var(--mss-pill-neg-ink)",
+                      }}
+                    >
+                      {impact.branchLinkPaths.length} file
+                      {impact.branchLinkPaths.length === 1 ? "" : "s"} in{" "}
+                      <code>{confirm.folderName}/</code> are{" "}
+                      <strong>branch continuations</strong> in{" "}
+                      <code>branch_links</code> ({impact.branchLinkPaths.join(", ")}
+                      ). Deleting leaves broken branch links until you clear or
+                      re-point them in Thought Connections.
+                    </p>
+                  )}
+                  <p style={{ color: "var(--mss-ink-muted)" }}>
+                    Files leave your workspace right away; deletions are applied to
+                    the GitHub branch on the next push.
+                  </p>
+                </>
+              }
+              confirmLabel={
+                confirm.fileCount === 0
+                  ? "Delete folder"
+                  : "Delete folder & contents"
+              }
+              onCancel={() => setConfirm(null)}
+              onConfirm={() => {
+                onDeleteFolder(confirm.folderId, "delete-files");
+                setConfirm(null);
+              }}
+              secondaryLabel={
+                confirm.fileCount === 0 ? undefined : "Move files to Default"
+              }
+              onSecondary={
+                confirm.fileCount === 0
+                  ? undefined
+                  : () => {
+                      onDeleteFolder(confirm.folderId, "move-to-default");
+                      setConfirm(null);
+                    }
+              }
+            />
+          );
+        })()}
 
         {confirm?.kind === "map" && (
           <SidebarConfirmDialog

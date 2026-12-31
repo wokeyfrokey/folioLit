@@ -48,6 +48,7 @@ import {
   type SocketConnection,
 } from "./beat-mutations";
 import {
+  countBeatsOfKind,
   createAppendedDialogueBeat,
   createFunctionCallBeat,
   createQuickInsertBeat,
@@ -149,7 +150,8 @@ export interface BeatMutationActions {
     sourceNodeId: string,
     fn: ReflectedFunction,
     callExpression?: string,
-    position?: "before" | "after"
+    position?: "before" | "after",
+    onCreated?: (beatUid: string | null) => void
   ) => void;
   /** Re-applies a configured call expression to an existing function beat. */
   replaceFunction: (beatUid: string, callExpression: string) => void;
@@ -165,7 +167,10 @@ export interface BeatMutationActions {
    * Side `−` on a stacked dialogue row: deletes that one beat. Sibling rows,
    * their edits and the card's outgoing wires are untouched.
    */
-  removeDialogueLine: (beatUid: string) => void;
+  removeDialogueLine: (
+    beatUid: string,
+    onMutated?: (changed: boolean) => void
+  ) => void;
   /**
    * Cursor-split: rewrites the beat at `cursorOffset` inside its prose and
    * inserts the second half as a new beat right after it (same speaker/tags).
@@ -179,7 +184,11 @@ export interface BeatMutationActions {
     onCreated?: (newBeatUid: string) => void
   ) => void;
   /** Splits a multi-row dialogue card at a row boundary into two sequential cards. */
-  splitDialogueCard: (anchorBeatUid: string, splitAfterRowIndex: number) => void;
+  splitDialogueCard: (
+    anchorBeatUid: string,
+    splitAfterRowIndex: number,
+    onMutated?: (split: boolean) => void
+  ) => void;
   /** Merges two adjacent sequential dialogue cards in the same parent block into one. */
   mergeDialogueCards: (upperLastBeatUid: string, lowerFirstBeatUid: string) => void;
   /** Scope-aware deletion for beats, containers, portals, and non-start sections. */
@@ -518,7 +527,8 @@ export function useBeatMutations(
           },
           { coalesceKey: `expr:${conditionNodeId}:${branchIndex}` }
         ),
-      spliceFunction: (sourceNodeId, fn, callExpression, position) =>
+      spliceFunction: (sourceNodeId, fn, callExpression, position, onCreated) => {
+        let createdUid: string | null = null;
         mutateActiveFile((file) => {
           const next = createFunctionCallBeat(
             file,
@@ -528,6 +538,10 @@ export function useBeatMutations(
             position ?? "after"
           );
           if (next !== file) {
+            createdUid = `${file.fileId}::function_call::${countBeatsOfKind(
+              file,
+              "function_call"
+            )}`;
             onNotify?.({
               kind: "created",
               title: `Added ${fn.singleton}.${fn.name}`,
@@ -537,7 +551,9 @@ export function useBeatMutations(
             });
           }
           return next;
-        }),
+        });
+        onCreated?.(createdUid);
+      },
       replaceFunction: (beatUid, callExpression) => {
         const parsed = parseCallExpression(callExpression);
         if (!parsed) return;
@@ -592,10 +608,12 @@ export function useBeatMutations(
           }
           return next;
         }),
-      removeDialogueLine: (beatUid) =>
+      removeDialogueLine: (beatUid, onMutated) => {
+        let changed = false;
         mutateActiveFile((file) => {
           const next = removeBeat(file, beatUid);
           if (next !== file) {
+            changed = true;
             onNotify?.({
               kind: "deleted",
               title: "Deleted dialogue line",
@@ -604,7 +622,9 @@ export function useBeatMutations(
             });
           }
           return next;
-        }),
+        });
+        onMutated?.(changed);
+      },
       splitDialogueLine: (beatUid, cursorOffset, selectionEnd, onCreated) => {
         let createdUid: string | null = null;
         mutateActiveFile((file) => {
@@ -629,7 +649,8 @@ export function useBeatMutations(
           onCreated(createdUid);
         }
       },
-      splitDialogueCard: (anchorBeatUid, splitAfterRowIndex) =>
+      splitDialogueCard: (anchorBeatUid, splitAfterRowIndex, onMutated) => {
+        let split = false;
         mutateActiveFile((file) => {
           const nextFile = splitDialogueCardAtRow(
             file,
@@ -637,6 +658,7 @@ export function useBeatMutations(
             splitAfterRowIndex
           );
           if (nextFile !== file) {
+            split = true;
             onNotify?.({
               kind: "created",
               title: "Split dialogue card",
@@ -645,7 +667,9 @@ export function useBeatMutations(
             });
           }
           return nextFile;
-        }),
+        });
+        onMutated?.(split);
+      },
       mergeDialogueCards: (upperLastBeatUid, lowerFirstBeatUid) =>
         mutateActiveFile((file) => {
           const nextFile = mergeAdjacentDialogueCards(

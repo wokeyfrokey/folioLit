@@ -11,6 +11,7 @@
  * - Deleting a Thought or Tag opens `SidebarConfirmDialog` with exact usage impact.
  */
 import React, { useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   GripVertical,
   Hash,
@@ -28,6 +29,8 @@ import {
   type ThoughtFormulasDocument,
   type ThoughtItem,
 } from "@core/thought-formulas";
+import { flushLiveDraftsSync } from "../hooks/flushLiveDraftsSync";
+import { useLiveTextDraft } from "../hooks/useLiveTextDraft";
 import { useViewportMode } from "../hooks/useViewportMode";
 import { BottomSheet } from "../ui/BottomSheet";
 import { SidebarConfirmDialog } from "../sidebar/SidebarConfirmDialog";
@@ -55,6 +58,59 @@ type ConfirmState =
   | { kind: "thought"; thought: ThoughtItem }
   | { kind: "tag"; tag: string }
   | null;
+
+/**
+ * Local-first thought display-name editor. The name commit flushes
+ * synchronously on blur so the optional `word_N` → slug ID rename below always
+ * operates on the freshly committed name and never stale text.
+ */
+function ThoughtNameInput({
+  thought,
+  thoughts,
+  onUpdateThought,
+}: {
+  thought: ThoughtItem;
+  thoughts: readonly ThoughtItem[];
+  onUpdateThought: (
+    oldId: string,
+    patch: { thought_id?: string; thought_name?: string; tags?: string[] }
+  ) => void;
+}) {
+  const draft = useLiveTextDraft(thought.thought_name, (next) =>
+    onUpdateThought(thought.thought_id, { thought_name: next })
+  );
+  return (
+    <input
+      type="text"
+      ref={draft.ref}
+      defaultValue={draft.defaultValue}
+      aria-label={`Thought name for ${thought.thought_id}`}
+      onClick={(e) => e.stopPropagation()}
+      onChange={draft.onChange}
+      onFocus={draft.onFocus}
+      onBlur={() => {
+        // Flush + render the display-name commit before slugifying the ID.
+        flushSync(() => {
+          draft.onBlur();
+        });
+        if (/^word_\d+$/.test(thought.thought_id)) {
+          const currentName = draft.ref.current?.value ?? thought.thought_name;
+          const slug = slugifyFormulaId(currentName);
+          if (
+            slug &&
+            isValidFormulaId(slug) &&
+            !thoughts.some(
+              (other) => other.thought_id.toLowerCase() === slug.toLowerCase()
+            )
+          ) {
+            onUpdateThought(thought.thought_id, { thought_id: slug });
+          }
+        }
+      }}
+      className="min-w-0 flex-1 rounded bg-transparent px-1 py-0.5 text-[11px] font-medium outline-none focus:bg-[var(--mss-canvas-bg)]"
+    />
+  );
+}
 
 export function ThoughtCatalogPanel({
   doc,
@@ -95,6 +151,10 @@ export function ThoughtCatalogPanel({
   const [newTagName, setNewTagName] = useState("");
   const [renamingTag, setRenamingTag] = useState<string | null>(null);
   const [renameTagDraft, setRenameTagDraft] = useState("");
+  const handleClose = () => {
+    flushLiveDraftsSync();
+    onClose?.();
+  };
 
   const allTags = useMemo(() => {
     const seen = new Set<string>();
@@ -276,7 +336,7 @@ export function ThoughtCatalogPanel({
             <button
               type="button"
               aria-label="Close Words & Categories panel"
-              onClick={onClose}
+              onClick={handleClose}
               className="rounded p-1 hover:opacity-75"
               style={{ color: "var(--mss-ink-muted)" }}
             >
@@ -546,32 +606,10 @@ export function ThoughtCatalogPanel({
                         className="h-3 w-3 shrink-0 cursor-grab opacity-40 group-hover:opacity-80"
                         aria-hidden="true"
                       />
-                      <input
-                        type="text"
-                        value={t.thought_name}
-                        aria-label={`Thought name for ${t.thought_id}`}
-                        onClick={(e) => e.stopPropagation()}
-                        onChange={(e) => {
-                          const nextName = e.target.value;
-                          onUpdateThought(t.thought_id, { thought_name: nextName });
-                        }}
-                        onBlur={(e) => {
-                          // Auto-slugify ID only if still using a generic word_N placeholder.
-                          if (/^word_\d+$/.test(t.thought_id)) {
-                            const slug = slugifyFormulaId(e.target.value);
-                            if (
-                              slug &&
-                              isValidFormulaId(slug) &&
-                              !doc.thoughts.some(
-                                (other) =>
-                                  other.thought_id.toLowerCase() === slug.toLowerCase()
-                              )
-                            ) {
-                              onUpdateThought(t.thought_id, { thought_id: slug });
-                            }
-                          }
-                        }}
-                        className="min-w-0 flex-1 rounded bg-transparent px-1 py-0.5 text-[11px] font-medium outline-none focus:bg-[var(--mss-canvas-bg)]"
+                      <ThoughtNameInput
+                        thought={t}
+                        thoughts={doc.thoughts}
+                        onUpdateThought={onUpdateThought}
                       />
                     </div>
                   </td>
@@ -905,7 +943,7 @@ export function ThoughtCatalogPanel({
         ariaLabel="Words & Categories"
         testId="mss-thought-catalog-sheet"
         dockBetweenChrome
-        onClose={() => onClose?.()}
+        onClose={handleClose}
       >
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {panelBody}
@@ -920,7 +958,7 @@ export function ThoughtCatalogPanel({
         className="fixed inset-x-0 bottom-0 top-12 z-40 flex justify-end"
         style={{ background: "rgba(15, 23, 42, 0.4)" }}
         onMouseDown={(e) => {
-          if (e.target === e.currentTarget) onClose?.();
+          if (e.target === e.currentTarget) handleClose();
         }}
       >
         {panelBody}
