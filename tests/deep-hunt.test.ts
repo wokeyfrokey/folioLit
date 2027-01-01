@@ -110,7 +110,7 @@ function makeProject(overrides: Record<string, unknown> = {}): NarrativeProjectA
 function makeFormulas(): ThoughtFormulasDocument {
   return {
     schema_version: 1,
-    canonical_tags: [],
+    canonical_categories: [],
     thoughts: [],
     questions: [
       {

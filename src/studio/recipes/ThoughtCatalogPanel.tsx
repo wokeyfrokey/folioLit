@@ -3,12 +3,13 @@
  *
  * - Default width 320px, drag-resizable 260px–440px on desktop
  * - Slide-over drawer on mobile/tablet via `useViewportMode`
- * - Tight 3-column table (Thought, ID, Tags), plus optional `In Question` column
- *   shown strictly when `export_settings.emitAvailableThoughts === true`.
- * - Every Thought row and Tag chip is draggable with `THOUGHT_SLOT_MIME`.
- * - Clicking a Thought row or Tag chip highlights matching mix cards on canvas
- *   and displays cross-question usage counts.
- * - Deleting a Thought or Tag opens `SidebarConfirmDialog` with exact usage impact.
+ * - Tight 3-column table (Thought, ID, Categories), plus optional `In Question`
+ *   column shown strictly when `export_settings.emitAvailableThoughts === true`.
+ * - Every Thought row and Category chip is draggable with `THOUGHT_SLOT_MIME`.
+ * - Clicking a Thought row or Category chip highlights matching mix cards on
+ *   canvas and displays cross-question usage counts.
+ * - Deleting a Thought or Category opens `SidebarConfirmDialog` with exact
+ *   usage impact.
  */
 import React, { useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -21,7 +22,7 @@ import {
   X,
 } from "lucide-react";
 import {
-  countTagUsage,
+  countCategoryUsage,
   countThoughtUsage,
   isValidFormulaId,
   slugifyFormulaId,
@@ -44,19 +45,19 @@ export interface ThoughtCatalogPanelProps {
   onAddThought: (item: ThoughtItem) => void;
   onUpdateThought: (
     oldId: string,
-    patch: { thought_id?: string; thought_name?: string; tags?: string[] }
+    patch: { thought_id?: string; thought_name?: string; categories?: string[] }
   ) => void;
   onDeleteThought: (thoughtId: string) => void;
-  onAddTag: (tag: string) => void;
-  onRenameTag: (oldTag: string, newTag: string) => void;
-  onDeleteTag: (tag: string) => void;
+  onAddCategory: (category: string) => void;
+  onRenameCategory: (oldCategory: string, newCategory: string) => void;
+  onDeleteCategory: (category: string) => void;
   onToggleThoughtInQuestion: (questionId: string, thoughtId: string) => void;
   onClose?: () => void;
 }
 
 type ConfirmState =
   | { kind: "thought"; thought: ThoughtItem }
-  | { kind: "tag"; tag: string }
+  | { kind: "category"; category: string }
   | null;
 
 /**
@@ -73,7 +74,7 @@ function ThoughtNameInput({
   thoughts: readonly ThoughtItem[];
   onUpdateThought: (
     oldId: string,
-    patch: { thought_id?: string; thought_name?: string; tags?: string[] }
+    patch: { thought_id?: string; thought_name?: string; categories?: string[] }
   ) => void;
 }) {
   const draft = useLiveTextDraft(thought.thought_name, (next) =>
@@ -120,9 +121,9 @@ export function ThoughtCatalogPanel({
   onAddThought,
   onUpdateThought,
   onDeleteThought,
-  onAddTag,
-  onRenameTag,
-  onDeleteTag,
+  onAddCategory,
+  onRenameCategory,
+  onDeleteCategory,
   onToggleThoughtInQuestion,
   onClose,
 }: ThoughtCatalogPanelProps) {
@@ -141,49 +142,52 @@ export function ThoughtCatalogPanel({
   const resizingRef = useRef<{ startX: number; startWidth: number } | null>(null);
 
   const [search, setSearch] = useState("");
-  const [tagFilter, setTagFilter] = useState<string | null>(null);
+  const [categoryFilter, setCategoryFilter] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState>(null);
 
   const [idDrafts, setIdDrafts] = useState<Record<string, string>>({});
-  const [addingTagFor, setAddingTagFor] = useState<string | null>(null);
-  const [tagDraft, setTagDraft] = useState("");
+  const [addingCategoryFor, setAddingCategoryFor] = useState<string | null>(null);
+  const [categoryDraft, setCategoryDraft] = useState("");
 
-  const [newTagName, setNewTagName] = useState("");
-  const [renamingTag, setRenamingTag] = useState<string | null>(null);
-  const [renameTagDraft, setRenameTagDraft] = useState("");
+  const [newCategoryName, setNewCategoryName] = useState("");
+  const [renamingCategory, setRenamingCategory] = useState<string | null>(null);
+  const [renameCategoryDraft, setRenameCategoryDraft] = useState("");
   const handleClose = () => {
     flushLiveDraftsSync();
     onClose?.();
   };
 
-  const allTags = useMemo(() => {
+  const allCategories = useMemo(() => {
     const seen = new Set<string>();
     const out: string[] = [];
-    for (const tag of doc.canonical_tags) {
-      const k = tag.toLowerCase();
+    for (const category of doc.canonical_categories) {
+      const k = category.toLowerCase();
       if (!seen.has(k)) {
         seen.add(k);
-        out.push(tag);
+        out.push(category);
       }
     }
     for (const t of doc.thoughts) {
-      for (const tag of t.tags) {
-        const k = tag.toLowerCase();
+      for (const category of t.categories) {
+        const k = category.toLowerCase();
         if (!seen.has(k)) {
           seen.add(k);
-          out.push(tag);
+          out.push(category);
         }
       }
     }
     return out;
-  }, [doc.canonical_tags, doc.thoughts]);
+  }, [doc.canonical_categories, doc.thoughts]);
 
   const q = search.trim().toLowerCase();
   const filteredThoughts = useMemo(() => {
     return doc.thoughts.filter((t) => {
       if (
-        tagFilter &&
-        !t.tags.some((tag) => tag.toLowerCase() === tagFilter.toLowerCase())
+        categoryFilter &&
+        !t.categories.some(
+          (category) =>
+            category.toLowerCase() === categoryFilter.toLowerCase()
+        )
       ) {
         return false;
       }
@@ -191,10 +195,12 @@ export function ThoughtCatalogPanel({
       return (
         t.thought_name.toLowerCase().includes(q) ||
         t.thought_id.toLowerCase().includes(q) ||
-        t.tags.some((tag) => tag.toLowerCase().includes(q))
+        t.categories.some((category) =>
+          category.toLowerCase().includes(q)
+        )
       );
     });
-  }, [doc.thoughts, q, tagFilter]);
+  }, [doc.thoughts, q, categoryFilter]);
 
   const showInQuestionCol = doc.export_settings.emitAvailableThoughts;
   const availableSet = useMemo(() => {
@@ -245,33 +251,33 @@ export function ThoughtCatalogPanel({
     onAddThought({
       thought_id: candidate,
       thought_name: `New Word ${idx}`,
-      tags: tagFilter ? [tagFilter] : [],
+      categories: categoryFilter ? [categoryFilter] : [],
     });
   };
 
-  const commitAddTagToThought = (thought: ThoughtItem, rawTag: string) => {
-    const clean = rawTag.trim().replace(/^#/, "");
+  const commitAddCategoryToThought = (thought: ThoughtItem, rawCategory: string) => {
+    const clean = rawCategory.trim().replace(/^#/, "");
     if (!clean) return;
-    // Snap to existing canonical tag casing if present.
-    const existingCanonical = allTags.find(
+    // Snap to existing canonical category casing if present.
+    const existingCanonical = allCategories.find(
       (t) => t.toLowerCase() === clean.toLowerCase()
     );
-    const finalTag = existingCanonical ?? clean;
-    if (thought.tags.some((t) => t.toLowerCase() === finalTag.toLowerCase())) {
-      setTagDraft("");
-      setAddingTagFor(null);
+    const finalCategory = existingCanonical ?? clean;
+    if (thought.categories.some((t) => t.toLowerCase() === finalCategory.toLowerCase())) {
+      setCategoryDraft("");
+      setAddingCategoryFor(null);
       return;
     }
-    onUpdateThought(thought.thought_id, { tags: [...thought.tags, finalTag] });
-    setTagDraft("");
-    setAddingTagFor(null);
+    onUpdateThought(thought.thought_id, { categories: [...thought.categories, finalCategory] });
+    setCategoryDraft("");
+    setAddingCategoryFor(null);
   };
 
   const activeUsage = useMemo(() => {
     if (!highlight) return null;
     return highlight.kind === "thought"
       ? countThoughtUsage(doc, highlight.value)
-      : countTagUsage(doc, highlight.value);
+      : countCategoryUsage(doc, highlight.value);
   }, [doc, highlight]);
 
   const panelBody = (
@@ -315,7 +321,7 @@ export function ThoughtCatalogPanel({
             Words & Categories
           </h2>
           <p className="text-[10px]" style={{ color: "var(--mss-ink-muted)" }}>
-            Global word bank · Drag rows or #tags onto Mix cards
+            Global word bank · Drag rows or #categories onto Mix cards
           </p>
         </div>
         <div className="flex items-center gap-1">
@@ -367,7 +373,7 @@ export function ThoughtCatalogPanel({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter words, IDs, or #tags..."
+            placeholder="Filter words, IDs, or #categories..."
             aria-label="Filter words and categories"
             className="min-w-0 flex-1 bg-transparent text-xs outline-none"
           />
@@ -385,27 +391,30 @@ export function ThoughtCatalogPanel({
 
         {/* Category chip bar */}
         <div className="flex flex-wrap items-center gap-1">
-          {allTags.map((tag) => {
-            const isFiltered = tagFilter?.toLowerCase() === tag.toLowerCase();
+          {allCategories.map((category) => {
+            const isFiltered =
+              categoryFilter?.toLowerCase() === category.toLowerCase();
             const isHighlighted =
               highlight?.kind === "category" &&
-              highlight.value.toLowerCase() === tag.toLowerCase();
+              highlight.value.toLowerCase() === category.toLowerCase();
 
-            if (renamingTag === tag) {
+            if (renamingCategory === category) {
               return (
                 <input
-                  key={tag}
+                  key={category}
                   autoFocus
-                  value={renameTagDraft}
-                  onChange={(e) => setRenameTagDraft(e.target.value)}
+                  value={renameCategoryDraft}
+                  onChange={(e) => setRenameCategoryDraft(e.target.value)}
                   onBlur={() => {
-                    const clean = renameTagDraft.trim().replace(/^#/, "");
-                    setRenamingTag(null);
-                    if (clean && clean !== tag) onRenameTag(tag, clean);
+                    const clean = renameCategoryDraft.trim().replace(/^#/, "");
+                    setRenamingCategory(null);
+                    if (clean && clean !== category) {
+                      onRenameCategory(category, clean);
+                    }
                   }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") e.currentTarget.blur();
-                    if (e.key === "Escape") setRenamingTag(null);
+                    if (e.key === "Escape") setRenamingCategory(null);
                   }}
                   className="w-24 rounded-full border px-2 py-0.5 text-[10px] outline-none"
                   style={{ borderColor: "var(--mss-cta)" }}
@@ -415,13 +424,13 @@ export function ThoughtCatalogPanel({
 
             return (
               <span
-                key={tag}
+                key={category}
                 draggable
                 onDragStart={(e) => {
                   e.stopPropagation();
                   e.dataTransfer.setData(
                     THOUGHT_SLOT_MIME,
-                    JSON.stringify({ kind: "category", value: tag })
+                    JSON.stringify({ kind: "category", value: category })
                   );
                   e.dataTransfer.effectAllowed = "copy";
                 }}
@@ -443,29 +452,33 @@ export function ThoughtCatalogPanel({
                 <button
                   type="button"
                   onClick={() => {
-                    setTagFilter((prev) =>
-                      prev?.toLowerCase() === tag.toLowerCase() ? null : tag
+                    setCategoryFilter((prev) =>
+                      prev?.toLowerCase() === category.toLowerCase()
+                        ? null
+                        : category
                     );
                     onHighlightChange(
-                      isHighlighted ? null : { kind: "category", value: tag }
+                      isHighlighted
+                        ? null
+                        : { kind: "category", value: category }
                     );
                   }}
                   onDoubleClick={() => {
-                    setRenamingTag(tag);
-                    setRenameTagDraft(tag);
+                    setRenamingCategory(category);
+                    setRenameCategoryDraft(category);
                   }}
                   title="Click to highlight/filter · Double-click to rename · Drag onto a Mix slot"
                   className="flex items-center gap-0.5"
                 >
                   <Hash className="h-2.5 w-2.5 opacity-80" aria-hidden="true" />
-                  {tag}
+                  {category}
                 </button>
                 <button
                   type="button"
-                  aria-label={`Delete category ${tag}`}
+                  aria-label={`Delete category ${category}`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    setConfirm({ kind: "tag", tag });
+                    setConfirm({ kind: "category", category });
                   }}
                   className="ml-0.5 opacity-60 hover:text-rose-500 hover:opacity-100"
                 >
@@ -476,19 +489,19 @@ export function ThoughtCatalogPanel({
           })}
           <input
             type="text"
-            value={newTagName}
-            onChange={(e) => setNewTagName(e.target.value)}
+            value={newCategoryName}
+            onChange={(e) => setNewCategoryName(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
-                const clean = newTagName.trim().replace(/^#/, "");
+                const clean = newCategoryName.trim().replace(/^#/, "");
                 if (clean) {
-                  onAddTag(clean);
-                  setNewTagName("");
+                  onAddCategory(clean);
+                  setNewCategoryName("");
                 }
               }
             }}
-            placeholder="+ #tag"
-            aria-label="Add canonical category tag"
+            placeholder="+ #category"
+            aria-label="Add canonical category"
             className="w-16 rounded-full border border-dashed bg-transparent px-2 py-0.5 text-[10px] outline-none focus:w-24 focus:border-[var(--mss-cta)]"
             style={{ borderColor: "var(--mss-border)" }}
           />
@@ -517,7 +530,7 @@ export function ThoughtCatalogPanel({
               type="button"
               onClick={() => {
                 onHighlightChange(null);
-                setTagFilter(null);
+                setCategoryFilter(null);
               }}
               className="shrink-0 font-semibold underline"
             >
@@ -542,7 +555,7 @@ export function ThoughtCatalogPanel({
               <th className="w-[34%] px-2 py-1.5 text-left">Thought</th>
               <th className="w-[26%] px-1.5 py-1.5 text-left">ID</th>
               <th className={showInQuestionCol ? "w-[28%] px-1.5 py-1.5 text-left" : "w-[40%] px-1.5 py-1.5 text-left"}>
-                Tags
+                CATEGORIES
               </th>
               {showInQuestionCol && (
                 <th className="w-[12%] px-1 py-1.5 text-center" title="Included in active Question available_thoughts">
@@ -696,25 +709,25 @@ export function ThoughtCatalogPanel({
                     )}
                   </td>
 
-                  {/* Column 3: Tags (draggable individually!) */}
+                  {/* Column 3: Categories (draggable individually!) */}
                   <td className="px-1.5 py-1.5">
                     <div
                       className="flex flex-wrap items-center gap-1"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      {t.tags.map((tag) => {
-                        const isTagHighlighted =
+                      {t.categories.map((category) => {
+                        const isCategoryHighlighted =
                           highlight?.kind === "category" &&
-                          highlight.value.toLowerCase() === tag.toLowerCase();
+                          highlight.value.toLowerCase() === category.toLowerCase();
                         return (
                           <span
-                            key={tag}
+                            key={category}
                             draggable
                             onDragStart={(e) => {
                               e.stopPropagation();
                               e.dataTransfer.setData(
                                 THOUGHT_SLOT_MIME,
-                                JSON.stringify({ kind: "category", value: tag })
+                                JSON.stringify({ kind: "category", value: category })
                               );
                               e.dataTransfer.effectAllowed = "copy";
                             }}
@@ -723,7 +736,7 @@ export function ThoughtCatalogPanel({
                             style={{
                               background: "var(--mss-pill-choice-bg)",
                               color: "var(--mss-pill-choice-ink)",
-                              outline: isTagHighlighted
+                              outline: isCategoryHighlighted
                                 ? "1px solid var(--mss-pill-choice-ink)"
                                 : undefined,
                             }}
@@ -732,28 +745,30 @@ export function ThoughtCatalogPanel({
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setTagFilter((prev) =>
-                                  prev?.toLowerCase() === tag.toLowerCase()
+                                setCategoryFilter((prev) =>
+                                  prev?.toLowerCase() === category.toLowerCase()
                                     ? null
-                                    : tag
+                                    : category
                                 );
                                 onHighlightChange(
-                                  isTagHighlighted
+                                  isCategoryHighlighted
                                     ? null
-                                    : { kind: "category", value: tag }
+                                    : { kind: "category", value: category }
                                 );
                               }}
                               className="cursor-grab active:cursor-grabbing"
                             >
-                              #{tag}
+                              #{category}
                             </button>
                             <button
                               type="button"
-                              aria-label={`Remove ${tag} from ${t.thought_name}`}
+                              aria-label={`Remove ${category} from ${t.thought_name}`}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 onUpdateThought(t.thought_id, {
-                                  tags: t.tags.filter((x) => x !== tag),
+                                  categories: t.categories.filter(
+                                    (x) => x !== category
+                                  ),
                                 });
                               }}
                               className="opacity-65 hover:opacity-100"
@@ -763,42 +778,42 @@ export function ThoughtCatalogPanel({
                           </span>
                         );
                       })}
-                      {addingTagFor === t.thought_id ? (
+                      {addingCategoryFor === t.thought_id ? (
                         <>
                           <input
                             autoFocus
-                            list={`tag-options-${t.thought_id}`}
-                            value={tagDraft}
-                            onChange={(e) => setTagDraft(e.target.value)}
+                            list={`category-options-${t.thought_id}`}
+                            value={categoryDraft}
+                            onChange={(e) => setCategoryDraft(e.target.value)}
                             onBlur={() => {
-                              commitAddTagToThought(t, tagDraft);
+                              commitAddCategoryToThought(t, categoryDraft);
                             }}
                             onKeyDown={(e) => {
                               if (e.key === "Enter") {
-                                commitAddTagToThought(t, tagDraft);
+                                commitAddCategoryToThought(t, categoryDraft);
                               }
                               if (e.key === "Escape") {
-                                setTagDraft("");
-                                setAddingTagFor(null);
+                                setCategoryDraft("");
+                                setAddingCategoryFor(null);
                               }
                             }}
-                            placeholder="Tag"
+                            placeholder="Category"
                             className="w-16 rounded border px-1 py-0 text-[9px] outline-none"
                             style={{ borderColor: "var(--mss-cta)" }}
                           />
-                          <datalist id={`tag-options-${t.thought_id}`}>
-                            {allTags.map((tag) => (
-                              <option key={tag} value={tag} />
+                          <datalist id={`category-options-${t.thought_id}`}>
+                            {allCategories.map((category) => (
+                              <option key={category} value={category} />
                             ))}
                           </datalist>
                         </>
                       ) : (
                         <button
                           type="button"
-                          aria-label={`Add tag to ${t.thought_name}`}
+                          aria-label={`Add category to ${t.thought_name}`}
                           onClick={() => {
-                            setAddingTagFor(t.thought_id);
-                            setTagDraft("");
+                            setAddingCategoryFor(t.thought_id);
+                            setCategoryDraft("");
                           }}
                           className="rounded-full border border-dashed px-1.5 py-0 text-[9px] opacity-65 hover:opacity-100"
                           style={{
@@ -896,15 +911,15 @@ export function ThoughtCatalogPanel({
         );
       })()}
 
-      {confirm?.kind === "tag" && (() => {
-        const usage = countTagUsage(doc, confirm.tag);
+      {confirm?.kind === "category" && (() => {
+        const usage = countCategoryUsage(doc, confirm.category);
         return (
           <SidebarConfirmDialog
-            title={`Delete category "#${confirm.tag}"?`}
+            title={`Delete category "#${confirm.category}"?`}
             body={
               <>
                 <p>
-                  This removes <code>#{confirm.tag}</code> from every Thought
+                  This removes <code>#{confirm.category}</code> from every Thought
                   and clears it from{" "}
                   <strong>
                     {usage.totalRecipes} mix
@@ -928,7 +943,7 @@ export function ThoughtCatalogPanel({
             confirmLabel="Delete category"
             onCancel={() => setConfirm(null)}
             onConfirm={() => {
-              onDeleteTag(confirm.tag);
+              onDeleteCategory(confirm.category);
               setConfirm(null);
             }}
           />

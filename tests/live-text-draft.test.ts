@@ -151,7 +151,7 @@ describe("DebouncedCommitEngine", () => {
     const doc = {
       version: 1,
       thoughts: [],
-      canonical_tags: [],
+      canonical_categories: [],
       questions: [],
     } as unknown as ThoughtFormulasDocument;
     for (let i = 0; i < 6; i += 1) {

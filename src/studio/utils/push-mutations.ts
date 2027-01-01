@@ -297,7 +297,7 @@ export function projectThoughtFormulasPending(
     project.thoughtFormulasBaseline === undefined &&
     doc.thoughts.length === 0 &&
     doc.questions.length === 0 &&
-    doc.canonical_tags.length === 0
+    doc.canonical_categories.length === 0
   ) {
     return false;
   }

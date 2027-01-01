@@ -27,7 +27,7 @@ import {
 } from "../src/core/thought-formulas";
 
 function thought(id: string): ThoughtItem {
-  return { thought_id: id, thought_name: id, tags: [] };
+  return { thought_id: id, thought_name: id, categories: [] };
 }
 
 function question(

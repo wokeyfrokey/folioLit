@@ -22,17 +22,17 @@ function makeFixture(): {
   doc: ThoughtFormulasDocument;
 } {
   const thoughts: ThoughtItem[] = [
-    { thought_id: "advise", thought_name: "Advise", tags: ["Keyword"] },
-    { thought_id: "validate", thought_name: "Validate", tags: ["Keyword"] },
-    { thought_id: "joy", thought_name: "Joy", tags: ["Feeling", "Positive"] },
-    { thought_id: "rage", thought_name: "Rage", tags: ["Feeling", "Negative"] },
+    { thought_id: "advise", thought_name: "Advise", categories: ["Keyword"] },
+    { thought_id: "validate", thought_name: "Validate", categories: ["Keyword"] },
+    { thought_id: "joy", thought_name: "Joy", categories: ["Feeling", "Positive"] },
+    { thought_id: "rage", thought_name: "Rage", categories: ["Feeling", "Negative"] },
     {
       thought_id: "psp",
       thought_name: "Console",
-      tags: ["Object", "Jas"],
+      categories: ["Object", "Jas"],
       file_slug: "console",
     },
-    { thought_id: "diary", thought_name: "Diary", tags: ["Object", "Gab"] },
+    { thought_id: "diary", thought_name: "Diary", categories: ["Object", "Gab"] },
   ];
 
   const question: QuestionEntry = {
@@ -105,7 +105,7 @@ function makeFixture(): {
   const doc: ThoughtFormulasDocument = {
     schema_version: 1,
     export_settings: { ...DEFAULT_FORMULA_EXPORT_SETTINGS },
-    canonical_tags: ["Keyword", "Feeling", "Positive", "Negative", "Object", "Jas", "Gab"],
+    canonical_categories: ["Keyword", "Feeling", "Positive", "Negative", "Object", "Jas", "Gab"],
     thoughts,
     questions: [question],
   };

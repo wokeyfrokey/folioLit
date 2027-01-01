@@ -638,7 +638,7 @@ export const ThoughtMixNode = React.memo(function ThoughtMixNode({
 }: NodeProps) {
   const {
     thoughts,
-    canonicalTags,
+    canonicalCategories,
     questions,
     branchLinks,
     branchUsage,
@@ -824,7 +824,7 @@ export const ThoughtMixNode = React.memo(function ThoughtMixNode({
             value={d.slotA}
             otherSlot={d.slotB}
             thoughts={thoughts}
-            canonicalTags={canonicalTags}
+            canonicalCategories={canonicalCategories}
             onChange={(next) => onUpdateMixSlot(d.rowId, "slotA", next)}
             placeholder="Slot A"
             ariaLabel="Slot A word or category"
@@ -841,7 +841,7 @@ export const ThoughtMixNode = React.memo(function ThoughtMixNode({
             value={d.slotB}
             otherSlot={d.slotA}
             thoughts={thoughts}
-            canonicalTags={canonicalTags}
+            canonicalCategories={canonicalCategories}
             onChange={(next) => onUpdateMixSlot(d.rowId, "slotB", next)}
             placeholder="Slot B"
             ariaLabel="Slot B word or category"

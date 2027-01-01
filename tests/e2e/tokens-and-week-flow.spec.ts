@@ -547,11 +547,11 @@ test.describe("Relationship Tokens & Week Flow Map E2E smoke", () => {
 
     await page.getByTestId("mss-formula-asked-by").selectOption("Parent");
     await addThoughts(page, 3);
-    // Add category tag #Mood onto New Word 1 so we test solid Thought + dashed #Category pills.
-    await page.getByRole("button", { name: "Add tag to New Word 1" }).click();
-    const tagInput = page.locator("input[placeholder='Tag']");
-    await tagInput.fill("Mood");
-    await tagInput.press("Enter");
+    // Add category #Mood onto New Word 1 so we test solid Thought + dashed #Category pills.
+    await page.getByRole("button", { name: "Add category to New Word 1" }).click();
+    const categoryInput = page.locator("input[placeholder='Category']");
+    await categoryInput.fill("Mood");
+    await categoryInput.press("Enter");
     await expect(
       page.getByTestId("mss-catalog-thought-row").first()
     ).toContainText("#Mood");

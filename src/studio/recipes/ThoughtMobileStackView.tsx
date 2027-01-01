@@ -47,7 +47,7 @@ import { SlotPillPicker } from "./SlotPillPicker";
 export interface ThoughtMobileStackViewProps {
   question: QuestionEntry;
   thoughts: readonly ThoughtItem[];
-  canonicalTags: readonly string[];
+  canonicalCategories: readonly string[];
   castSpeakers?: readonly CastSpeakerOption[];
   existingQuestionIds: ReadonlySet<string>;
   knownDialoguePaths: ReadonlySet<string>;
@@ -280,7 +280,7 @@ function MobileReplySummaryInput({
 export function ThoughtMobileStackView({
   question,
   thoughts,
-  canonicalTags,
+  canonicalCategories,
   castSpeakers = [],
   existingQuestionIds,
   knownDialoguePaths,
@@ -761,7 +761,7 @@ export function ThoughtMobileStackView({
                         value={row.slotA}
                         otherSlot={row.slotB}
                         thoughts={thoughts}
-                        canonicalTags={canonicalTags}
+                        canonicalCategories={canonicalCategories}
                         onChange={(next) => onUpdateMixSlot(row.id, "slotA", next)}
                         placeholder="Slot A"
                         ariaLabel="Slot A word or category"
@@ -778,7 +778,7 @@ export function ThoughtMobileStackView({
                         value={row.slotB}
                         otherSlot={row.slotA}
                         thoughts={thoughts}
-                        canonicalTags={canonicalTags}
+                        canonicalCategories={canonicalCategories}
                         onChange={(next) => onUpdateMixSlot(row.id, "slotB", next)}
                         placeholder="Slot B"
                         ariaLabel="Slot B word or category"

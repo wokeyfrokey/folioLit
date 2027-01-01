@@ -6,11 +6,11 @@ import {
   analyzeQuestionCoverage,
   canonicalizeSlots,
   computeTresDeletions,
-  countTagUsage,
+  countCategoryUsage,
   countThoughtUsage,
   createEmptyQuestionCanvas,
   createEmptyThoughtFormulas,
-  deleteCategoryTag,
+  deleteCategory,
   deleteThought,
   deriveTier,
   emitAllTresFiles,
@@ -24,7 +24,7 @@ import {
   parseExistingTresMetadata,
   parseThoughtFormulas,
   parseThoughtFormulasWithStatus,
-  renameCategoryTag,
+  renameCategory,
   renameDialogueRefInFormulas,
   renameQuestionSpeaker,
   renameThoughtId,
@@ -63,12 +63,12 @@ function makeSampleDoc(): ThoughtFormulasDocument {
   return {
     schema_version: 1,
     export_settings: { ...DEFAULT_FORMULA_EXPORT_SETTINGS },
-    canonical_tags: ["Object", "Feeling", "Jas"],
+    canonical_categories: ["Object", "Feeling", "Jas"],
     thoughts: [
-      { thought_id: "psp", thought_name: "Console", tags: ["Object", "Jas"], file_slug: "console" },
-      { thought_id: "tired", thought_name: "Tired", tags: ["Feeling"] },
-      { thought_id: "happy", thought_name: "Happy", tags: ["Feeling"] },
-      { thought_id: "mom", thought_name: "Mom", tags: ["Jas"] },
+      { thought_id: "psp", thought_name: "Console", categories: ["Object", "Jas"], file_slug: "console" },
+      { thought_id: "tired", thought_name: "Tired", categories: ["Feeling"] },
+      { thought_id: "happy", thought_name: "Happy", categories: ["Feeling"] },
+      { thought_id: "mom", thought_name: "Mom", categories: ["Jas"] },
     ],
     questions: [
       {
@@ -163,7 +163,7 @@ describe("thought-formulas serialization & helpers", () => {
       JSON.stringify({
         schema_version: 1,
         export_settings: { dataRootDir: "custom/data" },
-        canonical_tags: [],
+        canonical_categories: [],
         thoughts: [],
         questions: [],
       })
@@ -174,6 +174,57 @@ describe("thought-formulas serialization & helpers", () => {
     );
   });
 
+  it("migrates legacy tags/canonical_tags JSON into categories/canonical_categories on parse and serializes new keys", () => {
+    const legacyJson = JSON.stringify({
+      schema_version: 1,
+      export_settings: { dataRootDir: "src/data/thought_formulas" },
+      canonical_tags: ["Feeling", "Object"],
+      thoughts: [
+        { thought_id: "joy", thought_name: "Joy", tags: ["feeling", "Positive"] },
+        { thought_id: "psp", thought_name: "Console", tags: [] },
+      ],
+      questions: [],
+    });
+    const parsed = parseThoughtFormulas(legacyJson);
+    expect(parsed.canonical_categories).toEqual(["Feeling", "Object"]);
+    expect(parsed.thoughts).toEqual([
+      { thought_id: "joy", thought_name: "Joy", categories: ["Feeling", "Positive"] },
+      { thought_id: "psp", thought_name: "Console", categories: [] },
+    ]);
+    expect((parsed as unknown as Record<string, unknown>).canonical_tags).toBeUndefined();
+
+    const serialized = serializeThoughtFormulas(parsed);
+    const out = JSON.parse(serialized) as Record<string, unknown>;
+    expect(out.canonical_categories).toEqual(["Feeling", "Object"]);
+    expect(out.canonical_tags).toBeUndefined();
+    expect((out.thoughts as Array<Record<string, unknown>>)[0]).toEqual({
+      thought_id: "joy",
+      thought_name: "Joy",
+      categories: ["Feeling", "Positive"],
+    });
+    expect((out.thoughts as Array<Record<string, unknown>>)[0]!.tags).toBeUndefined();
+
+    // New keys win when present; legacy keys are only a fallback.
+    const modern = parseThoughtFormulas(
+      JSON.stringify({
+        schema_version: 1,
+        canonical_categories: ["Mood"],
+        canonical_tags: ["Ignored"],
+        thoughts: [
+          {
+            thought_id: "joy",
+            thought_name: "Joy",
+            categories: ["Mood"],
+            tags: ["Ignored"],
+          },
+        ],
+        questions: [],
+      })
+    );
+    expect(modern.canonical_categories).toEqual(["Mood"]);
+    expect(modern.thoughts[0]!.categories).toEqual(["Mood"]);
+  });
+
   it("validates and slugifies formula IDs", () => {
     expect(isValidFormulaId("how_are_you_2")).toBe(true);
     expect(isValidFormulaId("HowAreYou")).toBe(false);
@@ -182,21 +233,21 @@ describe("thought-formulas serialization & helpers", () => {
     expect(slugifyFormulaId("How Are You?!")).toBe("how_are_you");
   });
 
-  it("auto-syncs keyword tags into Thoughts without overwriting existing entries", () => {
+  it("auto-syncs keyword dialogue tags into Thoughts with empty categories without overwriting existing entries", () => {
     const base: ThoughtFormulasDocument = {
       ...createEmptyThoughtFormulas(),
-      canonical_tags: ["Feeling"],
+      canonical_categories: ["Feeling"],
       thoughts: [
         {
           thought_id: "apologize",
           thought_name: "Say Sorry",
-          tags: ["Feeling", "Custom"],
+          categories: ["Feeling", "Custom"],
           file_slug: "custom_apology",
         },
         {
           thought_id: "violent_custom",
           thought_name: "Violent",
-          tags: ["Feeling"],
+          categories: ["Feeling"],
         },
       ],
     };
@@ -210,19 +261,22 @@ describe("thought-formulas serialization & helpers", () => {
       "   ",
     ]);
 
-    // Existing Thought is preserved untouched (custom name/tags/slug intact).
+    // Existing Thought is preserved untouched (custom name/categories/slug intact).
     expect(synced.thoughts[0]).toEqual(base.thoughts[0]);
     expect(synced.thoughts[1]).toEqual(base.thoughts[1]);
-    // Only genuinely new keywords are appended with snake_case IDs.
+    // Only genuinely new keywords are appended with snake_case IDs and empty categories.
     expect(synced.thoughts.slice(2)).toEqual([
-      { thought_id: "ponytail", thought_name: "Ponytail", tags: ["Keyword"] },
-      { thought_id: "keyword", thought_name: "keyword", tags: ["Keyword"] },
+      { thought_id: "ponytail", thought_name: "Ponytail", categories: [] },
+      { thought_id: "keyword", thought_name: "keyword", categories: [] },
     ]);
-    // Canonical "Keyword" tag is ensured exactly once (case-insensitively).
-    expect(synced.canonical_tags).toEqual(["Feeling", "Keyword"]);
+    // A keyword dialogue tag is a Thought word, NOT a category: canonical_categories is untouched.
+    expect(synced.canonical_categories).toEqual(["Feeling"]);
     expect(
-      synced.canonical_tags.filter((t) => t.toLowerCase() === "keyword")
-    ).toHaveLength(1);
+      synced.canonical_categories.filter((t) => t.toLowerCase() === "keyword")
+    ).toHaveLength(0);
+    expect(synced.thoughts.every((t) => !t.categories.includes("Keyword"))).toBe(
+      true
+    );
 
     // Second pass adds nothing and returns the exact same document reference.
     const again = syncKeywordTagsToThoughts(synced, [
@@ -233,15 +287,15 @@ describe("thought-formulas serialization & helpers", () => {
     ]);
     expect(again).toBe(synced);
 
-    // Existing canonical "keyword" casing is respected (no duplicate appended).
+    // Existing canonical_categories are never modified when syncing keywords.
     const lowerCanonical: ThoughtFormulasDocument = {
       ...createEmptyThoughtFormulas(),
-      canonical_tags: ["keyword"],
+      canonical_categories: ["keyword"],
     };
     const withLower = syncKeywordTagsToThoughts(lowerCanonical, ["Ponytail"]);
-    expect(withLower.canonical_tags).toEqual(["keyword"]);
+    expect(withLower.canonical_categories).toEqual(["keyword"]);
     expect(withLower.thoughts).toEqual([
-      { thought_id: "ponytail", thought_name: "Ponytail", tags: ["Keyword"] },
+      { thought_id: "ponytail", thought_name: "Ponytail", categories: [] },
     ]);
 
     // Empty / whitespace / invalid-only keyword lists are no-ops (same ref).
@@ -288,7 +342,7 @@ describe("global cross-question cascades", () => {
   it("renames thought_id only on kind === 'thought' slots and available_thoughts", () => {
     const doc = makeSampleDoc();
     // Add a category with the same name as a thought_id to verify strict kind separation
-    doc.canonical_tags.push("psp");
+    doc.canonical_categories.push("psp");
     doc.questions[0]!.combinations.push({
       id: "mix_cat_same_name",
       slotA: { kind: "category", value: "psp" },
@@ -316,15 +370,15 @@ describe("global cross-question cascades", () => {
       questionCount: 1,
       questionIds: ["how_are_you"],
     });
-    expect(countTagUsage(doc, "feeling")).toEqual({
+    expect(countCategoryUsage(doc, "feeling")).toEqual({
       totalRecipes: 2,
       questionCount: 1,
       questionIds: ["how_are_you"],
     });
 
-    const renamedTag = renameCategoryTag(doc, "feeling", "Emotion");
-    expect(renamedTag.canonical_tags).toContain("Emotion");
-    expect(renamedTag.thoughts.find((t) => t.thought_id === "tired")!.tags).toEqual(["Emotion"]);
+    const renamedTag = renameCategory(doc, "feeling", "Emotion");
+    expect(renamedTag.canonical_categories).toContain("Emotion");
+    expect(renamedTag.thoughts.find((t) => t.thought_id === "tired")!.categories).toEqual(["Emotion"]);
     expect(
       renamedTag.questions[0]!.combinations.find((r) => r.id === "mix_t2")!.slotA
     ).toEqual({ kind: "category", value: "Emotion" });
@@ -334,8 +388,8 @@ describe("global cross-question cascades", () => {
     expect(delThought.questions[0]!.combinations.find((r) => r.id === "mix_t1")!.slotA).toBeNull();
     expect(delThought.questions[0]!.available_thoughts).not.toContain("psp");
 
-    const delTag = deleteCategoryTag(doc, "Feeling");
-    expect(delTag.canonical_tags).not.toContain("Feeling");
+    const delTag = deleteCategory(doc, "Feeling");
+    expect(delTag.canonical_categories).not.toContain("Feeling");
     expect(
       delTag.questions[0]!.combinations.find((r) => r.id === "mix_t3_double_feel")!.slotA
     ).toBeNull();
@@ -437,8 +491,8 @@ describe("lintThoughtFormulas", () => {
     ).toBe(true);
 
     // Broken refs, self-pair T1, duplicates, unused tags, empty summary
-    doc.canonical_tags.push("GhostTag");
-    doc.thoughts.push({ thought_id: "Bad-ID", thought_name: "Bad", tags: [] });
+    doc.canonical_categories.push("GhostTag");
+    doc.thoughts.push({ thought_id: "Bad-ID", thought_name: "Bad", categories: [] });
     doc.questions[0]!.combinations.push(
       {
         id: "mix_self_t1",
@@ -476,7 +530,7 @@ describe("lintThoughtFormulas", () => {
 describe("Godot 4 .tres emitter & safe pruning", () => {
   it("emits deterministic .tres files honoring headers, UIDs, casing, escaping, and emitAvailableThoughts", () => {
     const doc = makeSampleDoc();
-    doc.thoughts[0]!.tags = ["Object", "Jas"];
+    doc.thoughts[0]!.categories = ["Object", "Jas"];
     const qRefPath = "src/data/thought_formulas/question_references/how_are_you_ref.tres";
     const meta: Record<string, ExistingTresMetadata> = {
       [qRefPath]: { existingUid: "uid://preserved1234", isFolioLitGenerated: true },
@@ -492,7 +546,9 @@ describe("Godot 4 .tres emitter & safe pruning", () => {
     expect(pspFile.content).not.toContain("uid://");
     expect(pspFile.content).not.toContain("load_steps");
     expect(pspFile.content).not.toContain("metadata/_custom_type_script");
+    // Godot boundary: thought.gd still expects the `tags` property name.
     expect(pspFile.content).toContain('tags = Array[String](["Object", "Jas"])');
+    expect(pspFile.content).not.toContain("categories = Array[String]");
 
     const refFile = emittedDefault.find((f) => f.repoPath === qRefPath)!;
     expect(refFile.content.split("\n")[0]).toBe(
@@ -559,19 +615,19 @@ describe("Godot 4 .tres emitter & safe pruning", () => {
     const gymDoc: ThoughtFormulasDocument = {
       schema_version: 1,
       export_settings: { ...DEFAULT_FORMULA_EXPORT_SETTINGS },
-      canonical_tags: ["Keyword", "Object", "Jas", "Feeling", "Positive", "Negative"],
+      canonical_categories: ["Keyword", "Object", "Jas", "Feeling", "Positive", "Negative"],
       thoughts: [
-        { thought_id: "advise", thought_name: "Advise", tags: ["Keyword"] },
-        { thought_id: "clarify", thought_name: "Clarify", tags: ["Keyword"] },
+        { thought_id: "advise", thought_name: "Advise", categories: ["Keyword"] },
+        { thought_id: "clarify", thought_name: "Clarify", categories: ["Keyword"] },
         {
           thought_id: "psp",
           thought_name: "Console",
-          tags: ["Object", "Jas"],
+          categories: ["Object", "Jas"],
           file_slug: "console",
         },
-        { thought_id: "joy", thought_name: "Joy", tags: ["Feeling", "Positive"] },
-        { thought_id: "rage", thought_name: "Rage", tags: ["Feeling", "Negative"] },
-        { thought_id: "validate", thought_name: "Validate", tags: ["Keyword"] },
+        { thought_id: "joy", thought_name: "Joy", categories: ["Feeling", "Positive"] },
+        { thought_id: "rage", thought_name: "Rage", categories: ["Feeling", "Negative"] },
+        { thought_id: "validate", thought_name: "Validate", categories: ["Keyword"] },
       ],
       questions: [
         {
@@ -691,13 +747,13 @@ describe("Godot 4 .tres emitter & safe pruning", () => {
       (hruRefTres.content.match(/^reply = /gm) ?? []).length
     ).toBe(2);
 
-    // parseThoughtFormulas snaps mismatched tag casing to canonical_tags for case-sensitive Thought.has_tag()
+    // parseThoughtFormulas snaps mismatched tag casing to canonical_categories for case-sensitive Thought.has_tag()
     const rawWithLowerTag = JSON.stringify({
       ...gymDoc,
-      thoughts: [{ thought_id: "joy", thought_name: "Joy", tags: ["feeling", "POSITIVE"] }],
+      thoughts: [{ thought_id: "joy", thought_name: "Joy", categories: ["feeling", "POSITIVE"] }],
     });
     const snapped = parseThoughtFormulas(rawWithLowerTag);
-    expect(snapped.thoughts[0]!.tags).toEqual(["Feeling", "Positive"]);
+    expect(snapped.thoughts[0]!.categories).toEqual(["Feeling", "Positive"]);
   });
 });
 
@@ -758,7 +814,7 @@ describe("GitHub sync plan, scope allowlist & baseline rebase", () => {
 
     // Mutate => emits JSON + all .tres files
     const dirtyDoc = structuredClone(baseDoc);
-    dirtyDoc.thoughts.push({ thought_id: "rain", thought_name: "Rain", tags: ["Feeling"] });
+    dirtyDoc.thoughts.push({ thought_id: "rain", thought_name: "Rain", categories: ["Feeling"] });
     const dirtyProject: NarrativeProjectAST = { ...project, thoughtFormulas: dirtyDoc };
     const plan = buildWorkspacePushPlan(dirtyProject, {});
     expect(plan.formulasChanged).toBe(true);
@@ -816,15 +872,15 @@ describe("Sugiyama adapter & isolated history engine", () => {
     const d0 = createEmptyThoughtFormulas();
     const d1: ThoughtFormulasDocument = {
       ...d0,
-      canonical_tags: ["Feeling"],
+      canonical_categories: ["Feeling"],
     };
     engine.record(d0);
     expect(engine.canUndo()).toBe(true);
     const undone = engine.undo(d1);
-    expect(undone?.canonical_tags).toEqual([]);
+    expect(undone?.canonical_categories).toEqual([]);
     expect(engine.canRedo()).toBe(true);
     const redone = engine.redo(d0);
-    expect(redone?.canonical_tags).toEqual(["Feeling"]);
+    expect(redone?.canonical_categories).toEqual(["Feeling"]);
   });
 });
 
@@ -849,7 +905,7 @@ describe("3rd hardening pass edge cases", () => {
     doc.thoughts.push({
       thought_id: "psp_alt",
       thought_name: "Console Alt",
-      tags: ["Object"],
+      categories: ["Object"],
       file_slug: "console", // collides with thought_id="psp" file_slug="console"
     });
     doc.questions.push({
@@ -895,7 +951,7 @@ describe("3rd hardening pass edge cases", () => {
 
   it("cascades dialogue renames and thought/tag renames across multiple questions without name collision", () => {
     const doc = makeSampleDoc();
-    doc.canonical_tags.push("psp"); // collides with thought_id "psp"
+    doc.canonical_categories.push("psp"); // collides with thought_id "psp"
     doc.questions[0]!.canvas.portalNodes = {
       "./src/data/dialogue//branches/shared.dialogue": { x: 900, y: 100 },
     };
@@ -974,22 +1030,22 @@ describe("3rd hardening pass edge cases", () => {
 
 describe("4th pass audit: 10-case truth table & deep logic invariants", () => {
   function makeAuditCatalog() {
-    const advise = { thought_id: "advise", thought_name: "Advise", tags: ["Keyword"] };
-    const validate = { thought_id: "validate", thought_name: "Validate", tags: ["Keyword"] };
-    const clarify = { thought_id: "clarify", thought_name: "Clarify", tags: ["Keyword"] };
-    const joy = { thought_id: "joy", thought_name: "Joy", tags: ["Feeling", "Positive"] };
-    const rage = { thought_id: "rage", thought_name: "Rage", tags: ["Feeling", "Negative"] };
+    const advise = { thought_id: "advise", thought_name: "Advise", categories: ["Keyword"] };
+    const validate = { thought_id: "validate", thought_name: "Validate", categories: ["Keyword"] };
+    const clarify = { thought_id: "clarify", thought_name: "Clarify", categories: ["Keyword"] };
+    const joy = { thought_id: "joy", thought_name: "Joy", categories: ["Feeling", "Positive"] };
+    const rage = { thought_id: "rage", thought_name: "Rage", categories: ["Feeling", "Negative"] };
     const psp = {
       thought_id: "psp",
       thought_name: "Console",
-      tags: ["Object", "Jas"],
+      categories: ["Object", "Jas"],
       file_slug: "console",
     };
-    const diary = { thought_id: "diary", thought_name: "Diary", tags: ["Object", "Gab"] };
+    const diary = { thought_id: "diary", thought_name: "Diary", categories: ["Object", "Gab"] };
     const hruRef: ThoughtFormulasDocument = {
       schema_version: 1,
       export_settings: { ...DEFAULT_FORMULA_EXPORT_SETTINGS },
-      canonical_tags: ["Keyword", "Feeling", "Positive", "Negative", "Object", "Jas", "Gab"],
+      canonical_categories: ["Keyword", "Feeling", "Positive", "Negative", "Object", "Jas", "Gab"],
       thoughts: [advise, validate, clarify, joy, rage, psp, diary],
       questions: [
         {
@@ -1200,26 +1256,26 @@ describe("4th pass audit: 10-case truth table & deep logic invariants", () => {
 
     // Case 9: Thought thought_id="object" + tag #Object emits THOUGHT_TAG_NAME_COLLISION
     const collDoc = structuredClone(doc);
-    collDoc.thoughts.push({ thought_id: "object", thought_name: "Object Word", tags: ["Object"] });
+    collDoc.thoughts.push({ thought_id: "object", thought_name: "Object Word", categories: ["Object"] });
     const collDiags = lintThoughtFormulas(collDoc, new Set());
     expect(
       collDiags.some((d) => d.code === "THOUGHT_TAG_NAME_COLLISION" && d.thoughtId === "object")
     ).toBe(true);
 
-    // Case 10: Tags ["Feeling"] & ["feeling"] deduped + renameCategoryTag snaps to canonical casing
+    // Case 10: Tags ["Feeling"] & ["feeling"] deduped + renameCategory snaps to canonical casing
     const parsedCase = parseThoughtFormulas(
       JSON.stringify({
         ...doc,
-        canonical_tags: ["Feeling", "feeling", "Negative"],
-        thoughts: [{ thought_id: "rage", thought_name: "Rage", tags: ["feeling", "Feeling", "Negative"] }],
+        canonical_categories: ["Feeling", "feeling", "Negative"],
+        thoughts: [{ thought_id: "rage", thought_name: "Rage", categories: ["feeling", "Feeling", "Negative"] }],
       })
     );
-    expect(parsedCase.canonical_tags).toEqual(["Feeling", "Negative"]);
-    expect(parsedCase.thoughts[0]!.tags).toEqual(["Feeling", "Negative"]);
+    expect(parsedCase.canonical_categories).toEqual(["Feeling", "Negative"]);
+    expect(parsedCase.thoughts[0]!.categories).toEqual(["Feeling", "Negative"]);
 
-    const merged = renameCategoryTag(parsedCase, "Negative", "feeling");
-    expect(merged.canonical_tags).toEqual(["Feeling"]);
-    expect(merged.thoughts[0]!.tags).toEqual(["Feeling"]);
+    const merged = renameCategory(parsedCase, "Negative", "feeling");
+    expect(merged.canonical_categories).toEqual(["Feeling"]);
+    expect(merged.thoughts[0]!.categories).toEqual(["Feeling"]);
     expect(
       merged.questions[0]!.combinations.find((r) => r.id === "t2_advise_neg")!.slotB
     ).toEqual({ kind: "category", value: "Feeling" });
@@ -1490,8 +1546,8 @@ describe("Asked By speaker schema, lint, cascade & opt-in .tres emission", () =>
     const legacy = {
       schema_version: 1,
       export_settings: { dataRootDir: "custom/data" },
-      canonical_tags: ["Feeling"],
-      thoughts: [{ thought_id: "psp", thought_name: "Console", tags: ["Feeling"] }],
+      canonical_categories: ["Feeling"],
+      thoughts: [{ thought_id: "psp", thought_name: "Console", categories: ["Feeling"] }],
       questions: [
         {
           question_id: "legacy_q",
@@ -1719,11 +1775,11 @@ describe("per-question output proof: evaluateThoughtPairAcrossQuestions & scoped
     return {
       schema_version: 1,
       export_settings: { ...DEFAULT_FORMULA_EXPORT_SETTINGS },
-      canonical_tags: ["Feeling"],
+      canonical_categories: ["Feeling"],
       thoughts: [
-        { thought_id: "advise", thought_name: "Advise", tags: ["Feeling"] },
-        { thought_id: "rage", thought_name: "Rage", tags: ["Feeling"] },
-        { thought_id: "calm", thought_name: "Calm", tags: ["Feeling"] },
+        { thought_id: "advise", thought_name: "Advise", categories: ["Feeling"] },
+        { thought_id: "rage", thought_name: "Rage", categories: ["Feeling"] },
+        { thought_id: "calm", thought_name: "Calm", categories: ["Feeling"] },
       ],
       questions: [
         {
@@ -2024,8 +2080,8 @@ describe("Relationship token deltas, lints & opt-in .tres emission", () => {
     const legacyRaw = JSON.stringify({
       schema_version: 1,
       export_settings: { dataRootDir: "custom/data" },
-      canonical_tags: [],
-      thoughts: [{ thought_id: "psp", thought_name: "Console", tags: [] }],
+      canonical_categories: [],
+      thoughts: [{ thought_id: "psp", thought_name: "Console", categories: [] }],
       questions: [
         {
           question_id: "legacy_q",

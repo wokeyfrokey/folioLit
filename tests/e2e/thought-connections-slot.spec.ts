@@ -252,14 +252,14 @@ test.describe("Thought Connections slot assignment (React #185 regression)", () 
       timeout: 10_000,
     });
 
-    // Seed a word and a canonical #Category tag in the Words & Categories panel.
+    // Seed a word and a canonical #Category in the Words & Categories panel.
     const addThought = page.getByTestId("mss-catalog-add-thought");
     await expect(addThought).toBeVisible({ timeout: 10_000 });
     await addThought.click();
-    const tagInput = page.getByLabel("Add canonical category tag");
-    await expect(tagInput).toBeVisible();
-    await tagInput.fill("Emotion");
-    await tagInput.press("Enter");
+    const categoryInput = page.getByLabel("Add canonical category");
+    await expect(categoryInput).toBeVisible();
+    await categoryInput.fill("Emotion");
+    await categoryInput.press("Enter");
 
     // Create a mix card (Draft).
     await page.getByTestId("mss-formula-add-mix").click();

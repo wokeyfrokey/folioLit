@@ -609,7 +609,7 @@ export function ThoughtBenchmarkSimulator({
                               }
                             }}
                             className="mt-0.5 flex min-h-[36px] md:min-h-0 cursor-pointer items-center justify-between gap-1.5"
-                            title={`${chip.thought_id} · tags: [${chip.tags.join(", ")}] (tap or right-click to return)`}
+                            title={`${chip.thought_id} · categories: [${chip.categories.join(", ")}] (tap or right-click to return)`}
                           >
                             <span className="truncate text-xs font-bold">
                               {chip.thought_name}
@@ -808,7 +808,7 @@ export function ThoughtBenchmarkSimulator({
                   }}
                 >
                   {hoveredThought
-                    ? `hovered_thought → id: "${hoveredThought.thought_id}" · tags: [${hoveredThought.tags.join(", ")}]`
+                    ? `hovered_thought → id: "${hoveredThought.thought_id}" · categories: [${hoveredThought.categories.join(", ")}]`
                     : "hovered_thought → clear: true"}
                 </code>
               </div>
@@ -860,7 +860,7 @@ export function ThoughtBenchmarkSimulator({
                           thoughts,
                         })
                       }
-                      title={`${t.thought_id} · [${t.tags.join(", ")}]`}
+                      title={`${t.thought_id} · [${t.categories.join(", ")}]`}
                       className="min-h-[44px] sm:min-h-[30px] cursor-grab rounded-full border px-3 sm:px-2.5 py-1 text-xs font-semibold shadow-sm transition-transform hover:-translate-y-0.5 active:cursor-grabbing"
                       style={{
                         borderColor: "var(--mss-border)",

@@ -52,13 +52,13 @@ import { type MapPoint } from "@core/foliomap";
 import { resolveTokenChildId } from "@core/characters";
 import {
   canonicalizeSlots,
-  deleteCategoryTag,
+  deleteCategory,
   deleteThought,
   deriveTier,
   generateFormulaUuid,
   lintThoughtFormulas,
   normalizeTokenDelta,
-  renameCategoryTag,
+  renameCategory,
   renameThoughtId,
   reorderWithinTier,
   getBranchUsageSummary,
@@ -379,7 +379,7 @@ export interface ThoughtConnectionsWorkspaceProps {
   canUndo?: boolean;
   canRedo?: boolean;
   externalTresRequest?: number;
-  /** Opens the Words & Categories bank (e.g. from the Sidebar Tag Bank). */
+  /** Opens the Words & Categories bank (e.g. from the Sidebar Words & Categories shortcut). */
   openWordsRequest?: number;
   /** Teleport focus: highlight a `.dialogue` branch's Next Question picker. */
   branchLinkFocus?: { dialoguePath: string; nonce: number } | null;
@@ -1304,7 +1304,7 @@ function ThoughtConnectionsWorkspaceInner({
   const actions = useMemo<FormulaActions>(
     () => ({
       thoughts: doc.thoughts,
-      canonicalTags: doc.canonical_tags,
+      canonicalCategories: doc.canonical_categories,
       castSpeakers: castSpeakers ?? [],
       questions: questionOptions,
       branchLinks,
@@ -1335,7 +1335,7 @@ function ThoughtConnectionsWorkspaceInner({
     }),
     [
       doc.thoughts,
-      doc.canonical_tags,
+      doc.canonical_categories,
       castSpeakers,
       questionOptions,
       branchLinks,
@@ -1853,25 +1853,25 @@ function ThoughtConnectionsWorkspaceInner({
   const handleUpdateThought = useCallback(
     (
       oldId: string,
-      patch: { thought_id?: string; thought_name?: string; tags?: string[] }
+      patch: { thought_id?: string; thought_name?: string; categories?: string[] }
     ) => {
       let next = docRef.current;
       if (patch.thought_id && patch.thought_id !== oldId) {
         next = renameThoughtId(next, oldId, patch.thought_id);
       }
       const targetId = patch.thought_id ?? oldId;
-      if (patch.thought_name !== undefined || patch.tags !== undefined) {
-        let canonical_tags = next.canonical_tags;
-        let normalizedTags = patch.tags;
-        if (patch.tags !== undefined) {
+      if (patch.thought_name !== undefined || patch.categories !== undefined) {
+        let canonical_categories = next.canonical_categories;
+        let normalizedCategories = patch.categories;
+        if (patch.categories !== undefined) {
           const canonMap = new Map<string, string>();
-          for (const tag of canonical_tags) {
-            canonMap.set(tag.trim().toLowerCase(), tag);
+          for (const category of canonical_categories) {
+            canonMap.set(category.trim().toLowerCase(), category);
           }
           const addedCanon: string[] = [];
           const seenOnThought = new Set<string>();
           const resolved: string[] = [];
-          for (const raw of patch.tags) {
+          for (const raw of patch.categories) {
             const clean = raw.trim();
             if (!clean) continue;
             const key = clean.toLowerCase();
@@ -1886,14 +1886,14 @@ function ThoughtConnectionsWorkspaceInner({
               resolved.push(clean);
             }
           }
-          normalizedTags = resolved;
+          normalizedCategories = resolved;
           if (addedCanon.length > 0) {
-            canonical_tags = [...canonical_tags, ...addedCanon];
+            canonical_categories = [...canonical_categories, ...addedCanon];
           }
         }
         next = {
           ...next,
-          canonical_tags,
+          canonical_categories,
           thoughts: next.thoughts.map((t) =>
             t.thought_id === targetId
               ? {
@@ -1901,8 +1901,8 @@ function ThoughtConnectionsWorkspaceInner({
                   ...(patch.thought_name !== undefined
                     ? { thought_name: patch.thought_name }
                     : {}),
-                  ...(normalizedTags !== undefined
-                    ? { tags: normalizedTags }
+                  ...(normalizedCategories !== undefined
+                    ? { categories: normalizedCategories }
                     : {}),
                 }
               : t
@@ -1932,38 +1932,38 @@ function ThoughtConnectionsWorkspaceInner({
     [onChange, highlight]
   );
 
-  const handleAddTag = useCallback(
-    (tag: string) => {
-      const clean = tag.trim();
+  const handleAddCategory = useCallback(
+    (category: string) => {
+      const clean = category.trim();
       if (!clean) return;
       if (
-        docRef.current.canonical_tags.some(
-          (t) => t.toLowerCase() === clean.toLowerCase()
+        docRef.current.canonical_categories.some(
+          (c) => c.toLowerCase() === clean.toLowerCase()
         )
       ) {
         return;
       }
       onChange({
         ...docRef.current,
-        canonical_tags: [...docRef.current.canonical_tags, clean],
+        canonical_categories: [...docRef.current.canonical_categories, clean],
       });
     },
     [onChange]
   );
 
-  const handleRenameTag = useCallback(
-    (oldTag: string, newTag: string) => {
-      onChange(renameCategoryTag(docRef.current, oldTag, newTag));
+  const handleRenameCategory = useCallback(
+    (oldCategory: string, newCategory: string) => {
+      onChange(renameCategory(docRef.current, oldCategory, newCategory));
     },
     [onChange]
   );
 
-  const handleDeleteTag = useCallback(
-    (tag: string) => {
-      onChange(deleteCategoryTag(docRef.current, tag));
+  const handleDeleteCategory = useCallback(
+    (category: string) => {
+      onChange(deleteCategory(docRef.current, category));
       if (
         highlight?.kind === "category" &&
-        highlight.value.toLowerCase() === tag.toLowerCase()
+        highlight.value.toLowerCase() === category.toLowerCase()
       ) {
         setHighlight(null);
       }
@@ -2168,7 +2168,7 @@ function ThoughtConnectionsWorkspaceInner({
           <ThoughtMobileStackView
             question={activeQuestion}
             thoughts={doc.thoughts}
-            canonicalTags={doc.canonical_tags}
+            canonicalCategories={doc.canonical_categories}
             castSpeakers={castSpeakers ?? []}
             existingQuestionIds={existingQuestionIds}
             knownDialoguePaths={knownDialoguePaths}
@@ -2540,9 +2540,9 @@ function ThoughtConnectionsWorkspaceInner({
             onAddThought={handleAddThought}
             onUpdateThought={handleUpdateThought}
             onDeleteThought={handleDeleteThought}
-            onAddTag={handleAddTag}
-            onRenameTag={handleRenameTag}
-            onDeleteTag={handleDeleteTag}
+            onAddCategory={handleAddCategory}
+            onRenameCategory={handleRenameCategory}
+            onDeleteCategory={handleDeleteCategory}
             onToggleThoughtInQuestion={handleToggleThoughtInQuestion}
             onClose={toggleCatalog}
           />

@@ -239,8 +239,8 @@ describe("line-tags core domain (`tags.foliotags`)", () => {
 
     const formulas = createEmptyThoughtFormulas();
     formulas.thoughts.push(
-      { thought_id: "advise", thought_name: "Advise", tags: ["Keyword"] },
-      { thought_id: "clarify", thought_name: "Clarify", tags: ["Keyword"] }
+      { thought_id: "advise", thought_name: "Advise", categories: [] },
+      { thought_id: "clarify", thought_name: "Clarify", categories: [] }
     );
 
     const byFile = extractDialogueTagsByFile([scriptA, scriptB]);

@@ -40,10 +40,10 @@ function makeFile(
 }
 
 const CAST_BASELINE = JSON.stringify({ version: 1, characters: [] });
-const TAGS_BASELINE = JSON.stringify({ version: 1, types: [], tags: [] });
+const TAGS_BASELINE = JSON.stringify({ version: 1, types: [], categories: [] });
 const FORMULA_BASELINE = JSON.stringify({
   schema_version: 1,
-  canonical_tags: [],
+  canonical_categories: [],
   thoughts: [],
   questions: [],
 });

@@ -415,7 +415,7 @@ export function ThoughtSimulatorBar({
               value={leftSlot}
               otherSlot={rightSlot}
               thoughts={thoughts}
-              canonicalTags={[]}
+              canonicalCategories={[]}
               onlyThoughts
               onChange={setLeftSlot}
               placeholder="Pick 1st thought"
@@ -433,7 +433,7 @@ export function ThoughtSimulatorBar({
               value={rightSlot}
               otherSlot={leftSlot}
               thoughts={thoughts}
-              canonicalTags={[]}
+              canonicalCategories={[]}
               onlyThoughts
               onChange={setRightSlot}
               placeholder="Pick 2nd thought"
@@ -543,7 +543,7 @@ export function ThoughtSimulatorBar({
                       background: "var(--mss-pill-condition-bg)",
                       color: "var(--mss-pill-condition-ink)",
                     }}
-                    title="Matched symmetrically (right thought + left #tag). Note: Across-The-Table question_reference.gd currently checks left-thought + right-#tag only until the T2 symmetry fix lands in Godot."
+                    title="Matched symmetrically (right thought + left #category). Note: Across-The-Table question_reference.gd currently checks left-thought + right-#category only until the T2 symmetry fix lands in Godot."
                   >
                     <Info className="h-3 w-3" aria-hidden="true" />
                     Swapped T2 (needs Godot symmetry fix)

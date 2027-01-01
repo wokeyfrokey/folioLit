@@ -21,7 +21,7 @@ export interface SlotPillPickerProps {
   value: RecipeSlot | null;
   otherSlot: RecipeSlot | null;
   thoughts: readonly ThoughtItem[];
-  canonicalTags: readonly string[];
+  canonicalCategories: readonly string[];
   onChange: (next: RecipeSlot | null) => void;
   placeholder?: string;
   onlyThoughts?: boolean;
@@ -33,9 +33,9 @@ export const SlotPillPicker = React.memo(function SlotPillPicker({
   value,
   otherSlot,
   thoughts,
-  canonicalTags,
+  canonicalCategories,
   onChange,
-  placeholder = "+ Pick word or #cat",
+  placeholder = "+ Pick word or #category",
   onlyThoughts = false,
   ariaLabel = "Pick recipe slot",
   testId,
@@ -123,15 +123,15 @@ export const SlotPillPicker = React.memo(function SlotPillPicker({
     return map;
   }, [thoughts]);
 
-  const tagMembers = useMemo(() => {
+  const categoryMembers = useMemo(() => {
     const map = new Map<string, string[]>();
-    for (const tag of canonicalTags) {
-      map.set(tag.toLowerCase(), []);
+    for (const category of canonicalCategories) {
+      map.set(category.toLowerCase(), []);
     }
     for (const t of thoughts) {
       const seen = new Set<string>();
-      for (const tag of t.tags) {
-        const k = tag.toLowerCase();
+      for (const category of t.categories) {
+        const k = category.toLowerCase();
         if (seen.has(k)) continue;
         seen.add(k);
         const list = map.get(k);
@@ -140,29 +140,29 @@ export const SlotPillPicker = React.memo(function SlotPillPicker({
       }
     }
     return map;
-  }, [canonicalTags, thoughts]);
+  }, [canonicalCategories, thoughts]);
 
-  const allTags = useMemo(() => {
+  const allCategories = useMemo(() => {
     const seen = new Set<string>();
     const out: string[] = [];
-    for (const tag of canonicalTags) {
-      const k = tag.toLowerCase();
+    for (const category of canonicalCategories) {
+      const k = category.toLowerCase();
       if (!seen.has(k)) {
         seen.add(k);
-        out.push(tag);
+        out.push(category);
       }
     }
     for (const t of thoughts) {
-      for (const tag of t.tags) {
-        const k = tag.toLowerCase();
+      for (const category of t.categories) {
+        const k = category.toLowerCase();
         if (!seen.has(k)) {
           seen.add(k);
-          out.push(tag);
+          out.push(category);
         }
       }
     }
     return out;
-  }, [canonicalTags, thoughts]);
+  }, [canonicalCategories, thoughts]);
 
   const q = query.trim().toLowerCase();
   const qNoHash = q.startsWith("#") ? q.slice(1) : q;
@@ -174,26 +174,30 @@ export const SlotPillPicker = React.memo(function SlotPillPicker({
       (t) =>
         t.thought_name.toLowerCase().includes(q) ||
         t.thought_id.toLowerCase().includes(q) ||
-        t.tags.some((tag) => tag.toLowerCase().includes(qNoHash))
+        t.categories.some((category) =>
+          category.toLowerCase().includes(qNoHash)
+        )
     );
   }, [thoughts, q, qNoHash, tab]);
 
-  const filteredTags = useMemo(() => {
+  const filteredCategories = useMemo(() => {
     if (onlyThoughts || tab === "thoughts") return [];
-    if (!q) return allTags;
-    return allTags.filter((tag) => tag.toLowerCase().includes(qNoHash));
-  }, [allTags, q, qNoHash, tab, onlyThoughts]);
+    if (!q) return allCategories;
+    return allCategories.filter((category) =>
+      category.toLowerCase().includes(qNoHash)
+    );
+  }, [allCategories, q, qNoHash, tab, onlyThoughts]);
 
   const visibleOptions = useMemo<RecipeSlot[]>(() => {
     return [
       ...filteredThoughts.map(
         (t): RecipeSlot => ({ kind: "thought", value: t.thought_id })
       ),
-      ...filteredTags.map(
-        (tag): RecipeSlot => ({ kind: "category", value: tag })
+      ...filteredCategories.map(
+        (category): RecipeSlot => ({ kind: "category", value: category })
       ),
     ];
-  }, [filteredThoughts, filteredTags]);
+  }, [filteredThoughts, filteredCategories]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -224,9 +228,9 @@ export const SlotPillPicker = React.memo(function SlotPillPicker({
 
   const resolvedThought =
     value?.kind === "thought" ? thoughtById.get(value.value.toLowerCase()) : undefined;
-  const tagTooltip =
+  const categoryTooltip =
     value?.kind === "category"
-      ? (tagMembers.get(value.value.toLowerCase()) ?? []).join(", ") || "0 matching words"
+      ? (categoryMembers.get(value.value.toLowerCase()) ?? []).join(", ") || "0 matching words"
       : undefined;
 
   const pickerContent = (
@@ -389,7 +393,7 @@ export const SlotPillPicker = React.memo(function SlotPillPicker({
                 </div>
               )}
 
-              {filteredTags.length > 0 && (
+              {filteredCategories.length > 0 && (
                 <div>
                   <div
                     className="px-1.5 pb-1 text-[9px] font-bold uppercase tracking-wider"
@@ -398,23 +402,23 @@ export const SlotPillPicker = React.memo(function SlotPillPicker({
                     Categories
                   </div>
                   <div className="space-y-0.5">
-                    {filteredTags.map((tag, tagIdx) => {
-                      const optIdx = filteredThoughts.length + tagIdx;
-                      const count = (tagMembers.get(tag.toLowerCase()) ?? []).length;
+                    {filteredCategories.map((category, categoryIdx) => {
+                      const optIdx = filteredThoughts.length + categoryIdx;
+                      const count = (categoryMembers.get(category.toLowerCase()) ?? []).length;
                       const isSelected =
                         value?.kind === "category" &&
-                        value.value.toLowerCase() === tag.toLowerCase();
+                        value.value.toLowerCase() === category.toLowerCase();
                       const isKeyboardActive = optIdx === activeIndex;
                       return (
                         <button
-                          key={tag}
+                          key={category}
                           ref={(el) => {
                             optionRefs.current[optIdx] = el;
                           }}
                           type="button"
                           onMouseEnter={() => setActiveIndex(optIdx)}
                           onClick={() => {
-                            onChange({ kind: "category", value: tag });
+                            onChange({ kind: "category", value: category });
                             setOpen(false);
                           }}
                           className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 text-left transition-colors hover:opacity-90 ${
@@ -434,7 +438,7 @@ export const SlotPillPicker = React.memo(function SlotPillPicker({
                             className="truncate font-medium"
                             style={{ color: "var(--mss-pill-choice-ink)" }}
                           >
-                            #{tag}
+                            #{category}
                           </span>
                           <span
                             className="shrink-0 text-[9px]"
@@ -449,7 +453,7 @@ export const SlotPillPicker = React.memo(function SlotPillPicker({
                 </div>
               )}
 
-              {filteredThoughts.length === 0 && filteredTags.length === 0 && (
+              {filteredThoughts.length === 0 && filteredCategories.length === 0 && (
                 <p
                   className="px-2 py-3 text-center text-[11px]"
                   style={{ color: "var(--mss-ink-muted)" }}
@@ -528,7 +532,7 @@ export const SlotPillPicker = React.memo(function SlotPillPicker({
           value?.kind === "thought"
             ? value.value
             : value?.kind === "category"
-              ? tagTooltip
+              ? categoryTooltip
               : placeholder
         }
         onClick={(e) => {

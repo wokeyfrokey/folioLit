@@ -30,7 +30,7 @@ export interface CastSpeakerOption {
 
 export interface FormulaActions {
   thoughts: readonly ThoughtItem[];
-  canonicalTags: readonly string[];
+  canonicalCategories: readonly string[];
   /** Canonical `characters.foliocast` characters available as Question speakers. */
   castSpeakers: readonly CastSpeakerOption[];
   questions: readonly { question_id: string; question_name: string }[];
@@ -72,7 +72,7 @@ export interface FormulaActions {
 
 const NOOP: FormulaActions = {
   thoughts: [],
-  canonicalTags: [],
+  canonicalCategories: [],
   castSpeakers: [],
   questions: [],
   branchLinks: {},

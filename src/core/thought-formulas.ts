@@ -3,9 +3,9 @@
  * word-mixing recipes, live matching simulator, linter, global cascades, and
  * deterministic Godot 4 `.tres` resource emission.
  *
- * Hexagonal guardrail: ZERO React or driver imports. All ID/tag comparisons
+ * Hexagonal guardrail: ZERO React or driver imports. All ID/category comparisons
  * normalize via `.trim().toLowerCase()` while preserving canonical Title Case
- * display tags on `ThoughtItem.tags` and `canonical_tags`.
+ * display categories on `ThoughtItem.categories` and `canonical_categories`.
  */
 
 export const THOUGHT_FORMULAS_PATH = "thought_formulas.folioformula";
@@ -18,7 +18,7 @@ export type RecipeSlotKind = "thought" | "category";
 
 export interface RecipeSlot {
   kind: RecipeSlotKind;
-  /** `thought_id` when `kind === 'thought'`; canonical tag name when `kind === 'category'`. */
+  /** `thought_id` when `kind === 'thought'`; canonical category name when `kind === 'category'`. */
   value: string;
 }
 
@@ -27,7 +27,7 @@ export type DerivedTier = "T1" | "T2" | "T3" | "draft";
 export interface ThoughtItem {
   thought_id: string;
   thought_name: string;
-  tags: string[];
+  categories: string[];
   file_slug?: string;
 }
 
@@ -104,7 +104,7 @@ export interface BranchUsageEntry {
 export interface ThoughtFormulasDocument {
   schema_version: 1;
   export_settings: FormulaExportSettings;
-  canonical_tags: string[];
+  canonical_categories: string[];
   thoughts: ThoughtItem[];
   questions: QuestionEntry[];
   /**
@@ -353,7 +353,7 @@ export function createEmptyThoughtFormulas(): ThoughtFormulasDocument {
   return {
     schema_version: THOUGHT_FORMULAS_SCHEMA_VERSION,
     export_settings: { ...DEFAULT_FORMULA_EXPORT_SETTINGS },
-    canonical_tags: [],
+    canonical_categories: [],
     thoughts: [],
     questions: [],
   };
@@ -446,14 +446,19 @@ export function parseThoughtFormulasWithStatus(
     ),
   };
 
-  const canonical_tags = Array.isArray(obj.canonical_tags)
-    ? dedupeStringsCaseInsensitive(
-        obj.canonical_tags.filter((t): t is string => typeof t === "string")
-      )
-    : [];
-  const canonicalTagByKey = new Map<string, string>();
-  for (const tag of canonical_tags) {
-    canonicalTagByKey.set(normKey(tag), tag);
+  // Backward-compatible parse: accept legacy `canonical_tags` when
+  // `canonical_categories` is absent, always normalizing into the new key.
+  const rawCanonicalCategories = Array.isArray(obj.canonical_categories)
+    ? obj.canonical_categories
+    : Array.isArray(obj.canonical_tags)
+      ? obj.canonical_tags
+      : [];
+  const canonical_categories = dedupeStringsCaseInsensitive(
+    rawCanonicalCategories.filter((t): t is string => typeof t === "string")
+  );
+  const canonicalCategoryByKey = new Map<string, string>();
+  for (const category of canonical_categories) {
+    canonicalCategoryByKey.set(normKey(category), category);
   }
 
   const thoughts: ThoughtItem[] = [];
@@ -462,16 +467,21 @@ export function parseThoughtFormulasWithStatus(
       if (typeof raw !== "object" || raw === null) continue;
       const t = raw as Record<string, unknown>;
       if (typeof t.thought_id !== "string") continue;
+      // Backward-compatible parse: accept legacy `thought.tags` when
+      // `thought.categories` is absent.
+      const rawCategories = Array.isArray(t.categories)
+        ? t.categories
+        : Array.isArray(t.tags)
+          ? t.tags
+          : [];
       const item: ThoughtItem = {
         thought_id: t.thought_id.trim(),
         thought_name: strOr(t.thought_name, t.thought_id),
-        tags: Array.isArray(t.tags)
-          ? dedupeStringsCaseInsensitive(
-              t.tags
-                .filter((x): x is string => typeof x === "string")
-                .map((x) => canonicalTagByKey.get(normKey(x)) ?? x)
-            )
-          : [],
+        categories: dedupeStringsCaseInsensitive(
+          rawCategories
+            .filter((x): x is string => typeof x === "string")
+            .map((x) => canonicalCategoryByKey.get(normKey(x)) ?? x)
+        ),
       };
       if (typeof t.file_slug === "string" && t.file_slug.trim() !== "") {
         item.file_slug = t.file_slug.trim();
@@ -574,7 +584,7 @@ export function parseThoughtFormulasWithStatus(
     doc: {
       schema_version: THOUGHT_FORMULAS_SCHEMA_VERSION,
       export_settings,
-      canonical_tags,
+      canonical_categories,
       thoughts,
       questions,
       ...(Object.keys(branch_links).length > 0 ? { branch_links } : {}),
@@ -631,12 +641,12 @@ export function serializeThoughtFormulas(doc: ThoughtFormulasDocument): string {
         s.relationship_token_property
       ),
     },
-    canonical_tags: doc.canonical_tags.slice(),
+    canonical_categories: doc.canonical_categories.slice(),
     thoughts: doc.thoughts.map((t) => {
       const entry: Record<string, unknown> = {
         thought_id: t.thought_id,
         thought_name: t.thought_name,
-        tags: t.tags.slice(),
+        categories: t.categories.slice(),
       };
       if (t.file_slug !== undefined && t.file_slug.trim() !== "") {
         entry.file_slug = t.file_slug.trim();
@@ -718,16 +728,17 @@ export function slugifyFormulaId(label: string): string {
 }
 
 /**
- * Auto-syncs `keyword:` tag values (from `tags.foliotags` presets and live
- * `.dialogue` script scans) into the Words & Categories bank as Thoughts.
+ * Auto-syncs `keyword:` Dialogue Manager tags (from `tags.foliotags` presets
+ * and live `.dialogue` script scans) into the Words & Categories bank as
+ * Thoughts.
  *
- * - Each trimmed, non-empty keyword becomes `{ thought_id: snake_case,
- *   thought_name: value, tags: ["Keyword"] }`.
+ * - Each trimmed, non-empty keyword becomes a Thought `{ thought_id:
+ *   snake_case, thought_name: value, categories: [] }` — a `keyword:` Dialogue
+ *   Manager tag is a Thought word, NOT a Thought category.
  * - Existing Thoughts are never duplicated or overwritten: a keyword is
  *   skipped when an existing Thought matches its derived `thought_id` OR its
- *   `thought_name` case-insensitively (custom names/tags stay untouched).
- * - `"Keyword"` is appended to `canonical_tags` only when at least one new
- *   Thought is added and no case-insensitive match already exists.
+ *   `thought_name` case-insensitively (custom names/categories stay untouched).
+ * - `canonical_categories` is never modified (no synthetic `"Keyword"` category).
  * - Returns the SAME document reference when nothing was added so React state
  *   never churns.
  */
@@ -754,19 +765,13 @@ export function syncKeywordTagsToThoughts(
     added.push({
       thought_id: thoughtId,
       thought_name: value,
-      tags: ["Keyword"],
+      categories: [],
     });
   }
   if (added.length === 0) return doc;
-  const hasKeywordTag = doc.canonical_tags.some(
-    (tag) => normKey(tag) === "keyword"
-  );
   return {
     ...doc,
     thoughts: [...doc.thoughts, ...added],
-    canonical_tags: hasKeywordTag
-      ? doc.canonical_tags
-      : [...doc.canonical_tags, "Keyword"],
   };
 }
 
@@ -870,11 +875,11 @@ export function countThoughtUsage(
   return { totalRecipes, questionCount: questionIds.length, questionIds };
 }
 
-export function countTagUsage(
+export function countCategoryUsage(
   doc: ThoughtFormulasDocument,
-  tag: string
+  category: string
 ): UsageCountResult {
-  const needle = normKey(tag);
+  const needle = normKey(category);
   if (!needle) return { totalRecipes: 0, questionCount: 0, questionIds: [] };
   let totalRecipes = 0;
   const questionIds: string[] = [];
@@ -946,31 +951,33 @@ export function renameThoughtId(
   return { ...doc, thoughts, questions };
 }
 
-export function renameCategoryTag(
+export function renameCategory(
   doc: ThoughtFormulasDocument,
-  oldTag: string,
-  newTag: string
+  oldCategory: string,
+  newCategory: string
 ): ThoughtFormulasDocument {
-  const oldNorm = normKey(oldTag);
-  const nextTrim = newTag.trim();
+  const oldNorm = normKey(oldCategory);
+  const nextTrim = newCategory.trim();
   if (!oldNorm || !nextTrim) return doc;
 
   const nextNorm = normKey(nextTrim);
   const existingCanonical =
     nextNorm !== oldNorm
-      ? doc.canonical_tags.find((t) => normKey(t) === nextNorm)
+      ? doc.canonical_categories.find((c) => normKey(c) === nextNorm)
       : undefined;
   const resolvedNext = existingCanonical ?? nextTrim;
 
-  const canonical_tags = dedupeStringsCaseInsensitive(
-    doc.canonical_tags.map((t) => (normKey(t) === oldNorm ? resolvedNext : t))
+  const canonical_categories = dedupeStringsCaseInsensitive(
+    doc.canonical_categories.map((c) => (normKey(c) === oldNorm ? resolvedNext : c))
   );
   const thoughts = doc.thoughts.map((t) => {
-    if (!t.tags.some((tag) => normKey(tag) === oldNorm)) return t;
+    if (!t.categories.some((category) => normKey(category) === oldNorm)) return t;
     return {
       ...t,
-      tags: dedupeStringsCaseInsensitive(
-        t.tags.map((tag) => (normKey(tag) === oldNorm ? resolvedNext : tag))
+      categories: dedupeStringsCaseInsensitive(
+        t.categories.map((category) =>
+          normKey(category) === oldNorm ? resolvedNext : category
+        )
       ),
     };
   });
@@ -995,7 +1002,7 @@ export function renameCategoryTag(
     return touched ? { ...q, combinations } : q;
   });
 
-  return { ...doc, canonical_tags, thoughts, questions };
+  return { ...doc, canonical_categories, thoughts, questions };
 }
 
 export function deleteThought(
@@ -1039,16 +1046,21 @@ export function deleteThought(
   return { ...doc, thoughts, questions };
 }
 
-export function deleteCategoryTag(
+export function deleteCategory(
   doc: ThoughtFormulasDocument,
-  tag: string
+  category: string
 ): ThoughtFormulasDocument {
-  const needle = normKey(tag);
+  const needle = normKey(category);
   if (!needle) return doc;
-  const canonical_tags = doc.canonical_tags.filter((t) => normKey(t) !== needle);
+  const canonical_categories = doc.canonical_categories.filter(
+    (c) => normKey(c) !== needle
+  );
   const thoughts = doc.thoughts.map((t) => {
-    if (!t.tags.some((x) => normKey(x) === needle)) return t;
-    return { ...t, tags: t.tags.filter((x) => normKey(x) !== needle) };
+    if (!t.categories.some((x) => normKey(x) === needle)) return t;
+    return {
+      ...t,
+      categories: t.categories.filter((x) => normKey(x) !== needle),
+    };
   });
   const questions = doc.questions.map((q) => {
     let touched = false;
@@ -1070,7 +1082,7 @@ export function deleteCategoryTag(
     });
     return touched ? { ...q, combinations } : q;
   });
-  return { ...doc, canonical_tags, thoughts, questions };
+  return { ...doc, canonical_categories, thoughts, questions };
 }
 
 /** Updates `row.dialoguePath`, re-keys `canvas.portalNodes`, and re-keys `branch_links`. */
@@ -1459,15 +1471,15 @@ export function evaluateThoughtPair(
 ): ThoughtEvaluationResult {
   const leftId = normKey(leftThought.thought_id);
   const rightId = normKey(rightThought.thought_id);
-  const leftTagMap = new Map<string, string>();
-  for (const tag of leftThought.tags) {
-    const k = normKey(tag);
-    if (k && !leftTagMap.has(k)) leftTagMap.set(k, tag.trim());
+  const leftCategoryMap = new Map<string, string>();
+  for (const category of leftThought.categories) {
+    const k = normKey(category);
+    if (k && !leftCategoryMap.has(k)) leftCategoryMap.set(k, category.trim());
   }
-  const rightTagMap = new Map<string, string>();
-  for (const tag of rightThought.tags) {
-    const k = normKey(tag);
-    if (k && !rightTagMap.has(k)) rightTagMap.set(k, tag.trim());
+  const rightCategoryMap = new Map<string, string>();
+  for (const category of rightThought.categories) {
+    const k = normKey(category);
+    if (k && !rightCategoryMap.has(k)) rightCategoryMap.set(k, category.trim());
   }
 
   const t1: ThoughtRecipeRow[] = [];
@@ -1508,7 +1520,7 @@ export function evaluateThoughtPair(
     const canon = canonicalizeSlots(row.slotA, row.slotB);
     const thoughtVal = normKey(canon.slotA!.value);
     const catVal = normKey(canon.slotB!.value);
-    if (thoughtVal === leftId && rightTagMap.has(catVal)) {
+    if (thoughtVal === leftId && rightCategoryMap.has(catVal)) {
       return {
         matched: true,
         tier: "T2",
@@ -1519,11 +1531,11 @@ export function evaluateThoughtPair(
           leftKind: "thought",
           leftValue: leftThought.thought_id,
           rightKind: "category",
-          rightValue: rightTagMap.get(catVal)!,
+          rightValue: rightCategoryMap.get(catVal)!,
         },
       };
     }
-    if (thoughtVal === rightId && leftTagMap.has(catVal)) {
+    if (thoughtVal === rightId && leftCategoryMap.has(catVal)) {
       return {
         matched: true,
         tier: "T2",
@@ -1532,7 +1544,7 @@ export function evaluateThoughtPair(
         matchedViaSwappedTier2: true,
         witness: {
           leftKind: "category",
-          leftValue: leftTagMap.get(catVal)!,
+          leftValue: leftCategoryMap.get(catVal)!,
           rightKind: "thought",
           rightValue: rightThought.thought_id,
         },
@@ -1540,12 +1552,12 @@ export function evaluateThoughtPair(
     }
   }
 
-  // Tier 3: category + category (any tag pair, order-independent)
+  // Tier 3: category + category (any category pair, order-independent)
   for (let i = 0; i < t3.length; i++) {
     const row = t3[i]!;
     const a = normKey(row.slotA!.value);
     const b = normKey(row.slotB!.value);
-    if (leftTagMap.has(a) && rightTagMap.has(b)) {
+    if (leftCategoryMap.has(a) && rightCategoryMap.has(b)) {
       return {
         matched: true,
         tier: "T3",
@@ -1553,13 +1565,13 @@ export function evaluateThoughtPair(
         row,
         witness: {
           leftKind: "category",
-          leftValue: leftTagMap.get(a)!,
+          leftValue: leftCategoryMap.get(a)!,
           rightKind: "category",
-          rightValue: rightTagMap.get(b)!,
+          rightValue: rightCategoryMap.get(b)!,
         },
       };
     }
-    if (leftTagMap.has(b) && rightTagMap.has(a)) {
+    if (leftCategoryMap.has(b) && rightCategoryMap.has(a)) {
       return {
         matched: true,
         tier: "T3",
@@ -1567,9 +1579,9 @@ export function evaluateThoughtPair(
         row,
         witness: {
           leftKind: "category",
-          leftValue: leftTagMap.get(b)!,
+          leftValue: leftCategoryMap.get(b)!,
           rightKind: "category",
-          rightValue: rightTagMap.get(a)!,
+          rightValue: rightCategoryMap.get(a)!,
         },
       };
     }
@@ -1683,8 +1695,12 @@ function recipeMatchesPair(
   if (tier === "draft") return false;
   const leftId = normKey(leftThought.thought_id);
   const rightId = normKey(rightThought.thought_id);
-  const leftTags = new Set(leftThought.tags.map(normKey).filter(Boolean));
-  const rightTags = new Set(rightThought.tags.map(normKey).filter(Boolean));
+  const leftCategories = new Set(
+    leftThought.categories.map(normKey).filter(Boolean)
+  );
+  const rightCategories = new Set(
+    rightThought.categories.map(normKey).filter(Boolean)
+  );
 
   if (tier === "T1") {
     const a = normKey(row.slotA!.value);
@@ -1696,15 +1712,15 @@ function recipeMatchesPair(
     const thoughtVal = normKey(canon.slotA!.value);
     const catVal = normKey(canon.slotB!.value);
     return (
-      (thoughtVal === leftId && rightTags.has(catVal)) ||
-      (thoughtVal === rightId && leftTags.has(catVal))
+      (thoughtVal === leftId && rightCategories.has(catVal)) ||
+      (thoughtVal === rightId && leftCategories.has(catVal))
     );
   }
   const a = normKey(row.slotA!.value);
   const b = normKey(row.slotB!.value);
   return (
-    (leftTags.has(a) && rightTags.has(b)) ||
-    (leftTags.has(b) && rightTags.has(a))
+    (leftCategories.has(a) && rightCategories.has(b)) ||
+    (leftCategories.has(b) && rightCategories.has(a))
   );
 }
 
@@ -1891,13 +1907,13 @@ export function lintThoughtFormulas(
   // Thoughts validation
   const seenThoughtIds = new Set<string>();
   const validThoughtIds = new Set<string>();
-  const tagPopulation = new Map<string, number>();
-  const canonicalTagByKey = new Map<string, string>();
-  for (const tag of doc.canonical_tags) {
-    const k = normKey(tag);
-    if (k && !tagPopulation.has(k)) {
-      tagPopulation.set(k, 0);
-      canonicalTagByKey.set(k, tag.trim());
+  const categoryPopulation = new Map<string, number>();
+  const canonicalCategoryByKey = new Map<string, string>();
+  for (const category of doc.canonical_categories) {
+    const k = normKey(category);
+    if (k && !categoryPopulation.has(k)) {
+      categoryPopulation.set(k, 0);
+      canonicalCategoryByKey.set(k, category.trim());
     }
   }
 
@@ -1924,23 +1940,25 @@ export function lintThoughtFormulas(
       validThoughtIds.add(key);
     }
     const seenOnThought = new Set<string>();
-    for (const tag of thought.tags) {
-      const tk = normKey(tag);
-      if (!tk || seenOnThought.has(tk)) continue;
-      seenOnThought.add(tk);
-      tagPopulation.set(tk, (tagPopulation.get(tk) ?? 0) + 1);
-      if (!canonicalTagByKey.has(tk)) canonicalTagByKey.set(tk, tag.trim());
+    for (const category of thought.categories) {
+      const ck = normKey(category);
+      if (!ck || seenOnThought.has(ck)) continue;
+      seenOnThought.add(ck);
+      categoryPopulation.set(ck, (categoryPopulation.get(ck) ?? 0) + 1);
+      if (!canonicalCategoryByKey.has(ck)) {
+        canonicalCategoryByKey.set(ck, category.trim());
+      }
     }
   }
 
-  const validTags = new Set<string>(tagPopulation.keys());
+  const validCategories = new Set<string>(categoryPopulation.keys());
   for (const thought of doc.thoughts) {
     const key = normKey(thought.thought_id);
-    if (key && validTags.has(key)) {
+    if (key && validCategories.has(key)) {
       diagnostics.push({
         severity: "warning",
         code: "THOUGHT_TAG_NAME_COLLISION",
-        message: `Thought ID "${thought.thought_id}" shares a name with category tag "#${canonicalTagByKey.get(key) ?? thought.thought_id}" (kept distinct by slot kind, but easy to confuse).`,
+        message: `Thought ID "${thought.thought_id}" shares a name with category "#${canonicalCategoryByKey.get(key) ?? thought.thought_id}" (kept distinct by slot kind, but easy to confuse).`,
         thoughtId: thought.thought_id,
       });
     }
@@ -1989,7 +2007,7 @@ export function lintThoughtFormulas(
 
     const seenPairsByTier = new Map<string, string>();
     const duplicateRowIds = new Set<string>();
-    const flaggedUnusedTags = new Set<string>();
+    const flaggedUnusedCategories = new Set<string>();
 
     for (const row of question.combinations) {
       const tier = deriveTier(row.slotA, row.slotB);
@@ -2090,24 +2108,24 @@ export function lintThoughtFormulas(
             });
           }
         } else {
-          if (!validTags.has(valKey)) {
+          if (!validCategories.has(valKey)) {
             diagnostics.push({
               severity: "error",
               code: "UNKNOWN_CATEGORY_TAG",
-              message: `Unknown category tag "#${slot.value}" in "${question.question_name}".`,
+              message: `Unknown category "#${slot.value}" in "${question.question_name}".`,
               questionId: question.question_id,
               rowId: row.id,
             });
           } else if (
             (tier === "T2" || tier === "T3") &&
-            (tagPopulation.get(valKey) ?? 0) === 0 &&
-            !flaggedUnusedTags.has(`${row.id}:${valKey}`)
+            (categoryPopulation.get(valKey) ?? 0) === 0 &&
+            !flaggedUnusedCategories.has(`${row.id}:${valKey}`)
           ) {
-            flaggedUnusedTags.add(`${row.id}:${valKey}`);
+            flaggedUnusedCategories.add(`${row.id}:${valKey}`);
             diagnostics.push({
               severity: "warning",
               code: "UNUSED_CATEGORY_TAG",
-              message: `Category tag "#${slot.value}" is attached to zero Thought items.`,
+              message: `Category "#${slot.value}" is attached to zero Thought items.`,
               questionId: question.question_id,
               rowId: row.id,
             });
@@ -2559,13 +2577,15 @@ function emitThoughtTres(
   const ext = `[ext_resource type="Script" path=${formatGdString(
     doc.export_settings.thoughtScriptPath
   )} id="1_script"]`;
-  const tagsList = thought.tags.map(formatGdString).join(", ");
+  // Godot boundary: `thought.gd` still declares `tags: Array[String]`, so the
+  // `.tres` property name must stay `tags` even though FolioLit stores categories.
+  const categoriesList = thought.categories.map(formatGdString).join(", ");
   const resource = [
     "[resource]",
     `script = ExtResource("1_script")`,
     `thought_id = ${formatGdString(thought.thought_id)}`,
     `thought_name = ${formatGdString(thought.thought_name)}`,
-    `tags = Array[String]([${tagsList}])`,
+    `tags = Array[String]([${categoriesList}])`,
   ].join("\n");
   return `${header}\n\n${ext}\n\n${resource}\n`;
 }

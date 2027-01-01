@@ -148,9 +148,9 @@ function norm(value: string): string {
   return value.trim().toLowerCase();
 }
 
-function buildTagMap(thought: ThoughtItem): Map<string, string> {
+function buildCategoryMap(thought: ThoughtItem): Map<string, string> {
   const map = new Map<string, string>();
-  for (const raw of thought.tags) {
+  for (const raw of thought.categories) {
     const k = norm(raw);
     if (k && !map.has(k)) map.set(k, raw.trim());
   }
@@ -191,8 +191,8 @@ function evaluateEntry(
   entry: CompiledThoughtCombination,
   leftId: string,
   rightId: string,
-  leftTagMap: ReadonlyMap<string, string>,
-  rightTagMap: ReadonlyMap<string, string>,
+  leftCategoryMap: ReadonlyMap<string, string>,
+  rightCategoryMap: ReadonlyMap<string, string>,
   tier2Mode: Tier2SymmetryMode
 ): {
   passed: boolean;
@@ -229,8 +229,8 @@ function evaluateEntry(
   }
 
   if (entry.tier === "T2") {
-    const direct = entry.a === leftId && rightTagMap.has(entry.b);
-    const swapped = entry.a === rightId && leftTagMap.has(entry.b);
+    const direct = entry.a === leftId && rightCategoryMap.has(entry.b);
+    const swapped = entry.a === rightId && leftCategoryMap.has(entry.b);
     if (direct) {
       return {
         passed: true,
@@ -240,13 +240,13 @@ function evaluateEntry(
           leftKind: "thought",
           leftValue: leftId,
           rightKind: "category",
-          rightValue: rightTagMap.get(entry.b)!,
+          rightValue: rightCategoryMap.get(entry.b)!,
         },
-        reason: `T2 direct match: left id "${leftId}" == "${entry.a}" & right has "#${rightTagMap.get(entry.b)!}"`,
+        reason: `T2 direct match: left id "${leftId}" == "${entry.a}" & right has "#${rightCategoryMap.get(entry.b)!}"`,
       };
     }
     if (swapped) {
-      const leftTag = leftTagMap.get(entry.b)!;
+      const leftCategory = leftCategoryMap.get(entry.b)!;
       if (tier2Mode === "patched_symmetric") {
         return {
           passed: true,
@@ -254,18 +254,18 @@ function evaluateEntry(
           swappedTier2: true,
           witness: {
             leftKind: "category",
-            leftValue: leftTag,
+            leftValue: leftCategory,
             rightKind: "thought",
             rightValue: rightId,
           },
-          reason: `T2 symmetric match: left has "#${leftTag}" & right id "${rightId}" == "${entry.a}"`,
+          reason: `T2 symmetric match: left has "#${leftCategory}" & right id "${rightId}" == "${entry.a}"`,
         };
       }
       return {
         passed: false,
         wouldMatchInActiveMode: false,
         swappedTier2: true,
-        reason: `Legacy T2 miss: matches reversed (right id "${rightId}" + left tag "#${leftTag}") — blocked by unpatched Godot T2 asymmetry`,
+        reason: `Legacy T2 miss: matches reversed (right id "${rightId}" + left category "#${leftCategory}") — blocked by unpatched Godot T2 asymmetry`,
       };
     }
     return {
@@ -280,11 +280,11 @@ function evaluateEntry(
   }
 
   // Tier 3: category + category
-  const direct = leftTagMap.has(entry.a) && rightTagMap.has(entry.b);
-  const swapped = leftTagMap.has(entry.b) && rightTagMap.has(entry.a);
+  const direct = leftCategoryMap.has(entry.a) && rightCategoryMap.has(entry.b);
+  const swapped = leftCategoryMap.has(entry.b) && rightCategoryMap.has(entry.a);
   if (direct) {
-    const lt = leftTagMap.get(entry.a)!;
-    const rt = rightTagMap.get(entry.b)!;
+    const lt = leftCategoryMap.get(entry.a)!;
+    const rt = rightCategoryMap.get(entry.b)!;
     return {
       passed: true,
       wouldMatchInActiveMode: true,
@@ -299,8 +299,8 @@ function evaluateEntry(
     };
   }
   if (swapped) {
-    const lt = leftTagMap.get(entry.b)!;
-    const rt = rightTagMap.get(entry.a)!;
+    const lt = leftCategoryMap.get(entry.b)!;
+    const rt = rightCategoryMap.get(entry.a)!;
     return {
       passed: true,
       wouldMatchInActiveMode: true,
@@ -311,14 +311,14 @@ function evaluateEntry(
         rightKind: "category",
         rightValue: rt,
       },
-      reason: `T3 match (reversed tags): left has "#${lt}" & right has "#${rt}"`,
+      reason: `T3 match (reversed categories): left has "#${lt}" & right has "#${rt}"`,
     };
   }
   return {
     passed: false,
     wouldMatchInActiveMode: false,
     swappedTier2: false,
-    reason: `T3 miss: tags do not satisfy "#${entry.a}" + "#${entry.b}"`,
+    reason: `T3 miss: categories do not satisfy "#${entry.a}" + "#${entry.b}"`,
   };
 }
 
@@ -336,8 +336,8 @@ export function simulateThoughtMatch(
   const compiled = compileQuestionReferenceTiers(question);
   const leftId = norm(leftThought.thought_id);
   const rightId = norm(rightThought.thought_id);
-  const leftTagMap = buildTagMap(leftThought);
-  const rightTagMap = buildTagMap(rightThought);
+  const leftCategoryMap = buildCategoryMap(leftThought);
+  const rightCategoryMap = buildCategoryMap(rightThought);
 
   const orderedEntries: CompiledThoughtCombination[] = [
     ...compiled.thought_thought_combinations,
@@ -357,8 +357,8 @@ export function simulateThoughtMatch(
       entry,
       leftId,
       rightId,
-      leftTagMap,
-      rightTagMap,
+      leftCategoryMap,
+      rightCategoryMap,
       tier2Mode
     );
 

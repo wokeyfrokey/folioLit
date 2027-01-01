@@ -420,11 +420,11 @@ function wfDoc(questions: QuestionEntry[]): ThoughtFormulasDocument {
   return {
     schema_version: 1,
     export_settings: { ...DEFAULT_FORMULA_EXPORT_SETTINGS },
-    canonical_tags: [],
+    canonical_categories: [],
     thoughts: [
-      { thought_id: "psp", thought_name: "Console", tags: [] },
-      { thought_id: "tired", thought_name: "Tired", tags: [] },
-      { thought_id: "mom", thought_name: "Mom", tags: [] },
+      { thought_id: "psp", thought_name: "Console", categories: [] },
+      { thought_id: "tired", thought_name: "Tired", categories: [] },
+      { thought_id: "mom", thought_name: "Mom", categories: [] },
     ],
     questions,
   };
@@ -936,10 +936,10 @@ describe("Week Flow Map schema, live projections & gate math", () => {
     const formulas: ThoughtFormulasDocument = {
       schema_version: 1,
       export_settings: { ...DEFAULT_FORMULA_EXPORT_SETTINGS },
-      canonical_tags: ["Object", "Feeling", "Positive"],
+      canonical_categories: ["Object", "Feeling", "Positive"],
       thoughts: [
-        { thought_id: "psp", thought_name: "Console", tags: ["Object"] },
-        { thought_id: "joy", thought_name: "Joy", tags: ["Feeling", "Positive"] },
+        { thought_id: "psp", thought_name: "Console", categories: ["Object"] },
+        { thought_id: "joy", thought_name: "Joy", categories: ["Feeling", "Positive"] },
       ],
       questions: [
         {
