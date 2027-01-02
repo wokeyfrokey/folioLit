@@ -15,6 +15,7 @@ import {
   WORKSPACE_DRAFT_VERSION,
   buildDraftScopeKey,
   hasDraftChanges,
+  projectFromSnapshot,
   revertWorkspaceToBaseline,
   snapshotWorkspace,
   validateWorkspaceDraft,
@@ -254,5 +255,31 @@ describe("workspace drafts", () => {
     project.files["edited"]!.baselineText = "mutated later";
     expect(snapshot.files["edited"]!.baselineText).toBe("HEAD TEXT");
     expect(JSON.stringify(snapshot)).not.toContain("mutated later");
+  });
+
+  it("WD-06: projectFromSnapshot migrates legacy thought-formula drafts to categories", () => {
+    const legacyProject = makeProject({
+      thoughtFormulas: {
+        schema_version: 1,
+        canonical_tags: ["Mood"],
+        thoughts: [
+          { thought_id: "calm", thought_name: "Calm", tags: ["Mood"] },
+        ],
+        questions: [],
+      },
+    });
+    const restored = projectFromSnapshot(snapshotWorkspace(legacyProject));
+    expect(restored.thoughtFormulas?.canonical_categories).toEqual(["Mood"]);
+    expect(restored.thoughtFormulas?.thoughts).toEqual([
+      { thought_id: "calm", thought_name: "Calm", categories: ["Mood"] },
+    ]);
+    expect(
+      (restored.thoughtFormulas as unknown as Record<string, unknown>)
+        .canonical_tags
+    ).toBeUndefined();
+    // The restored document must be directly iterable by the Thoughts views.
+    expect(() =>
+      Array.from(restored.thoughtFormulas!.canonical_categories)
+    ).not.toThrow();
   });
 });

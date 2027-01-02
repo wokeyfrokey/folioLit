@@ -106,11 +106,27 @@ export function snapshotWorkspace(
   });
 }
 
-/** A working snapshot is a whole project — hydration needs no extra fields. */
+/**
+ * A working snapshot is a whole project — hydration needs no extra fields.
+ * Legacy IndexedDB drafts written before the Thought `tags` → `categories`
+ * rename still carry `canonical_tags` / `thought.tags`; re-parse the embedded
+ * document so the restored project always has the current shape.
+ */
 export function projectFromSnapshot(
   snapshot: WorkspaceFileSnapshot
 ): NarrativeProjectAST {
-  return snapshot as NarrativeProjectAST;
+  const project = snapshot as NarrativeProjectAST;
+  if (!project.thoughtFormulas) return project;
+  try {
+    return {
+      ...project,
+      thoughtFormulas: parseThoughtFormulas(
+        JSON.stringify(project.thoughtFormulas)
+      ),
+    };
+  } catch {
+    return project;
+  }
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
